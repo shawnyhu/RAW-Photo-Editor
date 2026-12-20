@@ -197,3 +197,5 @@ macOS 26.6.2 arm64、Blender 5.3.0 已从 1.1.1 安装包复验以上 64 款胶�
 此前勾选 As Shot 时，Raw Developer 会隐藏 Meter，用户容易误以为自动曝光已被移除。[spot_meter.py](../blender_raw/spot_meter.py) 将 Meter 放在单独一行，勾选 As Shot 时仅禁用这一行。手动补偿始终可用，取消勾选后仍从 Spot 开始。未连接照片时，测光区域沿用父级的禁用状态。显影算法和工程中的测光数据均未改动。
 
 安装包 SHA-256 为 `d6eb2b2aa53b7371198e11c3758ce19b090f47b8b76f6f79e5a5917b005225fd`。与 1.1.1 发布包逐文件对比，186 个文件中仅版本清单和 `spot_meter.py` 有变化。在 Linux x64 上用 Blender 5.3.0 的 Python 模块对源码及安装包解压内容分别运行 [控件回归](../tests/developer_meter_controls.py)、[测光计算](../tests/auto_exposure.py)和[源图绑定](../tests/native_source_binding.py)，均通过。控件回归记录传给布局的属性和启用状态，覆盖重新勾选、无源节点、复制、关键帧及保存重开。该检查不覆盖 Windows 和 Apple Silicon 的实际安装或窗口绘制。
+
+[GitHub Actions 双平台验收](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/50576257544)在 Apple Silicon 和 Windows x64 上分别使用 Blender 5.3.0 校验上述 SHA-256，并在独立配置中离线安装。两端均通过 Developer 控件、自动曝光、原生安装与 EXR 输出、批量 JPEG 导出和裁切透视测试。Apple Silicon 另从已启用的 1.1.1 升级到 1.1.2，重启进程后核对启用状态、版本清单和测光模块，再次通过控件测试。测试使用托管机器，未访问用户的本机配置。
