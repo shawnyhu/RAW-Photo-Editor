@@ -38,9 +38,11 @@ def draw_controls(layout, node, photo, *, effect=None):
     column = layout.column(align=True)
     column.enabled = bool(photo)
     column.prop(node, 'as_shot')
+    meter = column.row()
+    meter.enabled = not node.as_shot
+    meter.prop(node, 'meter_mode')
     if node.as_shot:
         return
-    column.prop(node, 'meter_mode')
     column.label(text=_exposure_readout(node, photo))
     if node.auto_exposure == 'SPOT':
         row = column.row(align=True)

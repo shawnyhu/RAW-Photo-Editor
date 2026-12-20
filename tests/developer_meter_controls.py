@@ -1,4 +1,5 @@
 """Blender 5.3 background regression for the grouped Developer controls and saved inputs."""
+from copy import copy
 from pathlib import Path
 import sys
 import tempfile
@@ -19,13 +20,19 @@ else:
 class Controls:
     """Capture RNA bindings passed to the shared node/card layout."""
     def __init__(self):
+        self.enabled = True
+        self.parent_enabled = True
         self.labels = []
         self.props = []
         self.ops = []
         self.items = []
 
     def column(self, **_kwargs):
-        return self
+        # Rows share the capture lists, but a disabled parent disables every child.
+        child = copy(self)
+        child.parent_enabled = self.parent_enabled and self.enabled
+        child.enabled = True
+        return child
 
     row = column
 
@@ -37,7 +44,7 @@ class Controls:
         self.items.append(text)
 
     def prop(self, owner, prop, **_kwargs):
-        self.props.append((owner, prop))
+        self.props.append((owner, prop, self.parent_enabled and self.enabled))
         self.items.append(prop)
 
     def operator(self, name, **_kwargs):
@@ -49,6 +56,13 @@ def draw(node, effect=None):
     controls = Controls()
     node.draw_controls(controls, effect=effect)
     assert [x for x in controls.labels if x in headings] == headings
+    if effect:
+        assert (node, 'as_shot', True) in controls.props
+        assert (node, 'meter_mode', not node.as_shot) in controls.props
+    assert any(label.startswith('Auto exposure:') for label in controls.labels) == (not node.as_shot)
+    if node.as_shot:
+        assert 'auto exposure off' not in controls.labels
+        assert 'blender_raw.pick_meter' not in controls.ops and 'spot_radius' not in controls.items
     return controls
 
 
@@ -70,15 +84,16 @@ wrapper = effect.node_group.interface.items_tree['Exposure']
 assert wrapper.hide_in_modifier and node.inputs['Exposure'].is_linked
 controls = draw(node, effect)
 group = controls.items.index('Auto Exposure')
-assert controls.items[group + 1:] == ['value', 'as_shot']
-assert (native_value, 'value') in controls.props
+assert controls.items[group + 1:] == ['value', 'as_shot', 'meter_mode']
+assert (native_value, 'value', True) in controls.props
 assert node.as_shot and node.meter_mode == 'SPOT'
 
 node.as_shot = False
 assert node.auto_exposure == node.meter_mode == 'SPOT'
 controls = draw(node, effect)
 assert controls.items[group + 1:group + 4] == ['value', 'as_shot', 'meter_mode']
-assert 'blender_raw.pick_meter' in controls.ops and (node, 'spot_radius') in controls.props
+assert (native_value, 'value', True) in controls.props
+assert 'blender_raw.pick_meter' in controls.ops and (node, 'spot_radius', True) in controls.props
 assert [x[0] for x in metering.mode_items(node, None)] == [
     'SPOT', 'GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS']
 for mode in ('GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS'):
@@ -86,6 +101,7 @@ for mode in ('GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS'):
     assert node.auto_exposure == mode and not node.as_shot
     assert 'blender_raw.pick_meter' not in draw(node, effect).ops
 node.as_shot = True
+assert (native_value, 'value', True) in draw(node, effect).props
 node.as_shot = False
 assert node.auto_exposure == 'SPOT'
 
@@ -95,7 +111,9 @@ tree.use_fake_user = True
 plain = tree.nodes.new(compositor.DEVELOPER_TYPE)
 socket = plain.inputs['Exposure']
 assert socket.hide_value and socket.enabled and not socket.hide
-assert (socket, 'default_value') in draw(plain).props
+controls = draw(plain)
+assert (socket, 'default_value', True) in controls.props
+assert (plain, 'as_shot', False) in controls.props and (plain, 'meter_mode', False) in controls.props
 socket.default_value = -1.5
 assert socket.keyframe_insert(data_path='default_value', frame=1)
 source = tree.nodes.new('ShaderNodeValue')

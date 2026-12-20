@@ -6,7 +6,7 @@ Choose **Open Photo Workspace** and import originals into **Photo Gallery**. Sel
 
 New photos use LibRaw. Choose **Custom DCP** to load your own camera profile. Apple Silicon also offers **Apple RAW (Core Image)**. Use the Developer’s camera input, white balance and metering controls for each photo. **Proxy**, **Half** and **Full** set the interactive preview resolution.
 
-In **Raw Developer**, **Camera & Look** selects the camera input and look. **White Balance** includes the picker, temperature and tint. Under **Auto Exposure**, **Exposure** applies manual compensation in stops. Leave **As Shot** on to use the recorded exposure with that compensation, or turn it off to start with **Spot**. Use the meter picker to place the spot, or choose a different metering mode.
+In **Raw Developer**, **Camera & Look** selects the camera input and look. **White Balance** includes the picker, temperature and tint. Under **Auto Exposure**, **Exposure** applies manual compensation in stops. With **As Shot** on, the recorded exposure is used and the **Meter** menu stays visible but grayed out. Turn off **As Shot** to enable **Meter** and start in **Spot** mode. Use **Pick Area** to place the spot, or select **Global** to meter the whole frame.
 
 In the Photo Workspace image viewer, press **N**, open **Editor**, and choose **Black**, **Dark Gray** or **Light Gray** under **Canvas Background**. Black is the default. The choice follows the workspace when switching photos and is saved with the project.
 

@@ -191,3 +191,9 @@ Retina 窗口上，Blender 提供的逻辑窗口宽度与事件坐标使用的�
 在 macOS 的 Blender 5.3.0 临时配置中离线安装修改后的 ZIP。`tests/spektrafilm_stock_defaults.py` 验证了 64 款胶片切换、完整重置及工程保存重开。通过菜单切换至 Kodak Verita 200D 后，Metal 渲染与在该片默认参数上手动开启 Production 颗粒和 Black Pro-Mist 的参考图逐像素一致。个人预设、胶片校准、处理参数和菜单目标回归均通过。本次验证平台为 Apple Silicon。
 
 macOS 26.6.2 arm64、Blender 5.3.0 已从 1.1.1 安装包复验以上 64 款胶片和 Metal 像素，并通过 15 条黑白路径及 24 组黑白颗粒渲染。安装包 SHA-256 为 `3690cca8ecee03bae2b8f7a75e4809309d052947843782fbf12de7996b49f038`。
+
+## 2026-12-20 · Raw Developer 常显测光菜单（1.1.2）
+
+此前勾选 As Shot 时，Raw Developer 会隐藏 Meter，用户容易误以为自动曝光已被移除。[spot_meter.py](../blender_raw/spot_meter.py) 将 Meter 放在单独一行，勾选 As Shot 时仅禁用这一行。手动补偿始终可用，取消勾选后仍从 Spot 开始。未连接照片时，测光区域沿用父级的禁用状态。显影算法和工程中的测光数据均未改动。
+
+安装包 SHA-256 为 `d6eb2b2aa53b7371198e11c3758ce19b090f47b8b76f6f79e5a5917b005225fd`。与 1.1.1 发布包逐文件对比，186 个文件中仅版本清单和 `spot_meter.py` 有变化。在 Linux x64 上用 Blender 5.3.0 的 Python 模块对源码及安装包解压内容分别运行 [控件回归](../tests/developer_meter_controls.py)、[测光计算](../tests/auto_exposure.py)和[源图绑定](../tests/native_source_binding.py)，均通过。控件回归记录传给布局的属性和启用状态，覆盖重新勾选、无源节点、复制、关键帧及保存重开。该检查不覆盖 Windows 和 Apple Silicon 的实际安装或窗口绘制。

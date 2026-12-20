@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2 — 2026-12-20
+
+- **Raw Developer → Auto Exposure** keeps the **Meter** menu visible in both the effect card and the compositor node. **As Shot** grays out the menu while leaving **Exposure** compensation available. Clear **As Shot** to start metering in **Spot** mode.
+
 ## 1.1.1 — 2026-11-28
 
 - Switching films in **Spektrafilm Lite** keeps the effect switches, Grain Model and diffusion filter. Other settings, including particle area, halation strength and the recommended print, follow the selected film. **Film Defaults** still restores the full recommendation.

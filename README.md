@@ -17,7 +17,7 @@ For development on a new machine, start with the [developer handoff / 开发交�
 
 ## Installation
 
-Requires **Blender 5.3 or later** on **Windows x64** or **macOS 14 or later on Apple Silicon**. Choose **Preferences → Get Extensions → Install from Disk**, select `raw_photo_editor-1.1.1.zip`, then select **Open Photo Workspace**.
+Requires **Blender 5.3 or later** on **Windows x64** or **macOS 14 or later on Apple Silicon**. Choose **Preferences → Get Extensions → Install from Disk**, select `raw_photo_editor-1.1.2.zip`, then select **Open Photo Workspace**.
 
 If you used the earlier `blender_raw` extension, disable it in **Preferences → Add-ons** before enabling `raw_photo_editor`. Set any custom add-on preferences again in the new entry.
 
