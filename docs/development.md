@@ -12,7 +12,7 @@ cd RAW-Photo-Editor
 git switch -c codex/my-change
 ```
 
-源码目录为 `blender_raw/`。干净克隆包含[清单](../blender_raw/blender_manifest.toml)列出的六个 wheel，可直接离线打包。要改 Windows 解码器，再参考[专用构建流程](../.github/workflows/prepare-decoder.yml)。官方 Spektrafilm OFX 只在开发或使用 OFX 功能时需要。
+源码目录为 `blender_raw/`。干净克隆包含[清单](../blender_raw/blender_manifest.toml)列出的六个 wheel，可直接离线打包。要改 Windows 解码器，再参考[专用构建流程](../.github/workflows/prepare-decoder.yml)。胶片渲染使用内置 Spektrafilm Lite。
 
 **Windows · PowerShell**。在仓库根目录运行。按实际安装位置调整第一行。使用临时 Blender 配置，以便确认载入的是刚构建的 ZIP。
 
@@ -60,8 +60,11 @@ macOS 将命令开头的 `& $blender` 换成 `"$blender"`。这条命令使用�
 | 切图、打开照片、增删或排序效果 | [compositor.py](../blender_raw/compositor.py) 的 `ensure_photo_scene` 创建照片 Scene；[scene_pipeline.py](../blender_raw/scene_pipeline.py) 的 `effects` 和 `upstream` 遍历启用的效果及嵌套节点。 | [原生 Scene](../tests/native_photo_scenes.py)、[源图绑定](../tests/native_source_binding.py)。切图残影需在真实窗口做 A → B → A，再读取 [Viewer 像素](../tests/native_photo_switch_ui.py)。 |
 | 批量粘贴后串图，或修改副本影响原图 | [adjustments.py](../blender_raw/adjustments.py) 复制 Reader 之后的效果，保留目标原片；[native_effects.py](../blender_raw/native_effects.py) 处理可变节点组的独立副本。 | [批量调整回归](../tests/native_adjustments.py)检查来源、目标和保存重开。涉及 Undo/Redo 时另跑真实窗口模式。 |
 | 预览正确，导出分辨率或颜色异常 | [catalog.py](../blender_raw/catalog.py) 的 `request` 和 `_full_request` 管理预览及全尺寸缓存。[jobs.py](../blender_raw/jobs.py) 的 `start_export` 冻结批次；[worker.py](../blender_raw/worker.py) 的 `export_batch` 读取快照、渲染临时文件并写入目标。 | 先跑上面的批量编码测试，再按 [worker 测试](../tests/native_worker_export.py)传入一张可用的真实 RAW。检查最终文件尺寸、像素及各照片自己的设置。 |
+| 自动曝光、高光和人脸 | [smart_exposure.py](../blender_raw/smart_exposure.py) 分区测光、加权人脸并限制提亮幅度。[smart_preview.py](../blender_raw/smart_preview.py) 管理交互队列。[compositor.py](../blender_raw/compositor.py) 写入 Meter Offset。 | 跑[测光和真实模型](../tests/smart_exposure.py)、[控制项和兼容性](../tests/developer_meter_controls.py)。实拍用 [smart_exposure_raw.py](../tests/smart_exposure_raw.py) 加 `-- "photo.dng" --export`。 |
+| 低内存导出和中断恢复 | [export_memory.py](../blender_raw/export_memory.py) 判断能否省略三维层。[export_recovery.py](../blender_raw/export_recovery.py) 维护恢复目录、锁、原始计划和进度记录。 | 从干净配置运行 [low_memory_export.py](../tests/low_memory_export.py) 加 `-- --real-film`，再跑[跨进程恢复](../tests/export_resume.py)。实拍组合测试见[复测方式](render-audit.md#复测方式)。 |
+| Lite 预览拖动或过期输入 | [film_preview.py](../blender_raw/film_preview.py) 调度进程及草稿。[film_session.py](../blender_raw/film_session.py) 串行接收请求，分别管理高清和草稿渲染。 | [film_interactive.py](../tests/film_interactive.py) 加 `-- --real-film`，逐次检查高清预览与单次渲染的差异。 |
 | 裁切边缘、透视、输出尺寸或拖拽偏移 | [crop_geometry.py](../blender_raw/crop_geometry.py) 求坐标变换，[crop_node.py](../blender_raw/crop_node.py) 的 `terminal_dimensions` 按当前预览或导出尺寸计算最终画幅。[crop_editor.py](../blender_raw/crop_editor.py) 处理窗口交互，[crop_detect.py](../blender_raw/crop_detect.py) 处理自动找线。 | 像素与几何用上面的裁切测试。改手柄后另跑[窗口测试](../tests/crop_perspective_ui.py)；真实鼠标事件和完成标记的命令见[发布工作流](../.github/workflows/release.yml)。 |
-| 胶片预览、预乘 Alpha、OFX 加载 | [film_bake.py](../blender_raw/film_bake.py) 的 `prepared` 取得渲染输入。[film_backend.py](../blender_raw/film_backend.py) 分派到捆绑的 Lite 或外部 OFX；[OFX 适配器](../blender_raw/spektrafilm_ofx_engine.py) 检查插件版本并启动独立 host。 | 普通安装 smoke 可验证扩展和依赖。OFX 像素、Alpha 和后台导出另见[原生 OFX 测试](../tests/native_ofx_pipeline.py)，需要完整官方插件。 |
+| 胶片预览、预乘 Alpha、旧工程 | [film_bake.py](../blender_raw/film_bake.py) 取得渲染输入，[film_backend.py](../blender_raw/film_backend.py) 调用内置 Lite。[node_recovery.py](../blender_raw/node_recovery.py) 在加载时识别并旁路旧节点。 | 运行 [原生流程](../tests/native_scene_pipeline.py)、[Lite 组恢复](../tests/spektrafilm_recovery.py)、[旧节点旁路](../tests/retired_film.py)，追加 `-- --installed`。原生流程加 `--real-film` 需可用的 Metal 或 Vulkan 设备。 |
 | Auto Level 自动取点、手动直方图、复制后适配 | [levels_node.py](../blender_raw/levels_node.py) 构建原生全图统计与映射；[levels_ui.py](../blender_raw/levels_ui.py) 只抓取输入 scopes、处理拖动与开关。 | [实际像素与复制](../tests/auto_level.py)、[黑白位和旧图迁移](../tests/auto_level_black_floor.py)、[输入色域](../tests/auto_level_colorspace.py)、[GPU AUTO Viewer 和真实拖动](../tests/auto_level_ui.py)。Mac 见[beta.8 交接](auto-level-beta8-mac-handoff.md)。 |
 | Retouch 磨皮、美白、均匀肤色 | [retouch_node.py](../blender_raw/retouch_node.py) 在合成器中分频处理。[人脸定位](../blender_raw/portrait_faces.py) 和 [皮肤分割](../blender_raw/portrait_mask.py) 输出三通道遮罩。模型来源与重建命令见 [NOTICE](../blender_raw/vendor/portrait/NOTICE.md)。 | [像素与控制](../tests/retouch.py)、[人像与眼下校正](../tests/retouch_ai.py)、[后台预览与缓存](../tests/retouch_preview.py) 均可在上述安装配置下加 `-- --installed` 运行。 |
 | Retouch 逐脸遮罩与画笔 | [编辑器](../blender_raw/retouch_editor.py)和[绘制](../blender_raw/retouch_draw.py)处理临时会话，[选区与笔画](../blender_raw/retouch_mask.py)重放归一化坐标，[遮罩缓存](../blender_raw/retouch_maps.py)分别生成预览与导出遮罩。 | 后台运行 [人脸数据](../tests/portrait_people.py)、[画笔](../tests/retouch_mask_math.py)及[原生渲染](../tests/retouch_mask.py)，追加 `-- --installed`。窗口模式加 `--enable-event-simulate` 跑[交互测试](../tests/retouch_mask_ui.py)。[预设对照](../tests/retouch_calibration.py)可在 `--installed` 后接 sRGB 人像路径。 |
@@ -70,7 +73,23 @@ macOS 将命令开头的 `& $blender` 换成 `"$blender"`。这条命令使用�
 
 **缓存与原片。** `Embed Originals` 随项目保存原始文件，`Pack Cache Images` 随项目保存已解码的预览。排查换机问题时，先确认原片是否可读，以及外部 DCP、ICC、LUT 是否仍能定位。导出需要匹配的全尺寸数据；若只有低分辨率预览，worker 需要重新读取原片。
 
-**选择测试。** 仓库保留了早期实现的测试。例如 [packed_decode_cache.py](../tests/packed_decode_cache.py)、[cache_storage_policy.py](../tests/cache_storage_policy.py) 和 [spektrafilm_switch.py](../tests/spektrafilm_switch.py) 仍使用旧接口 `compositor.ensure_tree` 或 `photo.tree`。它们记录了需要保留的行为。要恢复这部分自动化覆盖，应先把用例移植到 `photo.scene` 和原生效果栈。真实 RAW、真实 GPU、外部 OFX、窗口事件各有不同的前置条件，详见对应测试脚本和工作流。
+**选择测试。** 仓库保留了早期实现的测试。例如 [packed_decode_cache.py](../tests/packed_decode_cache.py)、[cache_storage_policy.py](../tests/cache_storage_policy.py) 和 [spektrafilm_switch.py](../tests/spektrafilm_switch.py) 仍使用旧接口 `compositor.ensure_tree` 或 `photo.tree`。它们记录了需要保留的行为。要恢复这部分自动化覆盖，应先把用例移植到 `photo.scene` 和原生效果栈。真实 RAW、真实 GPU、窗口事件各有不同的前置条件，详见对应测试脚本和工作流。
+
+## 渲染性能与稳定性
+
+[双平台渲染审查](render-audit.md)记录了测试设备、同包校验值、计时范围、复测命令及尚未覆盖的硬件。请区分操作系统、图形 API 和实际设备。托管虚拟机可以验证原生库输出，不能用于推算用户显卡的性能。
+
+修改胶片桥接后要重编对应的原生库，按 [Lite 构建说明](../blender_raw/vendor/spektrafilm/NOTICE.md) 检查资源和签名。在每个平台使用[批次对照](../tests/film_export_session.py)核对单帧与批次输出，再运行[后台渲染](../tests/film_worker_render.py)确认照片切换和实际 EXR 写入。Windows 托管机单独使用 Mesa 25.3.6 软件 Vulkan 驱动。验证用的驱动不会随插件分发。
+
+## 发行包与许可检查
+
+从同一份工作树生成安装包和源码包。打包后在仓库根目录运行以下命令，替换示例版本号。将源码包与二进制安装包放在同一下载位置并标明对应版本。
+
+```sh
+python3 tools/verify_distribution.py dist/raw_photo_editor-1.3.0.zip dist/raw_photo_editor-source-1.3.0.zip
+```
+
+检查项包括项目及依赖的许可文件、源码归档、构建脚本、胶片数据署名、着色器、模型与运行时哈希，以及两个 ZIP 中扩展文件的逐字节一致性。检查拒绝旧 OFX 宿主和插件文件。保留 Lite 代码中的上游项目名、原始许可及 [胶片修改记录](../blender_raw/vendor/spektrafilm/CHANGELOG.txt)。更换依赖时需人工复核授权范围、来源、版本、修改日期及再分发要求，更新 [第三方声明](../blender_raw/vendor/THIRD_PARTY.md)。发布时核实外部对应源码（包括 [Exiv2](https://github.com/Exiv2/exiv2/archive/refs/tags/v0.28.9.tar.gz)）仍可下载，并在下载页提供源码指引。
 
 ## 版本与交接
 

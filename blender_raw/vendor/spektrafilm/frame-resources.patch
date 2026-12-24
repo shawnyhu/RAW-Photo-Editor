@@ -1,0 +1,14 @@
+diff --git a/src/SpektraAppBridge.mm b/src/SpektraAppBridge.mm
+--- a/src/SpektraAppBridge.mm
++++ b/src/SpektraAppBridge.mm
+@@ -567,6 +567,10 @@
+   const bool ok = renderer->renderer->render(sourceView, destinationView, window, nativeParams, time);
+   if (!ok) {
+     renderer->lastError = renderer->renderer->lastError();
++  } else {
++    // The synchronous render has copied its result to host memory. Keep compiled
++    // pipelines, but return frame-sized scratch before the next Blender pass.
++    renderer->renderer->releaseTransientResources();
+   }
+   return ok ? 1 : 0;
+ }

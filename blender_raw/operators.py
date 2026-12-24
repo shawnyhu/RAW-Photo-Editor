@@ -202,12 +202,48 @@ class BR_OT_remove_photo(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BR_OT_select_failed_exports(bpy.types.Operator):
+    bl_idname = "blender_raw.select_failed_exports"
+    bl_label = "Select Failed Exports"
+    bl_description = ("Replace the selection with visible photos that failed in the last export. "
+                      "Use Export to retry after checking the files and settings")
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and not jobs.export_running() and jobs.failed_export_uids())
+
+    def execute(self, context):
+        lib = catalog.library(context)
+        failed = jobs.failed_export_uids()
+        selected = {i for i, photo in filters.filtered(lib) if photo.uid in failed}
+        if not selected:
+            self.report({"WARNING"}, "No failed photos are visible. Check the Gallery filters or removed photos.")
+            return {"CANCELLED"}
+        # Export uses the entire selection, including anything hidden by filters.
+        for i, photo in enumerate(lib.photos):
+            photo.selected = i in selected
+        jobs.redraw()
+        message = f"Selected {len(selected)} of {len(failed)} failed exports"
+        if lib.overwrite_exports:
+            self.report({"WARNING"}, message + ". Overwrite Existing Files is on. Check filenames before retrying.")
+        else:
+            self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+
 class BR_OT_export_photos(bpy.types.Operator):
     bl_idname = "blender_raw.export_photos"
     bl_label = "Export Selected Photos"
     bl_description = "Develop the selected photos at full resolution in the background"
     directory: StringProperty(name="Output Directory", subtype="DIR_PATH")
     filter_folder: BoolProperty(default=True, options={"HIDDEN"})
+    low_memory: BoolProperty(
+        name="Low Memory Export",
+        description="Reduce peak memory at full resolution and precision. Rendering may take longer")
+    keep_recovery: BoolProperty(
+        name="Keep Recovery Snapshot", options={'SKIP_SAVE'},
+        description="Save a private copy of this project in Blender user data until the batch finishes or you discard it")
     # Compatibility with scripts that specified a format in version 0.1.
     format: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
 
@@ -224,6 +260,12 @@ class BR_OT_export_photos(bpy.types.Operator):
         self.layout.use_property_decorate = False
         self.layout.template_image_settings(context.scene.render.image_settings, color_management=True)
         naming.draw(self.layout, context, _selected(context), catalog.library(context), self.directory)
+        self.layout.prop(self, "low_memory")
+        self.layout.prop(self, "keep_recovery")
+        if self.keep_recovery:
+            self.layout.label(text="Stores a local project copy, including embedded files.", icon='INFO')
+            self.layout.label(text="Keep originals and linked profiles accessible.")
+            self.layout.label(text="Resume or discard from Photo Gallery.")
         if context.scene.render.is_movie_format:
             self.layout.label(text="Choose an image format for photo export.", icon="ERROR")
 
@@ -233,11 +275,58 @@ class BR_OT_export_photos(bpy.types.Operator):
             return {"CANCELLED"}
         try:
             jobs.start_export(context, _selected(context), bpy.path.abspath(self.directory), self.format,
-                              output_settings_scene=context.scene)
+                              output_settings_scene=context.scene, low_memory=self.low_memory,
+                              keep_recovery=self.keep_recovery)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         self.report({"INFO"}, "Export started")
+        return {"FINISHED"}
+
+
+class _SnapshotAction:
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return not jobs.export_running()
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title=self.bl_label, message=self.bl_description, confirm_text=self.bl_label)
+
+
+class BR_OT_resume_export(_SnapshotAction, bpy.types.Operator):
+    bl_idname = "blender_raw.resume_export"
+    bl_label = "Resume Export"
+    bl_description = "Use the original snapshot and output folder. Keep all existing files"
+    key: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        try:
+            count, skipped = jobs.resume_export(self.key)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+            self.report({"WARNING"}, str(exc))
+            return {"CANCELLED"}
+        text = f"Resuming {count} exports"
+        if skipped:
+            text += f". Existing files kept ({skipped})"
+        self.report({"INFO"}, text)
+        return {"FINISHED"}
+
+
+class BR_OT_discard_export(_SnapshotAction, bpy.types.Operator):
+    bl_idname = "blender_raw.discard_export"
+    bl_label = "Discard Snapshot"
+    bl_description = "Delete this recovery copy. Keep original photos and exported files"
+    key: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        try:
+            jobs.discard_export(self.key)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.report({"WARNING"}, str(exc))
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 
@@ -255,7 +344,8 @@ class BR_OT_cancel_export(bpy.types.Operator):
 
 
 _classes = (import_preview.BR_OT_import_grid_events, BR_OT_import_photos, BR_OT_open_photo, BR_OT_pack_selected, BR_OT_relink_photo,
-            BR_OT_remove_photo, BR_OT_export_photos, BR_OT_cancel_export)
+            BR_OT_remove_photo, BR_OT_select_failed_exports, BR_OT_export_photos, BR_OT_cancel_export,
+            BR_OT_resume_export, BR_OT_discard_export)
 
 
 def register():

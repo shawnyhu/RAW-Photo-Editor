@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Entry point for isolated decoding and for Blender's background export process."""
 import importlib.util
+from contextlib import ExitStack
 from importlib import import_module
 import json
 import os
@@ -36,6 +37,7 @@ def _render_inputs(package, photo, scene):
     pipeline = import_module('.scene_pipeline', package.__name__)
     photos = {photo.uid: photo}
     developers = {}
+    needs_film = False
     compositor = package.compositor
     for _effect, node, _parents in pipeline.upstream(scene, mode='RENDER'):
         if node.bl_idname == compositor.READER_TYPE:
@@ -47,7 +49,9 @@ def _render_inputs(package, photo, scene):
             source = compositor.developer_source(node, mode='RENDER')
             if source and compositor.uses_camera_adjustments(node):
                 developers[node.as_pointer()] = (source, node)
-    return photos.values(), developers.values()
+        elif node.bl_idname in package.film_node.FILM_TYPES:
+            needs_film = True
+    return photos.values(), developers.values(), needs_film
 
 
 def _prune_import_thumbnails(directory):
@@ -74,6 +78,8 @@ def _load_snapshot(req):
     # Register the same extension before loading the snapshot so custom nodes
     # and property groups are available during Blender's file versioning.
     package = sys.modules.get(req["package"])
+    if package is None:
+        package = sys.modules.get("blenderraw_worker")
     if not hasattr(bpy.types.Scene, "blender_raw"):
         root = Path(__file__).resolve().parent
         spec = importlib.util.spec_from_file_location("blenderraw_worker", root / "__init__.py",
@@ -96,14 +102,31 @@ def film_preview(req):
     film_bake.preview(bpy.data.scenes[req['scene']], tree, tree.nodes[req['node']], req['output'])
 
 
+def _release_pixels(image):
+    if image and not image.is_dirty:
+        image.buffers_free()
+
+
 def export_batch(req):
+    with ExitStack() as stack:
+        if req.get("keep_recovery"):
+            if __package__:
+                from . import export_recovery
+            else:
+                import export_recovery
+            stack.enter_context(export_recovery.worker_lock(Path(req["snapshot"]).parent))
+        package = _load_snapshot(req)
+        batch = stack.enter_context(package.spektrafilm_engine.export_session())
+        _export_items(req, package, batch)
+
+
+def _export_items(req, package, batch):
     import bpy
-    package = _load_snapshot(req)
     log = Path(req["report"])
-    for item in req["items"]:
-        result = {"name": item["name"], "path": item["path"]}
+    for index, item in enumerate(req["items"]):
+        result = {"uid": item["uid"], "name": item["name"], "path": item["path"]}
         dest = Path(item["path"])
-        temp = dest.with_name(f".photo-editor-{uuid.uuid4().hex}{dest.suffix}")
+        temp = Path(req["staging"]) / f"{index}{dest.suffix}"
         photo = None
         export_scene = None
         try:
@@ -112,14 +135,19 @@ def export_batch(req):
             if not photo:
                 raise RuntimeError("The photo is missing from the snapshot")
             source_scene = package.compositor.ensure_photo_scene(bpy.context, photo)
-            with tempfile.TemporaryDirectory(dir=log.parent, prefix="pixels-") as scratch:
-                sources, developers = _render_inputs(package, photo, source_scene)
+            with tempfile.TemporaryDirectory(dir=req.get("scratch", log.parent), prefix="pixels-") as scratch, \
+                    ExitStack() as buffers:
+                sources, developers, needs_film = _render_inputs(package, photo, source_scene)
+                if not needs_film:
+                    # Release the previous photo's GPU buffers before decoding a
+                    # full-resolution non-film item on a shared-memory device.
+                    batch.reset()
                 for source in sources:
                     binding = req["bindings"].get(source.uid, {})
                     if binding.get("source"):
                         source.filepath = binding["source"]
-                    package.catalog.ensure_full(bpy.context, source, scratch=scratch)
-                variants = []
+                    image = package.catalog.ensure_full(bpy.context, source, scratch=scratch)
+                    buffers.callback(_release_pixels, image)
                 for source, node in developers:
                     binding = req["bindings"].get(source.uid, {})
                     profile = binding.get("profiles", {}).get(node.instance_uid)
@@ -128,7 +156,8 @@ def export_batch(req):
                     lut = binding.get("luts", {}).get(node.instance_uid)
                     if lut:
                         node.lut_path = lut
-                    variants.append(package.catalog.ensure_developer_full(bpy.context, source, node, scratch=scratch))
+                    image = package.catalog.ensure_developer_full(bpy.context, source, node, scratch=scratch)
+                    buffers.callback(_release_pixels, image)
                 _report_event(log, {"name": item["name"], "stage": "Rendering"})
                 output_scene = bpy.data.scenes.get(req.get("output_settings_scene", ""))
                 if req.get("output_settings_scene") and output_scene is None:
@@ -136,19 +165,14 @@ def export_batch(req):
                 export_scene = package.compositor.export_scene(
                     source_scene, req["format_override"],
                     output_settings=output_scene.render.image_settings if output_scene else None)
-                package.compositor.export_photo(bpy.context, photo, str(temp), export_scene)
+                package.compositor.export_photo(bpy.context, photo, str(temp), export_scene,
+                                                low_memory=req.get("low_memory", False))
                 if export_scene.render.image_settings.file_format == "JPEG":
                     _report_event(log, {"name": item["name"], "stage": "Copying metadata for"})
                     metadata = import_module(package.__name__ + ".metadata")
                     warning = metadata.copy_to_jpeg(package.catalog.source_file(photo), temp)
                     if warning:
                         result["warning"] = warning
-                for source in sources:
-                    if source.image and not source.image.is_dirty:
-                        source.image.buffers_free()
-                for image in variants:
-                    if not image.is_dirty:
-                        image.buffers_free()
             # Publish only once the render and metadata work have finished.
             try:
                 if req.get("overwrite", False):
@@ -162,6 +186,7 @@ def export_batch(req):
             result["ok"] = True
         except Exception as exc:
             traceback.print_exc()
+            batch.reset()
             result.update(ok=False, error=str(exc))
         finally:
             temp.unlink(missing_ok=True)
@@ -191,6 +216,13 @@ if __name__ == "__main__":
     try:
         if data["mode"] == "export":
             export_batch(data)
+        elif data["mode"] == "smart_exposure":
+            import smart_exposure
+            reading = smart_exposure.read(*data['key'])
+            (reqfile.parent / 'reading.json').write_text(json.dumps(reading, allow_nan=False), encoding='utf-8')
+        elif data["mode"] == "film_session":
+            import film_session
+            film_session.serve(reqfile.parent, _load_snapshot)
         elif data["mode"] == "film_preview":
             film_preview(data)
         elif data["mode"] == "film_raw_preview":

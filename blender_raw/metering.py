@@ -3,6 +3,7 @@
 
 from functools import lru_cache
 import math
+import os
 from pathlib import Path
 import tempfile
 
@@ -12,6 +13,7 @@ import numpy as np
 # These numbers are stored in .blend files and in existing animation curves.
 MODES = (
     ('SPOT', 'Spot', 'Meter a circular area of the developed image for 18% gray', 7),
+    ('SMART', 'Smart Exposure', 'Balance matrix metering, faces, scene brightness and highlight detail', 8),
     ('GLOBAL', 'Global', 'Meter the whole frame for middle gray', 1),
     ('CENTER', 'Center-Weighted', 'Give the center of the frame more weight', 2),
     ('HIGHLIGHTS', 'Preserve Highlights', 'Limit exposure to retain bright color detail', 3),
@@ -46,7 +48,8 @@ def set_as_shot(node, enabled):
         node.auto_exposure = 'SPOT'
 
 
-_AUTO_MODES = tuple(item[0] for item in MODES if item[0] != 'SPOT')
+# Keep the four existing decoder header values and their order stable.
+_AUTO_MODES = ('GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS')
 _HEADER_PREFIX = 'PhotoEditor:MeterEV1:'
 _CENTER_HEADER = 'PhotoEditor:MeterEV2:CENTER'
 _SAMPLE_AXIS = 128
@@ -222,14 +225,48 @@ def _spot_value(path, mtime_ns, size, u, v, radius_percent):
         reader.close()
 
 
+def _image_path(image):
+    """Fold Blender's relative components before the OS follows directory links."""
+    import bpy
+    return Path(os.path.normpath(bpy.path.abspath(image.filepath, library=image.library)))
+
+
+def smart_key(image):
+    """Identify the actual developed pixels, including offline packed projects."""
+    if not image:
+        return None
+    if image.packed_file:
+        packed = image.packed_file
+        return None, image.session_uid, packed.as_pointer(), packed.size
+    path = _image_path(image)
+    if not path.is_file():
+        return None
+    info = path.stat()
+    return str(path), info.st_mtime_ns, info.st_size
+
+
+def smart_source(image, key):
+    """Materialize only the active packed input and keep its directory alive."""
+    if key[0] is not None:
+        return key, None
+    folder = _packed_meter_file(image, key[2], key[3])
+    path = Path(folder.name) / 'packed.exr'
+    return (str(path), path.stat().st_mtime_ns, key[3]), folder
+
+
 def exposure_ev(mode, image, *, spot=(0.5, 0.5, 8.0)):
     """Add this EV to the manual exposure. As Shot never loads pixels."""
+    if mode == 'SMART':
+        if __package__:
+            from . import smart_exposure
+        else:
+            import smart_exposure
+        key = smart_key(image)
+        return smart_exposure.read(*smart_source(image, key)[0]).ev if key else 0.
     film = mode in _FILM_MODES
     if (not film and mode not in _AUTO_MODES and mode != 'SPOT') or image is None:
         return 0.0
-    import bpy
-
-    path = Path(bpy.path.abspath(image.filepath, library=image.library))
+    path = _image_path(image)
     if mode == 'SPOT':
         if image.packed_file:
             packed = image.packed_file

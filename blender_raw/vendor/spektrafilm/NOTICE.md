@@ -3,9 +3,13 @@
 The Apple Silicon Metal and Windows x64 Vulkan builds use Aedan Diez's GPL-3.0 renderers from
 [spektrafilm-ofx at 86476af](https://github.com/chaert-s/spektrafilm-ofx/tree/86476afc5b077de77e2278e3658d1ba9309892a1),
 based on the [spektrafilm simulation by Andrea Volpato](https://github.com/andreavolpato/spektrafilm).
-The original 20 film and eight paper tables derive from Andrea Volpato's profiles, licensed
-CC BY-SA 4.0. See `SPEKTRAFILM_LICENSE.txt` and the upstream attribution in
-`THIRD_PARTY_NOTICES.txt`. The table generator uses Colour's colorimetric and
+The original 20 film and eight paper tables derive from Andrea Volpato's profiles.
+The May 14, 2026 source snapshots in `core-source.tar.gz` retain their original
+GPLv3 metadata. Volpato's [May 28, 2026 license](SPEKTRAFILM_LICENSE.txt) covers
+the profiles and direct encodings such as lookup tables under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). We preserve both
+notices and the upstream attribution in `THIRD_PARTY_NOTICES.txt`.
+The table generator uses Colour's colorimetric and
 spectral reference data (`LICENSE.colour-science`).
 
 **CIE standard observer.** The renderer includes the x̄, ȳ and z̄ matching functions
@@ -17,12 +21,34 @@ tables are distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses
 as specified in the [dataset metadata](https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv_metadata.json). The project GPL text is in
 the extension's LICENSE.txt and in the source archive.
 
+On November 24, 2026, RAW Photo Editor adapted the native bridge and resource
+loading for the extension. On November 27, 2026, it updated the stock tables,
+black-and-white processing and default selection in both renderers. The
+[stock changelog](CHANGELOG.txt) records the data changes.
+
 RAW Photo Editor generated the runtime tables from the public source data,
 added the small `photo_bridge.mm` entry point, and changed resource lookup and
 shader compilation in `extension.patch`. Original profile values are preserved.
 The public source provides filtered-enlarger print timing. This package is an
 independent build. It uses no resources extracted from installed apps or OFX
 distributions.
+
+On December 24, 2026, RAW Photo Editor added a scoped batch renderer to
+`photo_bridge.mm` and the corresponding Windows exports in `photo_film.def`.
+The session owns a single native renderer and recreates it on a size, recipe
+or frame change. Both builds apply `frame-resources.patch` to the shared app
+bridge to release transient GPU buffers after each successful render.
+The Mac device probe checks Metal and command queue availability.
+In `extension.patch`, older SDKs retain the existing fallback for GPU timer
+diagnostics when the macOS 26 timestamp frequency API is unavailable.
+The updated `windows.patch` validates the Vulkan device, tables and SPIR-V
+headers. Both defer pipeline creation to the render worker. The upstream source archives,
+shaders, data sets and their licenses are unchanged.
+
+On December 24, 2026, RAW Photo Editor added the separate
+`photo_film_render_preview` entry point in `photo_bridge.mm` and `photo_film.def`.
+An isolated preview worker may reuse compiled pipelines between recipes for the
+same size and frame. Export sessions retain their original recipe checks.
 
 Additional colour film and motion-picture print stocks come from
 [Negs by Noah Haasis](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551/data).
@@ -33,6 +59,12 @@ individual author, measurements, source and fitting assumptions. See the
 `Legal/Negs/` in `additional-stock-data.tar.gz`. Four further stocks come from the
 CC BY-SA 4.0 profiles in [The Dyeworks 2.2.3 by Celian Le Bolloch](https://github.com/natcelian/spektrafilm.exe/releases/tag/2.2.3).
 See `Legal/Dyeworks/` in the same archive.
+
+The archive also preserves two unmodified Negs preparation scripts,
+`Sources/Negs/scripts/bw_expansion/extract_sources.py` and `prepare.py`.
+These are [GPLv3 software](https://github.com/noahhaasis/negs/blob/2f5b5703d807e9490801d9155ac30b2c19460551/LICENSE).
+See the [upstream license notes](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551#license)
+and the [included GPL text](../../LICENSE.txt).
 
 Both native builds extract that archive and apply `stock-tables.patch` to the
 pinned generator. Additional film and print IDs are appended. Their TH-KG3

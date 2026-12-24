@@ -136,7 +136,7 @@ index abb86b3..e95e97a 100644
    if (!ok) {
      renderer->lastError = renderer->renderer->lastError();
 diff --git a/src/SpektraVulkanRenderer.cpp b/src/SpektraVulkanRenderer.cpp
-index f836426..427a82e 100644
+index 1a0091a..1ca6662 100644
 --- a/src/SpektraVulkanRenderer.cpp
 +++ b/src/SpektraVulkanRenderer.cpp
 @@ -105,11 +105,6 @@ std::string envStringAny(
@@ -206,7 +206,60 @@ index f836426..427a82e 100644
  constexpr uint32_t kCoreFrameIntCount = 29u;
  constexpr uint32_t kCoreHalationSetCount = 13u;
  constexpr uint32_t kCoreDiffusionSetCount = 3u;
-@@ -1586,6 +1566,14 @@ private:
+@@ -1489,6 +1469,18 @@ struct VulkanSharedBackend {
+     initialize();
+   }
+
++  // A local device check never enters the shared render cache. Its destructor
++  // also cleans up on a partially initialized device or a failed queue check.
++  static bool probeDevice(std::string &message) {
++    VulkanSharedBackend probe;
++    if (!probe.initializeDevice()) {
++      message = probe.lastError;
++      return false;
++    }
++    message = probe.physicalDeviceProperties.deviceName;
++    return true;
++  }
++
+   ~VulkanSharedBackend() {
+     cleanup();
+   }
+@@ -1530,6 +1522,8 @@ struct VulkanSharedBackend {
+   }
+
+ private:
++  VulkanSharedBackend() = default;
++
+   static uint32_t envPositiveUint(const char *name, uint32_t fallback) {
+     const char *text = std::getenv(name);
+     if (!text || text[0] == '\0') {
+@@ -1557,7 +1551,7 @@ private:
+     return static_cast<uint64_t>(value) * 1024ull * 1024ull;
+   }
+
+-  void initialize() {
++  bool initializeDevice() {
+     lastError.clear();
+
+     VkApplicationInfo appInfo{};
+@@ -1574,10 +1568,13 @@ private:
+     VkResult result = vkCreateInstance(&instanceInfo, nullptr, &instance);
+     if (result != VK_SUCCESS) {
+       lastError = vkError("vkCreateInstance", result);
+-      return;
++      return false;
+     }
++    return selectPhysicalDevice() && createLogicalDevice();
++  }
+
+-    if (!selectPhysicalDevice() || !createLogicalDevice() || !createCopyPipeline() || !createCorePipelines()) {
++  void initialize() {
++    if (!initializeDevice() || !createCopyPipeline() || !createCorePipelines()) {
+       cleanup();
+       return;
+     }
+@@ -1586,6 +1583,14 @@ private:
      available = true;
    }
  
@@ -221,7 +274,7 @@ index f836426..427a82e 100644
    bool selectPhysicalDevice() {
      uint32_t deviceCount = 0;
      VkResult result = vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
-@@ -1620,6 +1608,10 @@ private:
+@@ -1620,6 +1625,10 @@ private:
        physicalDevice = candidate;
        computeQueueFamily = queueFamily;
        vkGetPhysicalDeviceProperties(physicalDevice, &physicalDeviceProperties);
@@ -232,7 +285,7 @@ index f836426..427a82e 100644
        return true;
      }
  
-@@ -1633,6 +1625,7 @@ private:
+@@ -1633,6 +1642,7 @@ private:
  
        VkPhysicalDeviceProperties properties{};
        vkGetPhysicalDeviceProperties(candidate, &properties);
@@ -240,7 +293,7 @@ index f836426..427a82e 100644
        const int score = physicalDeviceTypeScore(properties.deviceType) + (dedicatedCompute ? 100 : 0);
        if (score > bestScore) {
          bestScore = score;
-@@ -1643,7 +1636,7 @@ private:
+@@ -1643,7 +1653,7 @@ private:
      }
  
      if (physicalDevice == VK_NULL_HANDLE) {
@@ -249,7 +302,7 @@ index f836426..427a82e 100644
        return false;
      }
      return true;
-@@ -3363,6 +3356,11 @@ bool VulkanRenderer::Impl::createBuffer(
+@@ -3363,6 +3373,11 @@ bool VulkanRenderer::Impl::createBuffer(
    VkDeviceSize *allocatedBytes,
    VkMemoryPropertyFlags *actualMemoryFlags
  ) {
@@ -261,7 +314,7 @@ index f836426..427a82e 100644
    VkBufferCreateInfo bufferInfo{};
    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
    bufferInfo.size = size;
-@@ -6638,55 +6636,36 @@ bool VulkanRenderer::Impl::renderCoreBootstrap(
+@@ -6639,55 +6654,36 @@ bool VulkanRenderer::Impl::renderCoreBootstrap(
      );
      vkCmdPushConstants(commandBuffer, copyPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(formatPushConstants), formatPushConstants);
      vkCmdDispatch(commandBuffer, formatGroups, 1, 1);
@@ -345,7 +398,7 @@ index f836426..427a82e 100644
  
    VkMemoryBarrier hostBarrier{};
    hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-@@ -6738,23 +6717,21 @@ bool VulkanRenderer::Impl::renderCoreBootstrap(
+@@ -6739,23 +6735,21 @@ bool VulkanRenderer::Impl::renderCoreBootstrap(
    diagnostics.commandBufferMs = elapsedMilliseconds(commandStart, commandEnd);
  
    const PerfClock::time_point outputCopyStart = PerfClock::now();
@@ -378,7 +431,7 @@ index f836426..427a82e 100644
      lastError = "The requested render window does not fit inside the Vulkan destination image view.";
      return false;
    }
-@@ -7574,7 +7551,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7575,7 +7569,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
    aggregate.tileOverlap = overlap;
    aggregate.uploadBytes = static_cast<uint64_t>(fullSourceByteCount);
  
@@ -386,7 +439,7 @@ index f836426..427a82e 100644
    bool capturedPassList = false;
    uint32_t tileIndex = 0u;
    for (uint32_t tileY = 0u; tileY < tileRows; ++tileY) {
-@@ -7606,28 +7582,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7607,28 +7600,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
          return false;
        }
  
@@ -415,7 +468,7 @@ index f836426..427a82e 100644
        activeTileContext.enabled = true;
        activeTileContext.fullWidth = static_cast<uint32_t>(fullWidth);
        activeTileContext.fullHeight = static_cast<uint32_t>(fullHeight);
-@@ -7640,7 +7594,7 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7641,7 +7612,7 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
        activeTileContext.halationBoostMilestoneEnabled = halationBoostMilestoneEnabled;
        activeTileContext.fullFrameSource = true;
        const RenderWindow workingWindow{workingX0, workingY0, workingX1, workingY1};
@@ -424,7 +477,7 @@ index f836426..427a82e 100644
        activeTileContext = {};
  
        const RendererDiagnostics tileDiagnostics = diagnostics;
-@@ -7728,25 +7682,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7729,25 +7700,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
          updateSharedDiagnostics();
          return false;
        }
@@ -450,7 +503,7 @@ index f836426..427a82e 100644
      }
    }
  
-@@ -7852,6 +7787,26 @@ bool VulkanRenderer::render(
+@@ -7853,6 +7805,42 @@ bool VulkanRenderer::render(
    return false;
  }
  
@@ -467,11 +520,27 @@ index f836426..427a82e 100644
 +      !checkTable("SpektraOutputGamutCompression.f32", kSpektraOutputGamutCompressionElementCount)) {
 +    return false;
 +  }
-+  // Creating the shared backend loads every SPIR-V module and compute pipeline.
-+  auto backend = acquireVulkanSharedBackend(message);
-+  if (!backend) return false;
-+  message = backend->physicalDeviceProperties.deviceName;
-+  return true;
++  // The Blender menu needs a device and the packaged resources. Leave shader
++  // compilation and its driver diagnostics to the first actual render.
++  for (const char *name : {
++      "shaders/SpektraCopy.comp.spv", "shaders/SpektraFormatConvert.comp.spv",
++      "shaders/SpektraFilmExposure.comp.spv", "shaders/SpektraCurveDevelop.comp.spv",
++      "shaders/SpektraPrintScan.comp.spv", "shaders/SpektraHalation.comp.spv",
++      "shaders/SpektraDiffusion.comp.spv", "shaders/SpektraDir.comp.spv",
++      "shaders/SpektraScannerPost.comp.spv", "shaders/SpektraGrain.comp.spv"}) {
++    const auto path = findResourcePath(name);
++    std::ifstream shader(path, std::ios::binary | std::ios::ate);
++    const std::streamoff bytes = shader.tellg();
++    uint32_t header[5]{};
++    if (bytes <= static_cast<std::streamoff>(sizeof(header)) || bytes % 4 != 0 ||
++        !shader.seekg(0).read(reinterpret_cast<char *>(header), sizeof(header)) ||
++        header[0] != 0x07230203u || header[1] < 0x00010000u || header[1] > 0x00010600u ||
++        (header[1] & 0xffu) != 0 || header[3] == 0 || header[4] != 0) {
++      message = std::string("Missing or invalid Vulkan shader: ") + name;
++      return false;
++    }
++  }
++  return VulkanSharedBackend::probeDevice(message);
 +}
 +
  std::unique_ptr<Renderer> createNativeRenderer() {

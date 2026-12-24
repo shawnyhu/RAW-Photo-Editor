@@ -339,6 +339,8 @@ def _materialize(scene, passes, folder, mode='RENDER'):
                 stack.callback(retouch_node.apply_result, node, node.node_tree.nodes[retouch_node.CACHE_NODE].image,
                                retouch_node.edited_image(node))
                 retouch_node.apply_result(node, image, edited)
+                if mode == 'RENDER' and bpy.app.background:
+                    retouch_node.prepare_render(node, stack)
             else:
                 image.colorspace_settings.name = 'Linear Rec.709'
                 image.alpha_mode = 'PREMUL'
@@ -382,7 +384,7 @@ def _scene_film_passes(instances):
     return passes
 
 
-def preview(scene, tree, node, output):
+def preview(scene, tree, node, output, *, capture_only=False):
     """Render a node in the snapshot, honoring paused previews on its inputs."""
     if not _needs_bake(node):
         raise ValueError('The selected effect no longer needs a preview')
@@ -392,7 +394,12 @@ def preview(scene, tree, node, output):
     root = effect.node_group
     nodes = _scene_film_passes(scene_pipeline.upstream(scene, [node.inputs['Image']], effect=effect,
                                                       parents=path, mode='PREVIEW'))
-    with TemporaryDirectory(prefix='spektrafilm-preview-') as tmp:
+    # A superseded worker can be killed before it runs cleanup. Keep captures
+    # under the snapshot directory the parent removes once the worker exits.
+    with TemporaryDirectory(dir=Path(output).parent, prefix='spektrafilm-preview-') as tmp:
         folder = Path(tmp)
         with _materialize(scene, nodes, folder, 'PREVIEW'):
-            _process(scene, root, node, path, folder, Path(output), mode='PREVIEW')
+            if capture_only:
+                _capture(scene, root, node, path, folder, 'PREVIEW').replace(output)
+            else:
+                _process(scene, root, node, path, folder, Path(output), mode='PREVIEW')

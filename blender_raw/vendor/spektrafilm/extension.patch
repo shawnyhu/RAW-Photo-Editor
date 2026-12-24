@@ -80,7 +80,22 @@ index 0a81297..4411386 100644
  }
  
  using PerfClock = std::chrono::steady_clock;
-@@ -3475,14 +3418,17 @@ bool prepareStaticResources(const RenderParams &params) {
+@@ -3045,12 +2988,14 @@
+     }
+     uint64_t frequency = 1000000000ull;
++#if defined(__MAC_26_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_26_0
+     if (@available(macOS 26.0, *)) {
+       if ([device respondsToSelector:@selector(queryTimestampFrequency)]) {
+         const uint64_t queried = [device queryTimestampFrequency];
+         if (queried > 0ull) {
+           frequency = queried;
+         }
+       }
+     }
++#endif
+     return static_cast<double>(ticks) * 1000.0 / static_cast<double>(frequency);
+   }
+@@ -3475,14 +3420,17 @@ bool prepareStaticResources(const RenderParams &params) {
          return;
        }
  

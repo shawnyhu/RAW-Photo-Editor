@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise native effect inputs, cross-effect film dependencies and render pixels."""
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -9,8 +10,15 @@ import bpy
 import numpy as np
 import OpenImageIO as oiio
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from blender_raw import catalog, compositor, film_backend, film_bake, film_node, film_preview, scene_pipeline, native_effects, spektrafilm_engine
+installed = '--installed' in sys.argv
+if installed:
+    from bl_ext.user_default.raw_photo_editor import (
+        catalog, compositor, film_backend, film_bake, film_node, film_preview,
+        scene_pipeline, native_effects, spektrafilm_engine)
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from blender_raw import (catalog, compositor, film_backend, film_bake, film_node,
+                             film_preview, scene_pipeline, native_effects, spektrafilm_engine)
 
 
 def write(path, pixels):
@@ -52,6 +60,50 @@ def nest_effect(effect):
     outer.links.new(group.outputs[0], sink.inputs[0])
     effect.node_group = outer
     return group
+
+
+def alpha_exchange(folder):
+    # Lite processes straight colour and leaves the original coverage untouched.
+    rgba = np.array([[(0., 0., 0., 0.), (.1, .2, .3, .5), (.2, .4, .6, 1.)]], dtype=np.float32)
+    write(folder / 'alpha.exr', rgba)
+    with np.testing.assert_raises(ValueError):
+        film_backend.process(folder / 'alpha.exr', folder / 'retired.exr', {'engine': 'ofx'})
+
+    def render(pixels):
+        np.testing.assert_allclose(pixels[..., 3], 1.)
+        np.testing.assert_allclose(pixels[0, 1, :3], (.2, .4, .6))
+        pixels[..., :3] += .125
+        return pixels
+
+    with patch.object(spektrafilm_engine, 'render_rgba', side_effect=render):
+        film_backend.process(folder / 'alpha.exr', folder / 'graded.exr', {})
+    rgba[..., :3] += .125 * rgba[..., 3:4]
+    np.testing.assert_allclose(read(folder / 'graded.exr'), rgba, atol=1e-6)
+    print('PASS Lite preserves transparency and premultiplied colour', flush=True)
+
+
+def detached_scan(scene, film):
+    key = film_preview._key(film)
+    output = film.node_tree.nodes['Film Output'].inputs['Image']
+    with patch.object(film_preview, '_active_nodes', return_value={key: (scene, film, ())}):
+        for live in (True, False):
+            film.live_preview = live
+            image = bpy.data.images.new('Held scan', width=64, height=48, float_buffer=True)
+            film_node.apply_result(film, image)
+            film.status = 'Ready'
+            film_preview._pending.pop(key, None)
+            film_preview._seen[key] = film_preview._signature(film, scene)[0]
+            film_preview._tick()
+            assert film_preview._result_image(film) == image and key not in film_preview._pending
+            assert output.links[0].from_node.name == 'Film Position'
+
+            bpy.data.images.remove(image, do_unlink=True)
+            assert film_preview.preview_status(film)[0] == 'IDLE'
+            film_preview._tick()
+            assert output.links[0].from_node.name == 'Film Input'
+            assert (key in film_preview._pending) == live
+            assert film_preview.preview_status(film)[0] == ('QUEUED' if live else 'IDLE')
+    print('PASS detached Film images restore the input and only live previews queue a replacement', flush=True)
 
 
 def run(folder):
@@ -97,12 +149,13 @@ def run(folder):
     exposure_effect.enable_for_preview = True
     print('PASS native effect parameter and enable flags change actual film input and its signature', flush=True)
 
-    second_effect, second = add_effect(scene, 'Second Film',
-                                      film_node.OFX_TYPE if '--ofx' in sys.argv else film_node.FILM_TYPE)
+    second_effect, second = add_effect(scene, 'Second Film', film_node.FILM_TYPE)
     second.live_preview = True
     calls = []
 
     def half(source, output, recipe, **kwargs):
+        # All intermediate captures must be owned by the parent job on cancellation.
+        assert folder.resolve() in Path(source).resolve().parents, source
         pixels = read(source)
         calls.append(pixels.copy())
         pixels[:, :, :3] *= .5
@@ -129,6 +182,7 @@ def run(folder):
     getattr(exposure_effect.properties.inputs, parameter.identifier).value = 3.0
     assert scene_pipeline.stack_signature(scene) != before
     print('PASS thumbnail signature and temporary film result restoration', flush=True)
+    detached_scan(scene, film)
 
 
 def real_film(folder):
@@ -216,18 +270,27 @@ def real_film(folder):
     print('PASS real Spektrafilm snapshot preview worker and main-thread result binding', flush=True)
 
 
-catalog.register()
-compositor.register()
+if not installed:
+    catalog.register()
+    compositor.register()
 try:
     # The default suite mocks Film processing and needs only node construction;
     # hosted runners may have no Vulkan/Metal device for the node's poll callback.
-    with tempfile.TemporaryDirectory(prefix='native-scene-pipeline-') as temporary, (
+    # Linux has no native Lite library. Load the bundled stock JSON without probing
+    # native descriptors for this graph-only test. Supported builds load the real tables.
+    with (
+        tempfile.TemporaryDirectory(prefix='native-scene-pipeline-') as temporary,
         nullcontext() if '--real-film' in sys.argv else
-        patch.object(spektrafilm_engine, 'backend_error', return_value='')
+        patch.object(spektrafilm_engine, 'backend_error', return_value=''),
+        patch.multiple(spektrafilm_engine, default_film=lambda: 'kodak_portra_400',
+                       validate_parameter=lambda *args: None)
+        if sys.platform == 'linux' and '--real-film' not in sys.argv else nullcontext(),
     ):
+        alpha_exchange(Path(temporary))
         run(Path(temporary))
         if '--real-film' in sys.argv:
             real_film(Path(temporary))
 finally:
-    compositor.unregister()
-    catalog.unregister()
+    if not installed:
+        compositor.unregister()
+        catalog.unregister()

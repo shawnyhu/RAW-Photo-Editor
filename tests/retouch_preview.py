@@ -160,6 +160,22 @@ def run(folder, starts):
     assert not preview._pending and not preview._job and starts.call_count == 3
     print('PASS stale mask removal, idle states, worker error, direct RAW recovery and Color Range', flush=True)
 
+    # Stop a real Blender snapshot worker, as on opening a different file.
+    # The process must exit before its open log and intermediate images can be
+    # deleted on Windows. The test does not depend on the worker's render speed.
+    exposure.enable_for_preview = True
+    node.selection = 'FACE'
+    preview._tick()
+    status(node, 'QUEUED')
+    preview._pending[preview._key(node)] = 0.
+    preview._tick()
+    job = preview._job
+    assert job and starts.call_args.kwargs['blender']
+    preview._stop()
+    assert job.cancelled and job.process.poll() is not None
+    assert not Path(job.worker_dir.name).exists() and not Path(job.snapshot_dir.name).exists()
+    print('PASS cancelled Blender preview releases both worker and snapshot directories', flush=True)
+
 
 with TemporaryDirectory(prefix='photo-retouch-preview-') as temporary:
     directory = Path(temporary)

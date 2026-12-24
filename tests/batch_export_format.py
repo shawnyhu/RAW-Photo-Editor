@@ -55,7 +55,7 @@ def state(scene):
 
 def run(folder):
     data = gzip.decompress((ROOT / 'tests/fixtures/highlight-chart.dng.gz').read_bytes())
-    photos = []
+    photo_ids = []
     for index in range(3):
         original = folder / f'Photo-{index + 1}.dng'
         original.write_bytes(data)
@@ -69,7 +69,9 @@ def run(folder):
         dev.camera_input, dev.look = 'AUTO', 'NONE'
         dev.auto_exposure, dev.white_balance = 'AS_SHOT', 'CAMERA'
         photo.selected = True
-        photos.append(photo)
+        photo_ids.append(photo.uid)
+    # Growing Blender's collection can invalidate previously returned RNA wrappers.
+    photos = [catalog.lookup_photo(bpy.context.scene, uid) for uid in photo_ids]
     selected = photos[0].scene
     options = selected.render.image_settings
     options.file_format, options.color_mode, options.quality = 'JPEG', 'BW', 87
@@ -133,6 +135,25 @@ def run(folder):
         bpy.data.scenes.remove(temporary)
     assert [state(p.scene) for p in photos[1:]] == original_states[1:]
     print('PASS programmatic per-photo formats, quality and custom output curve settings', flush=True)
+
+    # A cancelled child cannot run its own finally blocks. Put a stand-in
+    # partial EXR alongside its real render sandbox before terminating it.
+    destination = folder / 'cancelled'
+    destination.mkdir()
+    saved = destination / 'keep.exr'
+    saved.write_bytes(b'previously saved')
+    try:
+        jobs.start_export(bpy.context, photos, destination)
+        staging, = destination.glob('.photo-editor-*')
+        intermediate = staging / 'film' / 'input.exr'
+        intermediate.parent.mkdir()
+        intermediate.write_bytes(b'incomplete')
+    finally:
+        jobs.cancel_export()
+    assert not staging.exists() and not jobs.export_running()
+    assert saved.read_bytes() == b'previously saved'
+    assert list(destination.iterdir()) == [saved]
+    print('PASS cancelled export cleans its partial files and preserves earlier output', flush=True)
 
 
 if not INSTALLED:

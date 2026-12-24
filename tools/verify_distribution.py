@@ -1,8 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Check the built extension and create a history-free source ZIP from the same files."""
 import argparse
 import hashlib
 import io
-import json
 from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
@@ -10,20 +10,48 @@ import tomllib
 import zipfile
 
 
+if not __debug__:
+    raise RuntimeError("Distribution checks require Python assertions. Run without -O.")
+
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {
     "README.md", "CHANGELOG.md", "LICENSE", ".gitignore", ".gitattributes", "AGENTS.md",
-    "docs/workflow.md", "docs/development.md", "docs/development-log.md",
+    "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
     "docs/spektrafilm-beta5-mac-handoff.md",
     "docs/spektrafilm-beta6-mac-handoff.md",
     "docs/auto-level-beta7-mac-handoff.md",
     "docs/auto-level-beta8-mac-handoff.md",
 }
-STOCK_FILES = {
+VENDOR_FILES = {
+    "THIRD_PARTY.md", "LICENSE.LibRaw", "LICENSE.rawpy", "LICENSE.zlib",
+    "LICENSE.JasPer", "LICENSE.LittleCMS", "LICENSE.libjpeg-turbo.md", "LICENSE.libjpeg-turbo-IJG",
+    "LICENSE.LLVM-OpenMP", "LICENSE.ittnotify", "LICENSE.pybind11", "LICENSE.pyexiv2",
+    "LICENSE.Brotli", "LICENSE.Exiv2", "LICENSE.Exiv2-XMP", "NOTICE.Exiv2",
+    "lcms2/LICENSE", "lcms2/NOTICE.md", "camera_profiles/LICENSE.RAWmakase", "camera_profiles/NOTICE.md",
+    "apple_raw/bridge.mm", "apple_raw/build_macos.py",
+    "nikon_he/README.md", "nikon_he/bridge.cpp", "nikon_he/build_macos.py", "nikon_he/sony_arw6.patch",
+    "nikon_he/LICENSE.Zig", "nikon_he/LICENSE.libcxx", "nikon_he/LICENSE.libcxxabi",
+    "nikon_he/LICENSE.libunwind", "nikon_he/LICENSE.mingw-w64", "nikon_he/LICENSE.winpthreads",
+}
+LIBRAW_SOURCES = {
+    "LibRaw-0.22.2-source.tar.gz": "95df0a1e14ada99595632ca4556082fe4653cf74ce21ebdfb2f1d8729cab323d",
+    "nikon_he/LibRaw-70513b5-source.tar.gz": "26015c279de35d9bd307876ea36480e1c5efabd4fdbad9e515c643294c2096c5",
+}
+LITE_FILES = {
+    "photo_film.dll", "libphoto_film.dylib", "SpektraFilm.metal",
+    "SpektraHanatos2025Spectra.f32", "SpektraOutputGamutCompression.f32",
+    "LICENSE.colour-science", "LICENSE.llvm", "LICENSE.mingw-w64",
+    "SPEKTRAFILM_LICENSE.txt", "THIRD_PARTY_NOTICES.txt",
+    "core-source.tar.gz", "vulkan-source.tar.gz", "build_macos.py", "build_windows.py",
+    "extension.patch", "windows.patch", "photo_bridge.mm", "photo_film.def",
     "additional-stock-data.tar.gz", "pack_stock_data.py", "pack_stock_grain.py",
     "stock_grain.toml", "stock_grain_areas.json", "stock-tables.patch",
-    "stock_defaults.json", "bw-stock-model.patch",
+    "stock_defaults.json", "bw-stock-model.patch", "frame-resources.patch",
     "dyeworks-eterna-print-filters.json", "NOTICE.md", "CHANGELOG.txt",
+}
+RETIRED_OFX_FILES = {
+    "spektrafilm_ofx", "photo_ofx_host", "photo_ofx_host.exe", "spektrafilm_ofx_engine.py",
+    "ofx_config.py", "ofx_node.py", "ofx_schema.py", "ofx_preset.py",
 }
 STOCK_NOTICES = {
     "Legal/Negs/FOTUFILM_LICENSE.txt", "Legal/Negs/SPEKTRAFILM_LICENSE.txt",
@@ -43,6 +71,26 @@ ORT_WHEELS = {
 }
 
 
+def verify_raw(package, wheels):
+    for name in VENDOR_FILES:
+        assert package.read("vendor/" + name).strip(), name
+    for name, digest in LIBRAW_SOURCES.items():
+        assert hashlib.sha256(package.read("vendor/" + name)).hexdigest() == digest, name
+    for project, source in (("rawpy", "rawpy/_rawpy.pyx"), ("pyexiv2", "pyexiv2/lib/exiv2api.cpp")):
+        for platform in ("win_amd64.whl", "arm64.whl"):
+            wheel, = [w for w in wheels if w.startswith(f"wheels/{project}-") and w.endswith(platform)]
+            with zipfile.ZipFile(io.BytesIO(package.read(wheel))) as binding:
+                assert binding.read(source).strip(), wheel
+                licenses = {PurePosixPath(p).name for p in binding.namelist()
+                            if "/LICENSE" in p and binding.read(p).strip()}
+                assert "LICENSE" in licenses, wheel
+                if project == "rawpy":
+                    assert "LICENSE.LibRaw" in licenses, wheel
+                    if platform == "win_amd64.whl":
+                        assert {"LICENSE.LLVM-OpenMP", "LICENSE.ittnotify"} <= licenses
+                        assert {"rawpy/raw_r.dll", "rawpy/libomp.dll"} <= set(binding.namelist())
+
+
 def verify_portrait(package, wheels):
     """Prevent placeholder model files and incomplete offline installations."""
     for name in ("NOTICE.md", "LICENSE.YuNet", "APACHE.txt"):
@@ -58,11 +106,53 @@ def verify_portrait(package, wheels):
                 assert runtime.read("onnxruntime/" + notice).strip(), name
 
 
+def verify_lite(package):
+    """Keep both native renderers paired with their build inputs and notices."""
+    root = "vendor/spektrafilm/"
+    assert "spektrafilm/NOTICE.md" in package.read("vendor/THIRD_PARTY.md").decode()
+    assert "10.25039/CIE.DS.xvudnb9b" in package.read(root + "NOTICE.md").decode()
+    for name in LITE_FILES:
+        assert package.getinfo(root + name).file_size, "Empty Spektrafilm Lite file: " + name
+        if "LICENSE" in name or "NOTICES" in name:
+            assert package.read(root + name).strip(), "Empty Spektrafilm Lite notice: " + name
+    for name, digest in {
+        "SpektraHanatos2025Spectra.f32": "d615aaedaf269d07b14a351c0c9d54dc7c1df55e9da5f96246e4a737e0fe320f",
+        "SpektraOutputGamutCompression.f32": "d633700344a0e47f6729e14d20418b7048695ea22fecc59dc30f23f66f3956f6",
+    }.items():
+        assert hashlib.sha256(package.read(root + name)).hexdigest() == digest, name
+    # Catch a stale library on either platform before shipping Python bindings
+    # that require the new API. Actual symbol lookup is tested inside Blender.
+    for name in ("photo_film.dll", "libphoto_film.dylib"):
+        library = package.read(root + name)
+        for symbol in ("photo_film_probe", "photo_film_render_parameters",
+                       "photo_film_render_batch", "photo_film_render_preview", "photo_film_batch_end"):
+            assert symbol.encode() + b"\0" in library, f"{name} missing {symbol}"
+    archives = {
+        "core-source.tar.gz": {"LICENSE.txt", "Legal/THIRD_PARTY_NOTICES.txt",
+                               "src/SpektraAppBridge.mm", "src/SpektraMetalRenderer.mm",
+                               "shaders/SpektraFilm.metal", "tools/generate_profile_curves.py"},
+        "vulkan-source.tar.gz": {"src/SpektraVulkanRenderer.cpp", "src/SpektraVulkanRenderer.h"},
+        "additional-stock-data.tar.gz": STOCK_NOTICES,
+    }
+    for name, required in archives.items():
+        with tarfile.open(fileobj=io.BytesIO(package.read(root + name)), mode="r:gz") as archive:
+            files = {entry.name for entry in archive if entry.isfile() and entry.size}
+            assert required <= files, f"Missing files in {name}: {sorted(required - files)}"
+            for path in required:
+                assert archive.extractfile(path).read().strip(), f"Empty {path} in {name}"
+            if name == "vulkan-source.tar.gz":
+                sources = {PurePosixPath(path).name for path in files if path.endswith(".comp")}
+                binaries = {PurePosixPath(entry.filename).stem for entry in package.infolist()
+                            if entry.filename.startswith(root + "shaders/")
+                            and entry.filename.endswith(".comp.spv") and entry.file_size}
+                assert sources and sources == binaries, "Vulkan shader sources and binaries must match"
+
+
 def inspect_file(name, data):
     parts = PurePosixPath(name.lower()).parts
     if PurePosixPath(name).is_absolute() or ".." in parts:
         raise ValueError(f"Invalid archive path: {name}")
-    if any(p == ".git" or p.endswith((".dcp", ".ofx", ".ofx.bundle")) or
+    if any(p == ".git" or p in RETIRED_OFX_FILES or p.endswith((".dcp", ".ofx", ".ofx.bundle")) or
            p.startswith(("vcomp", "blender_photo_editor-")) and p.endswith((".dll", ".zip"))
            for p in parts):
         raise ValueError(f"Unexpected distribution file: {name}")
@@ -84,25 +174,13 @@ def build(artifact, source):
         manifest = tomllib.loads(package.read("blender_manifest.toml").decode())
         assert manifest["maintainer"] == "ShawnHu" and manifest["id"] == "raw_photo_editor"
         assert manifest["license"] == ["SPDX:GPL-3.0-or-later"]
+        assert package.read("LICENSE.txt").splitlines() == (ROOT / "LICENSE").read_bytes().splitlines()
         wheels = {p.removeprefix("./") for p in manifest["wheels"]}
         assert len(wheels) == 6 and wheels == {p for p in paths if p.endswith(".whl")}
+        verify_raw(package, wheels)
         verify_portrait(package, wheels)
-        wheel, = [p for p in paths if p.startswith("wheels/rawpy-") and p.endswith("win_amd64.whl")]
-        with zipfile.ZipFile(io.BytesIO(package.read(wheel))) as rawpy:
-            assert {"rawpy/raw_r.dll", "rawpy/libomp.dll"} <= set(rawpy.namelist())
-            assert any(p.endswith("/LICENSE.LLVM-OpenMP") for p in rawpy.namelist())
-            assert any(p.endswith("/LICENSE.ittnotify") for p in rawpy.namelist())
-        schema = json.loads(package.read("vendor/spektrafilm_ofx/parameters.json"))
-        assert all("hint" not in row for row in schema["parameters"])
-        assert set(schema["choice_dependencies"]) == {"film", "paper"}
-        assert "quickPresetSelection" not in {p["name"] for p in schema["parameters"]}
-        assert "10.25039/CIE.DS.xvudnb9b" in package.read("vendor/spektrafilm/NOTICE.md").decode()
-        required = {"vendor/spektrafilm/" + name for name in STOCK_FILES}
-        assert required <= paths, "Missing bundled stock sources: " + str(sorted(required - paths))
+        verify_lite(package)
         assert not any(name.startswith("assets/film_presets/") for name in paths), "Retired built-in presets must not ship"
-        with tarfile.open(fileobj=io.BytesIO(package.read("vendor/spektrafilm/additional-stock-data.tar.gz"))) as stocks:
-            assert STOCK_NOTICES <= set(stocks.getnames()), "Missing stock license or attribution"
-            assert all(stocks.extractfile(name).read().strip() for name in STOCK_NOTICES)
         for name in paths:
             if name.endswith("/"):
                 continue
@@ -118,7 +196,10 @@ def build(artifact, source):
     ).decode().split("\0")
     selected = {p for p in files if (ROOT / p).is_file() and
                 (p in ROOT_FILES or p.startswith(("blender_raw/", "tools/", "tests/", ".github/workflows/")))}
-    selected.add("blender_raw/" + wheel)
+    selected.update("blender_raw/" + wheel for wheel in wheels)
+    required = {"LICENSE", "tools/build_windows_rawpy.py", "tools/build_macos_metadata.py",
+                "tools/convert_face_mesh.py", "tools/convert_selfie.py", "tools/build_workspace_template.py"}
+    assert required <= selected, f"Missing source distribution files: {sorted(required - selected)}"
     with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as output:
         for path in sorted(selected):
             data = (ROOT / path).read_bytes()

@@ -18,6 +18,7 @@ from . import adjust_effects, catalog, compositor, crop_node, film_node, levels_
 KIND_TAG = "photo_editor_native_effect"
 UID_TAG = "photo_editor_effect_uid"
 PRIMARY_NODE_TAG = "photo_editor_effect_node"
+LEGACY_FILM_TYPE = "BlenderPhotoSpektrafilmOFX"
 CUSTOM_TYPE = "CUSTOM"
 _isolating = False
 _registered = False
@@ -371,7 +372,7 @@ def _clone_group(source, copies=None, processing=None):
 def _create_effect(scene, kind, *, photo=None, group=None):
     """Append an independent photo stage or editable Custom Compositor effect."""
     names = {compositor.READER_TYPE: 'Raw Reader', compositor.DEVELOPER_TYPE: 'Raw Developer',
-             film_node.FILM_TYPE: 'Spektrafilm Lite', film_node.OFX_TYPE: 'Spektrafilm OFX',
+             film_node.FILM_TYPE: 'Spektrafilm Lite',
              crop_node.TYPE: 'Crop & Perspective', CUSTOM_TYPE: 'Custom Compositor',
              **adjust_effects.PHOTO_NODES, **adjust_effects.NODES}
     if kind not in names:
@@ -646,6 +647,10 @@ def _draw_metadata(layout, photo):
         row.label(text=str(value or '—'))
 
 
+def _legacy_film(effect):
+    return effect.node_group and effect.node_group.get(KIND_TAG) == LEGACY_FILM_TYPE
+
+
 class BR_PT_native_effect_controls(bpy.types.Panel):
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
@@ -656,7 +661,8 @@ class BR_PT_native_effect_controls(bpy.types.Panel):
     @classmethod
     def poll(cls, context):
         return bool(context.scene and (context.scene.get(compositor.STUDIO_TAG)
-                    or any(effect_node(effect) for effect in context.scene.compositor_effects)))
+                    or any(effect_node(effect) or _legacy_film(effect)
+                           for effect in context.scene.compositor_effects)))
 
     def draw_header_preset(self, context):
         if not _ui_panel_ready(context):
@@ -674,6 +680,11 @@ class BR_PT_native_effect_controls(bpy.types.Panel):
         # The active effect may be a completely different card.
         effect = self.custom_data
         if not effect:
+            return
+        if _legacy_film(effect):
+            self.layout.label(text="Spektrafilm OFX has been retired.", icon='ERROR')
+            self.layout.label(text="Keep this node muted.")
+            self.layout.label(text="Use 1.2.1 for the original look.")
             return
         node = effect_node(effect)
         if not node:
@@ -721,7 +732,7 @@ class BR_MT_adjust_effects(bpy.types.Menu):
 
 
 _RAW_ENTRIES = ((compositor.READER_TYPE, 'Raw Reader'), (compositor.DEVELOPER_TYPE, 'Raw Developer'))
-_FILM_ENTRIES = ((film_node.FILM_TYPE, 'Spektrafilm Lite'), (film_node.OFX_TYPE, 'Spektrafilm OFX'))
+_FILM_ENTRIES = ((film_node.FILM_TYPE, 'Spektrafilm Lite'),)
 _COMPOSITOR_ENTRIES = ((crop_node.TYPE, 'Crop & Perspective'), (CUSTOM_TYPE, 'Custom Compositor'),
                        *adjust_effects.PHOTO_NODES.items())
 

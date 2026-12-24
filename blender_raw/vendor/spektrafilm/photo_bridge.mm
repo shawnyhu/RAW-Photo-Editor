@@ -4,8 +4,10 @@
 #include "SpektraProfileCurves.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <memory>
+#include <new>
 #ifdef _WIN32
 #include <string>
 namespace spektrafilm {
@@ -24,6 +26,25 @@ extern "C" int photo_film_probe(char *message, size_t size) {
     std::snprintf(message, size, "Unexpected error initializing the Vulkan renderer");
   }
   return 0;
+}
+#elif defined(__APPLE__)
+#import <Metal/Metal.h>
+
+// Node menus poll on Blender's main thread. Compile the full shader library
+// only when a worker actually renders, preserving compile errors there.
+extern "C" int photo_film_probe(char *message, size_t size) {
+  @autoreleasepool {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+      std::snprintf(message, size, "Metal is not available on this system.");
+      return 0;
+    }
+    if (![device newCommandQueue]) {
+      std::snprintf(message, size, "Unable to create Metal command queue.");
+      return 0;
+    }
+    return 1;
+  }
 }
 #endif
 
@@ -59,8 +80,25 @@ extern "C" const char *photo_film_stock_calibration(int32_t index, PhotoFilmStoc
   return film->type;
 }
 
+// One session per isolated serial worker. No pixel pointers survive a call.
+// In particular, Metal scratch textures allocated for a larger image cannot be reused
+// for a smaller blur. Compare the complete native recipe after host overrides.
+struct PhotoFilmSession {
+  bool preview = false;
+  std::unique_ptr<SpektraRendererHandle, decltype(&SpektraRendererDestroy)> renderer{
+      nullptr, SpektraRendererDestroy};
+  int width = 0, height = 0;
+  double frame = 0;
+  SpektraAppRenderParams recipe{};
+};
+
+extern "C" void photo_film_batch_end(PhotoFilmSession *session) {
+  delete session;
+}
+
 static int render_frame(float *source, float *result, int width, int height,
-                        SpektraAppRenderParams &recipe, double frame, char *error, size_t error_size) {
+                        SpektraAppRenderParams &recipe, double frame, char *error, size_t error_size,
+                        PhotoFilmSession *session = nullptr) {
   // Full film simulation requires calibrated, matching material families.
   // Direct scans and Print Only do not use a film/print pairing.
   if (recipe.process == 0) {
@@ -72,28 +110,38 @@ static int render_frame(float *source, float *result, int width, int height,
       return 0;
     }
   }
-#ifdef _WIN32
   if (!source || !result || width <= 0 || height <= 0 || width > INT32_MAX / 16 ||
       uint64_t(width) * height > UINT32_MAX / 16) {
     std::snprintf(error, error_size, "Invalid film buffers or image dimensions exceed the native buffer range");
     return 0;
   }
-#endif
 #ifdef __APPLE__
   @autoreleasepool
 #endif
   {
     try {
-      std::unique_ptr<SpektraRendererHandle, decltype(&SpektraRendererDestroy)> renderer(
-          SpektraRendererCreate(), SpektraRendererDestroy);
+      // The compositor supplies linear pixels. The upstream Developer owns metering.
+      recipe.inputColorSpace = SpektraAppLinearRec709ColorSpace();
+      recipe.outputColorSpace = SpektraAppLinearRec709ColorSpace();
+      recipe.autoExposure = 0;
+      PhotoFilmSession local;
+      auto &state = session ? *session : local;
+      auto &renderer = state.renderer;
+      const bool reuse = renderer && state.width == width && state.height == height &&
+                         state.frame == frame &&
+                         (state.preview || std::memcmp(&state.recipe, &recipe, sizeof(recipe)) == 0);
+      if (!reuse) {
+        renderer.reset();
+        renderer.reset(SpektraRendererCreate());
+        state.width = width;
+        state.height = height;
+        state.frame = frame;
+        state.recipe = recipe;
+      }
       if (SpektraRendererIsAvailable(renderer.get())) {
-        // The compositor supplies linear pixels. The upstream Developer owns metering.
-        recipe.inputColorSpace = SpektraAppLinearRec709ColorSpace();
-        recipe.outputColorSpace = SpektraAppLinearRec709ColorSpace();
-        recipe.autoExposure = 0;
         SpektraImageBuffer in{source, width, height, width * 16, 4, 4};
         SpektraImageBuffer out{result, width, height, width * 16, 4, 4};
-        if (SpektraRendererRender(renderer.get(), &in, &out, &recipe, frame)) return 1;
+        if (SpektraRendererRender(renderer.get(), &in, &out, &recipe, frame)) return reuse ? 2 : 1;
       }
       std::snprintf(error, error_size, "%s", SpektraRendererLastError(renderer.get()));
     } catch (const std::exception &failure) {
@@ -109,9 +157,9 @@ static int render_frame(float *source, float *result, int width, int height,
   return 0;
 }
 
-extern "C" int photo_film_render_parameters(float *source, float *result, int width, int height,
-                                            const PhotoFilmParameter *parameters, size_t count,
-                                            double frame, char *error, size_t error_size) {
+static int render_parameters(PhotoFilmSession *session, float *source, float *result, int width, int height,
+                             const PhotoFilmParameter *parameters, size_t count,
+                             double frame, char *error, size_t error_size) {
   auto recipe = SpektraAppMakeDefaultRenderParams();
   for (size_t i = 0; i < count; ++i) {
     const auto &p = parameters[i];
@@ -140,7 +188,46 @@ extern "C" int photo_film_render_parameters(float *source, float *result, int wi
       return 0;
     }
   }
-  return render_frame(source, result, width, height, recipe, frame, error, error_size);
+  return render_frame(source, result, width, height, recipe, frame, error, error_size, session);
+}
+
+extern "C" int photo_film_render_parameters(float *source, float *result, int width, int height,
+                                            const PhotoFilmParameter *parameters, size_t count,
+                                            double frame, char *error, size_t error_size) {
+  return render_parameters(nullptr, source, result, width, height, parameters, count, frame, error, error_size);
+}
+
+// Status 1 creates a renderer, 2 reuses it. An error always invalidates the session.
+static int render_session(bool preview, PhotoFilmSession **slot, float *source, float *result,
+                          int width, int height, const PhotoFilmParameter *parameters,
+                          size_t count, double frame, char *error, size_t error_size) {
+  if (!slot) return 0;
+  std::unique_ptr<PhotoFilmSession> state(*slot ? *slot : new (std::nothrow) PhotoFilmSession);
+  *slot = nullptr;
+  if (!state) {
+    std::snprintf(error, error_size, "Cannot allocate film session");
+    return 0;
+  }
+  if (state->preview != preview) state->renderer.reset();
+  state->preview = preview;
+  int status = render_parameters(state.get(), source, result, width, height, parameters, count, frame,
+                                 error, error_size);
+  if (status) *slot = state.release();
+  return status;
+}
+
+extern "C" int photo_film_render_batch(PhotoFilmSession **slot, float *source, float *result,
+                                      int width, int height, const PhotoFilmParameter *parameters,
+                                      size_t count, double frame, char *error, size_t error_size) {
+  return render_session(false, slot, source, result, width, height, parameters, count, frame, error, error_size);
+}
+
+// Preview workers rebuild the complete parameter block on every edit. The
+// shared bridge clears all per-frame scratch before returning from a render.
+extern "C" int photo_film_render_preview(PhotoFilmSession **slot, float *source, float *result,
+                                        int width, int height, const PhotoFilmParameter *parameters,
+                                        size_t count, double frame, char *error, size_t error_size) {
+  return render_session(true, slot, source, result, width, height, parameters, count, frame, error, error_size);
 }
 
 // Preserve the scalar C entry points used by earlier versions of the node.

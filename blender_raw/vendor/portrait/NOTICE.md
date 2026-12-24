@@ -32,7 +32,7 @@ python tools/convert_face_mesh.py face_landmarker.task face_mesh.onnx
 
 ## MediaPipe Selfie Multiclass
 
-Adel Ahmadyan, Google, May 10, 2023. [Apache License 2.0](APACHE.txt). See the [Image Segmenter documentation](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter#multiclass-model) and [model card](https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/resolve/main/Model%20Card%20Multiclass%20Segmentation.pdf).
+Adel Ahmadyan, Google, May 10, 2023. [Apache License 2.0](APACHE.txt). See the [Image Segmenter documentation](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter#multiclass-model) and [model card](https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/blob/c7b7e9e0f1e73c10a12114379077b5257e60c25c/README.md).
 
 RAW Photo Editor converted the 256 × 256 model to ONNX opset 17, retaining the learned weights. The conversion normalizes tensor names, represents nearest-neighbor upsampling with equivalent integer floor sampling and adds a six-way softmax. The output classes are background, hair, body skin, face skin, clothes and other.
 

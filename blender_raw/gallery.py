@@ -520,12 +520,6 @@ def _size_preference_changed(self, context):
 class BR_GalleryPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
-    from .ofx_config import changed as _ofx_path_changed
-    spektrafilm_ofx_path: StringProperty(
-        name="Spektrafilm OFX Folder", subtype='DIR_PATH',
-        description="Complete official plugin folder; leave blank to use the system OFX installation",
-        update=_ofx_path_changed)
-
     thumbnail_s: IntProperty(name="Small (S)", description="Maximum thumbnail width in UI pixels",
                              default=catalog.THUMBNAIL_DEFAULTS["S"], min=50, soft_max=800, update=_size_preference_changed)
     thumbnail_m: IntProperty(name="Medium (M)", description="Maximum thumbnail width in UI pixels",
@@ -539,11 +533,6 @@ class BR_GalleryPreferences(bpy.types.AddonPreferences):
         column.use_property_split = True
         for name in ("thumbnail_s", "thumbnail_m", "thumbnail_l"):
             column.prop(self, name)
-        self.layout.separator()
-        self.layout.label(text="Spektrafilm OFX")
-        self.layout.prop(self, 'spektrafilm_ofx_path')
-        self.layout.operator('blender_raw.locate_spektrafilm_ofx', icon='FILE_FOLDER')
-        self.layout.label(text="Uses the complete official plugin. Lite is included with the extension.")
 
 
 def _activate(context, index, photo, extend=False, toggle=False):
@@ -1084,8 +1073,20 @@ def _export_ui(layout):
     status = jobs.export_status()
     if status:
         layout.label(text=status, icon='INFO')
+    if jobs.failed_export_uids():
+        layout.operator("blender_raw.select_failed_exports", icon='RESTRICT_SELECT_OFF')
     for item in jobs.export_details():
         layout.label(text=item)
+    for key, label, destination in jobs.export_recovery.entries():
+        box = layout.box()
+        box.label(text=label, icon='FILE_BLEND')
+        if destination:
+            box.label(text=destination, icon='FILE_FOLDER')
+        actions = box.row(align=True)
+        actions.operator_context = 'INVOKE_DEFAULT'
+        if destination:
+            actions.operator("blender_raw.resume_export", icon='PLAY').key = key
+        actions.operator("blender_raw.discard_export", icon='TRASH').key = key
 
 
 class BR_OT_gallery_filter(bpy.types.Operator):

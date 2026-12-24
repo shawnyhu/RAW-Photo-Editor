@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise Adjust menu actions, native settings and private scene effects in Blender 5.3.
 
 blender -b --factory-startup --offline-mode --python-exit-code 1 -P tests/adjust_effect_cards.py
@@ -7,17 +8,19 @@ To inspect the native controls in a real window, omit -b and append -- --ui.
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 import sys
 
 import bpy
 from bl_ui.node_add_menu_compositor import NODE_MT_compositor_node_color_adjust_base
 
 if '--installed' in sys.argv:
-    from bl_ext.user_default.raw_photo_editor import adjust_effects, adjustments, catalog, compositor, native_effects
+    from bl_ext.user_default.raw_photo_editor import (
+        adjust_effects, adjustments, catalog, compositor, film_node, gallery, native_effects)
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import blender_raw
-    from blender_raw import adjust_effects, adjustments, catalog, compositor, native_effects
+    from blender_raw import adjust_effects, adjustments, catalog, compositor, film_node, gallery, native_effects
     blender_raw.register()
 
 
@@ -43,19 +46,29 @@ class MenuLayout:
 
 
 def menus():
+    assert bpy.types.Node.bl_rna_get_subclass_py('BlenderPhotoSpektrafilmOFX') is None
+    assert 'spektrafilm_ofx_path' not in gallery.BR_GalleryPreferences.bl_rna.properties
+    assert film_node.BR_NODE_spektrafilm.bl_label == 'Spektrafilm Lite'
+    # A GPU is only needed to render. Exercise the compositor menu even on headless runners.
+    fake = SimpleNamespace(layout=MenuLayout())
+    with patch.object(compositor.spektrafilm_engine, 'backend_error', return_value=''):
+        compositor._add_node_menu(fake, SimpleNamespace(space_data=SimpleNamespace(tree_type='CompositorNodeTree')))
+    assert [(op.text, op.type) for op in fake.layout.items if 'Spektrafilm' in op.text] == [
+        ('Spektrafilm Lite', film_node.FILM_TYPE)]
     menu = bpy.types.SCENE_MT_add_compositor_effect
     assert native_effects._add_menu in menu.draw._draw_funcs
     fake = SimpleNamespace(layout=MenuLayout())
     native_effects._add_menu(fake, SimpleNamespace(workspace={}, scene={compositor.STUDIO_TAG: True}))
     assert [getattr(item, 'text', item) for item in fake.layout.items] == [
         'Search...', '|', 'BR_MT_adjust_effects', 'SCENE_MT_add_compositor_effect_root_catalogs',
-        '|', 'Spektrafilm Lite', 'Spektrafilm OFX', '|', 'Raw Reader', 'Raw Developer',
+        '|', 'Spektrafilm Lite', '|', 'Raw Reader', 'Raw Developer',
         'Crop & Perspective', 'Custom Compositor', 'Auto Level', 'Retouch']
     photo_items = fake.layout.items[-2:]
     assert fake.layout.items[0].menu_idname == menu.__name__
     fake.layout = MenuLayout()
     native_effects._add_menu(fake, SimpleNamespace(workspace={}, scene={}))
     assert 'Scene Effect' in [getattr(item, 'text', item) for item in fake.layout.items]
+    assert [op.kind for op in fake.layout.items if 'Spektrafilm' in getattr(op, 'text', '')] == [film_node.FILM_TYPE]
     assert fake.layout.items[-2:] == photo_items
     fake.layout = MenuLayout()
     native_effects.BR_MT_adjust_effects.draw(fake, None)

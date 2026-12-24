@@ -240,12 +240,15 @@ def _direct_reader_image(node, photo):
 
 
 def _meter_image(node):
+    if not node.node_tree:
+        return None
     variant = node.node_tree.nodes.get("Developed RAW")
     if variant and variant.image:
         return variant.image
     source = _upstream_source(node)
     if source and source.bl_idname == READER_TYPE and source.node_tree:
-        return source.node_tree.nodes["Decoded Image"].image
+        decoded = source.node_tree.nodes.get("Decoded Image")
+        return decoded.image if decoded else None
     photo = developer_source(node)
     if photo:
         return photo.image
@@ -332,7 +335,17 @@ def _update_grade(node, context):
     if not nodes.get("Meter Offset"):
         return
     measured = 0.0
-    if node.auto_exposure != "AS_SHOT":
+    if node.auto_exposure == 'SMART':
+        from . import smart_preview
+        reading = smart_preview.evaluate(node, _meter_image(node))
+        if reading is None:
+            node.smart_status = 'Analyzing exposure…'
+            return
+        measured = reading.ev
+        node.smart_status = reading.basis
+        if reading.faces:
+            node.smart_status += f" · {reading.faces} face" + ("s" if reading.faces != 1 else "")
+    elif node.auto_exposure != "AS_SHOT":
         measured = metering.exposure_ev(node.auto_exposure, _meter_image(node),
                                         spot=(*node.spot_center, node.spot_radius))
     nodes["Meter Offset"].inputs[1].default_value = measured
@@ -611,6 +624,7 @@ class BR_NODE_raw_develop(bpy.types.CompositorNodeCustomGroup):
     error: StringProperty(options={"SKIP_SAVE"})
     auto_exposure: EnumProperty(name="Auto Exposure", items=metering.STORED_MODES, default='AS_SHOT',
                                 options={'HIDDEN', 'ANIMATABLE'}, update=_update_grade)
+    smart_status: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     as_shot: BoolProperty(name="As Shot", description="Use the recorded exposure with manual compensation",
                           get=lambda node: node.auto_exposure == 'AS_SHOT', set=metering.set_as_shot,
                           options={'SKIP_SAVE'})
@@ -893,7 +907,7 @@ def _add_node_menu(self, context):
         types = [(READER_TYPE, "Raw Reader"), (NODE_TYPE, "Raw Developer")]
         if not spektrafilm_engine.backend_error():
             types.append((film_node.FILM_TYPE, "Spektrafilm Lite"))
-        types.extend(((film_node.OFX_TYPE, "Spektrafilm OFX"), (crop_node.TYPE, "Crop & Perspective")))
+        types.append((crop_node.TYPE, "Crop & Perspective"))
         types.extend(adjust_effects.PHOTO_NODES.items())
         for node_type, label in types:
             op = self.layout.operator("node.add_node", text=label, icon="IMAGE_DATA")
@@ -1066,6 +1080,9 @@ def _refresh_developer(node, photo, preview):
                     and not image.packed_file and not photo.image.packed_file
                     and catalog.resolved(image.filepath) == catalog.resolved(photo.image.filepath)):
                 apply_developer_image(node, photo, photo.image)
+            elif node.auto_exposure == 'SMART':
+                # Reopened projects can contain an unfinished preview offset.
+                _update_grade(node, None)
             node.error = ""
             return
     if not same_base:
@@ -1230,7 +1247,7 @@ def export_scene(settings_scene, format_override="", *, output_settings=None):
     return scene
 
 
-def export_photo(context, photo, path, scene):
+def export_photo(context, photo, path, scene, *, low_memory=False):
     """Render the photo's actual Group Output to a new file, without a camera or UI."""
     from . import film_bake
     if not photo.image or not all(photo.image.size):
@@ -1244,7 +1261,11 @@ def export_photo(context, photo, path, scene):
     if bpy.app.background:
         render.compositor_device = "CPU"
     render.use_file_extension = False
-    with TemporaryDirectory(prefix=".blender-photo-editor-", dir=destination.parent) as folder:
+    from contextlib import ExitStack
+    with TemporaryDirectory(prefix=".blender-photo-editor-", dir=destination.parent) as folder, ExitStack() as state:
+        if low_memory and bpy.app.background:
+            from . import export_memory
+            state.enter_context(export_memory.prepare(scene, photo))
         temporary = Path(folder) / destination.name
         with film_bake.prepared(scene, None, folder) as has_film:
             settings = render.image_settings

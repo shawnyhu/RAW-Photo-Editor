@@ -269,3 +269,67 @@ Windows x64 DLL 在 Wine 10 下读取中文路径，半尺寸与全尺寸 RGB16 
 在上述 Linux 安装副本上，α7 V 的 14 位 Compressed (HQ) 原片通过浏览、损坏预览回退、缺失 RAW 拒绝显影、四档显影、批量 JPEG 及 PNG 导出。7008 × 4672 全尺寸隔离导出对比参考图，增加 0.75 EV 的 EXR 采样最大绝对误差为 0，降低 0.5 EV 的 16 位 TIFF 为 1.71e-5。在原片上应用 Natural Retouch 后，独立导出的同尺寸 EXR 像素均为有限值，与未应用修图的版本相比，按行列间隔 3 像素采样有 206216 个通道值的变化超过 0.0001。真实 ARW6 目前仅验证了这一个机型和录制模式。
 
 [Blender 5.3.0 双平台验收](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51518671770)使用单个 SHA-256 为 `ae19b80d6d16157b15868aaf46ae0b4a321ffb76047a7aab366fa25b427dfe28` 的安装包。Windows x64 和 Apple Silicon 均在独立配置中校验哈希并离线安装，通过原生扩展、测光、曝光、裁切、批量导出、菜单、合成 ARW6、人像识别、Retouch、后台预览、逐脸选区、笔画运算和工程重开测试。验证分支从 5947476 的安装文件和 Blender ZIP 元数据还原了与本地构建逐字节一致的安装包。两台托管机器的测试未使用用户照片。
+
+## 1.3.0-beta.1 · 移除 Spektrafilm OFX，保留离线 Lite
+
+1.2.1 的 Spektrafilm Lite 使用随包的 Metal 和 Vulkan 引擎。原来的第二个胶片节点还需另外安装兼容的官方插件。此版删除了该节点、参数描述、外部预设与 LUT 操作、路径设置、进程路径传递、独立宿主、相关源码及专用 CI。保留 Lite 的原有节点 ID、胶片与相纸、个人预设、原生二进制和 GPU 源码。[film_backend.py](../blender_raw/film_backend.py) 只接受 Lite，拒绝把其他引擎的旧配方按 Lite 解释。Retouch 继续使用独立的离线人像流程。
+
+旧工程直接加载未注册的节点可能输出透明黑。[node_recovery.py](../blender_raw/node_recovery.py) 在加载或启用时检查可编辑本地合成组。如有未识别的活动节点，短暂注册不可添加的空 Node 来确定其实际类型，在 finally 中撤销注册后仅静音旧 OFX 实例。它保留旧配方和接线，不改动其他扩展的缺失节点。[旧工程测试](../tests/retired_film.py) 检查识别、旁路、重开及像素。[旧工程指南](workflow.md#opening-projects-with-spektrafilm-ofx) 说明外部链接组和回退方法。旧插件的色彩效果不能自动复现。
+
+[第三方声明](../blender_raw/vendor/THIRD_PARTY.md) 和 [Lite 说明](../blender_raw/vendor/spektrafilm/NOTICE.md) 区分了 GPL 程序和 CC BY-SA 数据，保留来源、原始许可与修改记录。补充了 MediaPipe 轮廓改动署名和 LibRaw 补丁的日期说明。LibRaw 补丁在固定版本源码上通过 git apply --check。Exiv2 0.28.9 和 Brotli 1.2.0 源码下载哈希匹配构建脚本。[发行检查](../tools/verify_distribution.py) 检查声明、构建输入、模型、着色器和两套平台绑定的源码，并拒绝旧 OFX 文件。更新第三方材料仍需人工复核授权和再分发条件。
+
+Blender 5.3.0 Linux x64 在新配置以及 1.2.1 测试配置上安装了临时平台副本，使用 Linux wheel 和同源 RAW 桥接库。通过菜单、窗口面板、透明度、双节点、保存重开、预览缓存、旧图恢复、批量导出、合成 Sony ARW6 与 Retouch 预览及遮罩测试。升级目录无旧宿主或模块。1.2.1 生成的改名卡片、嵌套节点和缺失内部组工程均能旁路渲染，回存后用 1.2.1 读回原参数。Wine 读取 Windows DLL 的 140 个参数描述符、64 款胶片与 14 款相纸，临时适配到 Blender 测试，验证了默认值、切换和跨进程个人预设。Linux 节点图测试使用模拟胶片渲染，未进行原生 Metal 或 Vulkan 像素验收。正式发布前仍需按双平台流程验证。候选安装包 SHA-256 为 `ef5c82da2f6350fd180ba2299f9401b05afea6197b77092d7d978c364fd07ecf`。
+
+## 1.3.0-beta.2 · 2026-12-24 · 双平台实渲染与后台任务稳定性
+
+使用同一份安装包 `2744af8aab88ef8e8fba82e30ca8618a55c2abcd5477dffae13c91b38517ab3e` 在 Blender 5.3 干净配置上通过 [Windows Vulkan](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51583098150) 和 [Mac Metal](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51582877715) 各 16 项验证。包括原生重复帧、合成 DNG 的批量胶片 EXR、快照预览、原生合成栈、RGB 转 RAW、推拉冲洗、颗粒和光晕、Retouch、合成 ARW6 及旧项目旁路。Windows 使用软件 Vulkan，Mac 使用托管 Apple Silicon 环境。[详细报告](render-audit.md)记录了失败的驱动组合、实验分支和测量边界。
+
+[raw_backend.py](../blender_raw/raw_backend.py) 改用两个向量化最大值运算，实拍 7008×4672 的高光恢复阶段均值从 1.254 秒降到 0.228 秒。Linux 测试副本上对照了全图、1600 预览及完整 Natural Retouch 导出，像素摘要均与 beta.1 一致。全尺寸美肤的子进程峰值仍约 7.6 GiB。[film_backend.py](../blender_raw/film_backend.py) 和 [spektrafilm_engine.py](../blender_raw/spektrafilm_engine.py) 将原生尺寸校验移到读取前，及时释放输入并分块检查无效输出。透明度及 RGB/RGBA 回归通过。
+
+删除 Film 缓存后曾留下空输出和“就绪”提示。[film_preview.py](../blender_raw/film_preview.py) 恢复输入并仅在实时模式重新排队。取消时子进程可能来不及运行清理代码。[film_bake.py](../blender_raw/film_bake.py)、[jobs.py](../blender_raw/jobs.py) 和 [worker.py](../blender_raw/worker.py) 改由父进程回收快照、目标卷临时目录及部分写入的 EXR。已解码的原图和变体在失败时也释放干净缓冲。真实中止、覆盖与重名保护、失败注入和 32 项混合批次均通过。测试脚本改为图库增删后重新获取 RNA 引用。
+
+原生引擎复用在独立实验中显著降低了重复初始化开销。Metal 的旧标量 EV 路径出现像素差异，当前保留每帧创建与销毁的实现，不改随附的原生二进制。尚未测量消费级实体显卡、显存压力和长时间交互。测试驱动与原片均不进入发行包。
+
+## 1.3.0-beta.3 · 2026-12-24 · 胶片批量渲染、实拍内存与失败恢复
+
+早期实验在 Metal 复用渲染器并缩小尺寸时出现约 0.016 的最大像素偏差。[photo_bridge.mm](../blender_raw/vendor/spektrafilm/photo_bridge.mm) 保留旧单帧接口，并为后台串行导出增加作用域受限的批次接口。[worker.py](../blender_raw/worker.py) 和 [spektrafilm_engine.py](../blender_raw/spektrafilm_engine.py) 在尺寸、原生配方与帧号一致时复用同一个引擎，失败、无胶片照片和批次结束时释放。每帧完成同步回读后，[共享补丁](../blender_raw/vendor/spektrafilm/frame-resources.patch) 调用上游 Metal 和 Vulkan 的临时资源回收入口。两端在首次实际渲染时创建管线，节点菜单检查设备和资源，编译错误会在渲染时报告。
+
+Windows 使用 LLVM-MinGW UCRT 20261117、Clang 23.1.6 和 Vulkan 1.4.341.0 头文件重编。干净提取源码、打补丁、生成数据表并重编后 DLL 逐字节一致。沿用现有着色器及光谱与色域表。[第三方修改记录](../blender_raw/vendor/spektrafilm/NOTICE.md) 补充两端探测和内存释放改动。[发行检查](../tools/verify_distribution.py) 增加补丁、入口名和两张浮点表的校验，成功拦截配有旧 Metal 库的测试包。导出入口名检查仅作初筛，仍需通过实际加载和渲染验证。
+
+[retouch_node.py](../blender_raw/retouch_node.py) 仅在后台合成且满足接线、单用户、无动画等条件时，临时旁路零美白分支，离开作用域恢复接线。[raw_backend.py](../blender_raw/raw_backend.py) 对自动和取样白平衡复用相同取样范围的预览基图。实拍 Sony ARW6 的四轮 Natural Retouch 全尺寸导出和六组预览对照中，新旧像素摘要逐组相同。美肤导出进程平均峰值从 7777 降至 7013 MiB。Linux 测试副本新装、从 beta.2 升级后各通过 18 项回归。详见[测量条件和局限](render-audit.md)。
+
+[图库](../blender_raw/gallery.py) 提供 Select Failed Exports。[后台任务](../blender_raw/jobs.py) 按当前项目的明确失败记录保存 UID，排除元数据警告、取消时未完成项和其他工程。用户可撤销选择并自行检查目标文件名和覆盖设置。测试覆盖同名照片、筛选、撤销、删除、打开同源工程和手动重试，另验证解码器超时后仍能回收其他后台任务。
+
+macOS 15 的 SDK 首次编译失败，原生 GPU 诊断在运行时检查了系统版本，但编译器仍需识别 macOS 26 新增的 queryTimestampFrequency。[extension.patch](../blender_raw/vendor/spektrafilm/extension.patch) 增加 SDK 版本判断，早期版本沿用上游的计时回退。已在 [Intel Mac 上用 Xcode 构建 arm64 Metal 库](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51613145090)，通过签名和架构校验，着色器与两张色彩表未变。DLL 的 SHA-256 为 `1477a7a53ee9d725ec6821291963f223520e650306345d00d7430c1c6f879d66`，dylib 为 `06e4e26faac8a3a74072554300daf8858aa39a851dbade95a9ba917af24e9aba`。
+
+[实际渲染验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51614466321)从 d4fed76 还原与本地构建相同的 `c7b3fe14a958cf2f3045a9d7539616caa45f72b9810fa24b0e842ab3dd112b58` 安装包，在 Blender 5.3.0、Windows Server 2025 x64 软件 Vulkan 和 macOS 26.7.3 arm64 Metal 上通过原生胶片验证。两端分别检查尺寸切换、不同输入、黑白、反转、颗粒、光晕、错误恢复以及后台 DNG 经 Lite 到 EXR 的完整路径。15 组原生对照相对各自的旧版没有像素差异。未实测用户的消费级独显，也未在托管机使用私人照片。
+
+同包的 Windows 和 Mac 各通过 5 项胶片专项及 17 项综合测试。因托管机排队超时，[Mac 综合回归](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51617187273/job/159543936173)改用 macOS 15.8.3 的 Apple Silicon 机器，成功后取消了仍在排队的 macOS 26 重试。验收以[详细报告](render-audit.md)中的四个独立任务和相同 SHA-256 为准。未发布此测试版本。
+
+## 1.3.0-beta.4 · 2026-12-24 · 智能测光、胶片交互、低内存和恢复
+
+[Smart Exposure](../blender_raw/smart_exposure.py) 解决暗背景与大面积亮墙同框时传统模式过度提亮的问题。从线性显影结果分块读取，按面积平均到最长边 1024 的分析图，最多分 96 区。单点抽样会随细条纹相位改变，硬百分位会在亮区面积跨过阈值时跳变，故对亮度排名区间取平均。高光保护按最亮通道和实际可用提亮上限计算。低照度、明亮低反差画面和逆光人物分开处理。沿用已有 YuNet 和人脸网格模型，按有效面积平滑调整群体影响力，不保存人脸几何，不增加网络请求或模型依赖。
+
+[交互测光](../blender_raw/smart_preview.py) 串行异步运行。写入前确认节点、输入与当前模式，损坏的输入或删除私有组不会阻断任务定时器。失败时清零旧自动偏移，保留手动补偿。SMART 使用新枚举值 8，旧选项编号与默认 As Shot 不变。导出按全尺寸重新测光，仅更新 Meter Offset。原始 DNG 的 Global、Center-Weighted、Smart 读数依次为 +1.78、+1.76、+0.54 EV，对应成片任一通道饱和占比为 19.79%、19.53%、1.45%。详见[实拍审查](render-audit.md#实拍测光)。
+
+[Lite 交互预览](../blender_raw/film_preview.py) 使用独立短时 Blender 子进程。稳定输入可复用抓取，连续编辑最多使用 640 像素长边草稿，停止约 350 ms 后排入原预览尺寸渲染。保存、撤销及停用时撤回草稿。单独的原生预览接口允许同一帧与尺寸下更新配方，批量导出仍要求配方匹配。上游变动、重新抓取、黑白切换和损坏输入的测试见 [film_interactive.py](../tests/film_interactive.py)。[Mac 原生构建](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51619432795)校验了 arm64 架构和签名。dylib 和 DLL 的 SHA-256 分别是 `219a75209c678aadc475874f7db051d0fa5ba6f569e5cac5ea5f27fbe82d8821` 和 `94705c56339ec6eb557de235f757e7b9a8089a85ca9240c8c408baf73d9998f6`。原生源码、变更说明与入口声明随包保留。
+
+[低内存选项](../blender_raw/export_memory.py) 限制导出线程，检查独立 Reader 和渲染层依赖后省略无用三维渲染。7008×4672 Natural Retouch 实测平均峰值 RSS 减少 851.5 MiB，耗时增加约 5.2 秒，四次完整 RGB32 像素摘要相同。此项默认关闭。
+
+[恢复快照](../blender_raw/export_recovery.py) 由用户逐批开启，使用 Blender 用户数据目录、系统文件锁、版本检查、链接输入签名和逐次追加的日志。显式恢复只补缺失项，已有目标受保护。写出全部失败时也保留快照。主动启用 File Output 的自定义图须先停用这些额外输出或使用普通导出，防止恢复时绕开主文件的覆盖保护。工程副本可能含私人素材，完成或丢弃时清理。Linux 测试副本通过 23 项回归，另用实拍 DNG 中断低内存导出、修改当前曝光并恢复，全部 RGB16 像素与常规 Smart 导出相同。
+
+[同包验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142)使用验证提交 b033d25，安装包 SHA-256 为 `b42e19ed6690eb3fc9062ec010c61ed0b1def21f250597e4fdbd583a07a1d9b5`。Windows Server 2025 x64 软件 Vulkan 和 macOS 26.7.3 Apple Silicon Metal 在 Blender 5.3.0 分别通过 6 项胶片专项。两端各自与旧库 15 次对照、高清预览与独立单帧 6 次对照的最大差均为 0。冷启动成本仍高，Mac 首次草稿用时 5.94 秒，复用后为 0.26 秒。Windows 另通过 22 项综合测试，详见[渲染与稳定性审查](render-audit.md#综合回归)。此测试版本未发布。
+
+Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未获分配机器，GitHub 报告 arm64 托管机容量不足。已通过的 6 项 Mac 原生渲染与该队列分开记录。仍须使用相同 SHA-256 补测 Mac 综合路径，具体项目见[验证脚本](https://github.com/shawnyhu/RAW-Photo-Editor/blob/b033d25/run_cases.py)。
+
+## 1.3.0 · 2026-12-24 · macOS 的临时路径和重启恢复
+
+[补跑 beta.4 的 Mac 综合任务](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142/job/159591533724)后，22 项中有 20 项通过。Smart Exposure 结果与重启续导出现差异。首个 1.3.0 候选包仅更改了清单版本，独立的 [Mac 任务](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51632890204/job/159596534105)复现了同样的两个问题。该候选包未发布。
+
+显影 EXR 使用解析后的绝对路径，macOS 的临时目录常通过 `/var` 指向 `/private/var`。如果 Blender 从另一种路径写法保存快照，会生成带多级 `..` 的相对路径。操作系统先跟随符号链接，测光模块找不到原有缓存，自动偏移回落到 0 EV。合成色卡预期 −1.08581 EV 加 0.35 EV 手动补偿，实际导出仅应用了 0.35 EV。Linux 模拟相同目录结构也出现相同像素差异。[导出快照](../blender_raw/jobs.py)和 [Lite 预览快照](../blender_raw/film_preview.py)现在先解析父目录，[测光](../blender_raw/metering.py)先折叠 Blender 路径里的相对分量。[回归测试](../tests/smart_exposure.py)显式创建目录别名，检查快照和全尺寸 EXR 的逐像素结果，保留原来的误差阈值。
+
+[恢复测试](../tests/export_resume.py)此前覆写测试原件再用 `os.utime` 恢复纳秒时间戳。部分系统无法精确往返，导致启动新进程后原件校验失败。现在先重命名保存原文件，放入替代文件并验证拒绝恢复，再原样放回并检查签名完全一致。生产代码仍使用原有的变更检查。
+
+修复后同一安装包的 SHA-256 为 `bd6742965f5ec9287d24662ecb8090962c32574035de0944dd08f5dc41e7d630`。在 Blender 5.3.0 上，[Windows 综合](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51633775996/job/159599406823)和[胶片专项](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51633775996/job/159599406773)分别通过 22 和 6 项。[Mac Apple Silicon](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51634726941/job/159602632516)在 macOS 26.7.3 使用 Metal 通过同样的 28 项。macOS 15 的备用任务因机器容量不足未启动。Windows 使用 Mesa llvmpipe。两平台各自的 15 组原生渲染和 6 次高清预览对照最大差均为 0。Linux 干净测试副本通过 23 项及临时路径别名条件下的实拍 DNG 中断恢复对照。详见[正式版核验记录](render-audit.md)。
+
+发布包含对应源码、两份 ZIP 和各自的 SHA-256 文件。安装包在同包验收后保持原样。Windows 构建补丁按 LF 检出，以匹配上游源码。升级前应在原来的版本上完成未结束的恢复任务。旧 OFX 工程仍应保留原版备份。

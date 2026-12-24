@@ -248,6 +248,59 @@ def _build(tree):
         counts[depth] += 1
 
 
+def prepare_render(node, stack):
+    """Bypass the zero whitening correction and tint in an isolated export."""
+    tree = node.node_tree
+    if (node.whitening or not tree or tree.users != 1 or not tree.is_editable
+            or tree.animation_data or node.id_data.animation_data):
+        return
+    nodes = tree.nodes
+    # Leave older or hand-edited graphs alone. The color correction and lift
+    # must both multiply by zero, with a unit boost after the tint.
+    for name in ('No Detection', 'Color Repair', 'Whitening'):
+        value = nodes.get(name)
+        if not value or value.type != 'VALUE' or value.mute or value.outputs[0].default_value != 0:
+            return
+    for name, operation, sources in (
+            ('Whitening Correction', 'MULTIPLY', ('Color Deviation', 'Color Repair')),
+            ('Tone Repair', 'MAXIMUM', ('Even Tone', 'Whitening Correction')),
+            ('Lift', 'MULTIPLY', ('Highlight Headroom', 'Whitening')),
+            ('Brighten', 'ADD', ('Lift', 1.)),
+            ('Desaturate', 'MULTIPLY', ('Lift', .25)),
+            ('Soften Chroma', 'MIX', ('Desaturate', 'Balance Color', 'Balanced Light')),
+            ('Tint Amount', 'MULTIPLY', ('Lift', 'Balanced Light')),
+            ('Tint Offset', 'SCALE', (None, 'Tint Amount')),
+            ('Tint', 'ADD', ('Soften Chroma', 'Tint Offset')),
+            ('Bright Skin', 'SCALE', ('Tint', 'Brighten')),
+            ('Apply Selection', 'MIX', ('Skin Mask', 'Source', 'Bright Skin'))):
+        item = nodes.get(name)
+        if not item or item.mute:
+            return
+        if operation == 'MIX':
+            if (item.type != 'MIX' or item.data_type != 'RGBA' or item.blend_type != 'MIX'
+                    or item.clamp_result):
+                return
+        elif getattr(item, 'operation', None) != operation:
+            return
+        inputs = [s for s in item.inputs if s.enabled]
+        if len(inputs) < len(sources):
+            return
+        for socket, expected in zip(inputs, sources):
+            if isinstance(expected, str):
+                if (not socket.links or not socket.links[0].is_valid or socket.links[0].is_muted
+                        or socket.links[0].from_node.name != expected):
+                    return
+            elif socket.is_linked or (expected is not None and socket.default_value != expected):
+                return
+    # Register restoration before replacing either edge, including on failure.
+    balanced = next(s for s in nodes['Soften Chroma'].inputs if s.enabled and s.name == 'A').links[0].from_socket
+    selected = next(s for s in nodes['Apply Selection'].inputs if s.enabled and s.name == 'B')
+    for target, source in ((nodes['Tone Repair'].inputs[1], nodes['No Detection'].outputs[0]),
+                           (selected, balanced)):
+        stack.callback(tree.links.new, target.links[0].from_socket, target)
+        tree.links.new(source, target)
+
+
 def configure_image(image, path):
     import OpenImageIO as oiio
     image.colorspace_settings.name = 'Non-Color'

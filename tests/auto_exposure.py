@@ -9,9 +9,12 @@ import bpy
 import numpy as np
 import OpenImageIO as oiio
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'blender_raw'))
-import metering
-import raw_backend
+if 'bl_ext.user_default.raw_photo_editor' in bpy.context.preferences.addons:
+    from bl_ext.user_default.raw_photo_editor import metering, raw_backend
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'blender_raw'))
+    import metering
+    import raw_backend
 
 
 def gray(value):
@@ -142,7 +145,7 @@ with tempfile.TemporaryDirectory(prefix='photo-editor-ae-') as folder:
     for key, ev in metering._read_exr(legacy).items():
         assert abs(ev - values[key]) < 1e-6, (key, ev, values)
 
-    if '--' in sys.argv:
+    if '--' in sys.argv and sys.argv.index('--') + 1 < len(sys.argv):
         source_dir = Path(sys.argv[sys.argv.index('--') + 1])
         for suffix in ('dng', 'arw', 'cr3', 'nef'):
             source = next(p for p in sorted(source_dir.iterdir()) if p.suffix.lower() == '.' + suffix)

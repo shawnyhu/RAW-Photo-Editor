@@ -6,27 +6,25 @@ import numpy as np
 import OpenImageIO as oiio
 
 
-def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
+def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False):
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
-    if engine not in {'lite', 'ofx'}:
-        raise ValueError(f"Unknown film engine: {engine}")
+    if engine != 'lite':
+        raise ValueError(f"Unsupported film engine: {engine}")
     if __package__:
-        if engine == 'ofx':
-            from . import spektrafilm_ofx_engine as spektrafilm_engine
-        else:
-            from . import spektrafilm_engine
+        from . import spektrafilm_engine
     else:
-        if engine == 'ofx':
-            import spektrafilm_ofx_engine as spektrafilm_engine
-        else:
-            import spektrafilm_engine
+        import spektrafilm_engine
 
     reader = oiio.ImageInput.open(str(source))
     if reader is None:
         raise OSError(f"Cannot open film input: {oiio.geterror()}")
     try:
-        channels = tuple(reader.spec().channelnames)
+        spec = reader.spec()
+        if spec.deep or spec.depth != 1:
+            raise ValueError("Expected a flat 2D film input")
+        spektrafilm_engine.validate_dimensions(spec.width, spec.height)
+        channels = tuple(spec.channelnames)
         if channels not in {("R", "G", "B"), ("R", "G", "B", "A")}:
             raise ValueError(f"Expected an RGB or RGBA film input, got {channels}")
         pixels = reader.read_image(format=oiio.FLOAT)
@@ -35,50 +33,51 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
     finally:
         reader.close()
 
+    if draft and max(spec.width, spec.height) > 640:
+        # Downsample associated colors and coverage together before unpremultiplying.
+        # The preview worker sends the original domain alongside this temporary file.
+        scale = 640 / max(spec.width, spec.height)
+        w, h = (max(1, round(x * scale)) for x in (spec.width, spec.height))
+        result = oiio.ImageBufAlgo.resize(oiio.ImageBuf(pixels), filtername='triangle',
+                                          roi=oiio.ROI(0, w, 0, h))
+        if result.has_error:
+            raise RuntimeError(result.geterror())
+        pixels = result.get_pixels(oiio.FLOAT)
+        del result
+        recipe['_draft'] = True
+    domain = spec.width, spec.height
     if raw_exposure:
         # Match the compositor Exposure node in the working space. Alpha is unchanged.
         pixels[..., :3] *= np.float32(2.0 ** raw_exposure)
-    if pixels.shape[2] == 4:
-        alpha = pixels[..., 3:4]
-        opaque = np.all(alpha == 1)
-        if not opaque:
-            if raw_exposure is not None and not np.any(alpha):
-                raise ValueError('Decoded RAW film input is fully transparent')
-            alpha = alpha.copy()
-            rgb = pixels[..., :3]
-            np.divide(rgb, alpha, out=rgb, where=alpha != 0)
-            rgb[alpha[..., 0] == 0] = 0
-            if engine == 'lite':
-                pixels[..., 3] = 1
-        pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
-        if engine == 'ofx':
-            # Lens/gate/timing controls can transform coverage as well as RGB.
-            # Preserve their native straight alpha and return premultiplied pixels.
-            pixels[..., :3] *= pixels[..., 3:4]
-        elif not opaque:
-            pixels[..., :3] *= alpha
-        if engine == 'lite':
-            pixels[..., 3:4] = 1 if opaque else alpha
-    elif raw_exposure is not None:
+    # Release the RGB input before the native call allocates its output. Keep
+    # only coverage for transparent images, never a view into the source frame.
+    alpha = None
+    if len(channels) == 3:
         rgba = np.empty((*pixels.shape[:2], 4), dtype=np.float32)
         rgba[..., :3] = pixels
         rgba[..., 3] = 1
-        del pixels
-        pixels = spektrafilm_engine.render_rgba(rgba, **recipe)
-        if engine == 'ofx':
-            pixels[..., :3] *= pixels[..., 3:4]
-        else:
-            pixels[..., 3] = 1
+        pixels = rgba
+        del rgba
+    elif not np.all(pixels[..., 3] == 1):
+        if raw_exposure is not None and not np.any(pixels[..., 3]):
+            raise ValueError('Decoded RAW film input is fully transparent')
+        alpha = pixels[..., 3:4].copy()
+        rgb = pixels[..., :3]
+        np.divide(rgb, alpha, out=rgb, where=alpha != 0)
+        rgb[alpha[..., 0] == 0] = 0
+        del rgb
+        pixels[..., 3] = 1
+    pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
+    if alpha is not None:
+        pixels[..., :3] *= alpha
+        pixels[..., 3:4] = alpha
+        del alpha
+    elif len(channels) == 3 and raw_exposure is None:
+        pixels = pixels[..., :3]
     else:
-        if engine == 'ofx':
-            # An opaque RGB source can acquire transparent borders in OFX.
-            rgba = np.ones((*pixels.shape[:2], 4), dtype=np.float32)
-            rgba[..., :3] = pixels
-            pixels = spektrafilm_engine.render_rgba(rgba, **recipe)
-            pixels[..., :3] *= pixels[..., 3:4]
-        else:
-            pixels = spektrafilm_engine.render(pixels, **recipe)
-    if not np.isfinite(pixels).all():
+        pixels[..., 3] = 1
+    # A frame-sized finiteness mask costs another 125 MiB at 7008 × 4672.
+    if not all(np.isfinite(pixels[y:y + 64]).all() for y in range(0, len(pixels), 64)):
         raise RuntimeError("Spektrafilm returned invalid pixels")
 
     height, width, count = pixels.shape
@@ -94,3 +93,4 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
     finally:
         if not writer.close():
             raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
+    return domain

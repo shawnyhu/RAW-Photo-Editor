@@ -59,6 +59,18 @@ jobs:
           set -euo pipefail
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/native_install_smoke.py
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/native_scene_pipeline.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_exchange.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/export_buffer_cleanup.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/export_failed_selection.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/raw_preview_resize.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/developer_meter_controls.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/smart_exposure.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/export_resume.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/low_memory_export.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/raw_highlights.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_recovery.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retired_film.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/sony_arw6_synthetic.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_ai.py -- --installed
@@ -69,7 +81,7 @@ jobs:
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level_black_floor.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level_colorspace.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/developer_meter_controls.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_exposure.py
           python3 tests/film_user_library.py
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_user_settings.py
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_added_calibration.py
@@ -106,6 +118,10 @@ jobs:
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_added_calibration.py -- --pixels
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_stock_defaults.py -- --pixels
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_processing.py -- --pixels
+            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_export_session.py
+            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_worker_render.py
+            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_interactive.py -- --real-film
+            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/low_memory_export.py -- --real-film
           else
             echo 'SKIP actual Metal acceptance: runner has no usable GPU; requires a physical Mac.'
           fi
@@ -145,7 +161,7 @@ jobs:
   windows:
     needs: install-and-test
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,7 +176,7 @@ jobs:
         with:
           version: '26.0.3'
           deployment-choice: '1'
-      - name: Install the same package and test crop output on Windows
+      - name: Install the same package and test native Vulkan, export and crop output on Windows
         shell: pwsh
         env:
           INSTALLER_DIGEST: ${{ needs.install-and-test.outputs.digest }}
@@ -176,11 +192,51 @@ jobs:
           if ($files.Count -ne 1) { throw 'Expected a single Blender installer' }
           $package = $files[0].FullName
           if ((Get-FileHash $package).Hash -ne $env:INSTALLER_DIGEST) { throw 'Installer digest mismatch' }
+          # Use a separate Vulkan driver for Lite. The newer OpenGL package
+          # used by Blender failed the Vulkan pipeline check on this runner.
+          $mesa = "$env:RUNNER_TEMP/mesa.7z"
+          curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
+          if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5') { throw 'Mesa verification failed' }
+          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP/mesa" $mesa 'x64/*'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $rt = "$env:RUNNER_TEMP/loader.zip"
+          curl.exe -fsSL --retry 3 -o $rt 'https://sdk.lunarg.com/sdk/download/1.4.335.0/windows/VulkanRT-X64-1.4.335.0-Components.zip'
+          if ($LASTEXITCODE -or (Get-FileHash $rt).Hash -ne '4f856da356ffb1c16fbfc792cae70f6e6873680e6b62bc132b9d7131cbc97fe2') { throw 'Vulkan loader verification failed' }
+          Expand-Archive $rt -DestinationPath "$env:RUNNER_TEMP/loader"
+          $rtDir = "$env:RUNNER_TEMP/loader/VulkanRT-X64-1.4.335.0-Components/x64"
+          Copy-Item "$rtDir/vulkan-1.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/"
+          $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json").Path
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          # Elevated Vulkan loaders ignore VK_DRIVER_FILES. Limit the registration to hosted Windows VMs.
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            reg.exe ADD 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v $env:VK_DRIVER_FILES /t REG_DWORD /d 0 /f
+            if ($LASTEXITCODE) { throw 'ICD registration failed' }
+          }
+          & "$rtDir/vulkaninfo.exe" --summary
+          if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
           & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable $package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/native_install_smoke.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($test in 'film_export_session', 'film_worker_render') {
+            & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python "tests/$test.py"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($test in 'film_interactive', 'low_memory_export') {
+            & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python "tests/$test.py" -- --real-film
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/native_scene_pipeline.py -- --installed --real-film
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($test in 'film_exchange', 'export_buffer_cleanup', 'export_failed_selection', 'raw_highlights', 'raw_preview_resize', 'developer_meter_controls', 'smart_exposure', 'export_resume') {
+            & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python "tests/$test.py"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/spektrafilm_recovery.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retired_film.py -- --installed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/sony_arw6_synthetic.py -- --installed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -202,7 +258,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/auto_level_colorspace.py -- --installed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/developer_meter_controls.py
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/auto_exposure.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $blender -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_user_settings.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
