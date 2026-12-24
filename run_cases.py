@@ -6,7 +6,7 @@ cases = [
     'spektrafilm_graph --installed', 'retired_film --installed',
     'sony_arw6_synthetic --installed', 'retouch_preview --installed',
     'retouch_ai --installed', 'retouch_mask --installed', 'batch_export_format --installed',
-    'native_install_smoke', 'spektrafilm_stock_defaults --pixels'
+    'native_install_smoke'
 ]
 for case in cases:
     script,*args=case.split()

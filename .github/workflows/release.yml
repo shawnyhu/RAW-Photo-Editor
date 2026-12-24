@@ -25,6 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
+        driver: [mesa25, warp]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -76,8 +77,13 @@ jobs:
           & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $mesa = "$env:RUNNER_TEMP/mesa.7z"
+          if ('${{ matrix.driver }}' -eq 'mesa25') {
+            curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
+            if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5') { throw 'Mesa 25 verification failed' }
+          } else {
           curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/26.0.3/mesa3d-26.0.3-release-msvc.7z'
           if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'de1ec45c906164de2c046288a8969e83cf2d51d031dc8dfd1f9371bb31cd6755') { throw 'Mesa verification failed' }
+          }
           7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP/mesa" $mesa 'x64/*'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $rt = "$env:RUNNER_TEMP/loader.zip"
@@ -87,6 +93,12 @@ jobs:
           $rtDir = "$env:RUNNER_TEMP/loader/VulkanRT-X64-1.4.335.0-Components/x64"
           Copy-Item "$rtDir/vulkan-1.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/"
           $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json").Path
+          if ('${{ matrix.driver }}' -eq 'warp') {
+            $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/dzn_icd.x86_64.json").Path
+            $env:DZN_DEBUG = 'warp'
+            Copy-Item "$env:RUNNER_TEMP/mesa/x64/dxil.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/" -Force
+            Copy-Item "$env:RUNNER_TEMP/mesa/x64/dxil.dll" $rtDir -Force
+          }
           $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
           # Elevated Vulkan loaders ignore VK_DRIVER_FILES. Limit the registration to hosted Windows VMs.
           if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -95,8 +107,5 @@ jobs:
           }
           & "$rtDir/vulkaninfo.exe" --summary
           if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
-          $env:LP_NATIVE_VECTOR_WIDTH = '128'
-          $env:GALLIUM_OVERRIDE_CPU_CAPS = 'sse4.1'
-          $env:MESA_SHADER_CACHE_DISABLE = 'true'
           python run_cases.py $blender
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
