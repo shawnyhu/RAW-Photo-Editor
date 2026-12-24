@@ -1,101 +1,28 @@
-name: RAW Photo Editor 1.2.1 same-package validation
+name: Stage the verified 1.2.1 files
 on: workflow_dispatch
 permissions:
-  contents: read
-env:
-  INSTALLER_SHA256: ae19b80d6d16157b15868aaf46ae0b4a321ffb76047a7aab366fa25b427dfe28
-  CHECK_ARW6: >-
-    from bl_ext.user_default.raw_photo_editor import raw_backend;
-    lib, _ = raw_backend._libraw_bridge();
-    assert lib.br_arw6_read;
-    print('PASS installed Sony ARW6 bridge', lib._name)
-  INSTALLED_TESTS: >-
-    sony_arw6_synthetic batch_export_format adjust_effect_cards retouch retouch_preview retouch_ai
-    portrait_people retouch_mask retouch_mask_math
-
+  contents: write
 jobs:
-  recover:
+  stage:
+    if: github.repository == 'shawnyhu/RAW-Photo-Editor' && github.ref == 'refs/heads/verify/v1.2.1-same-zip'
     runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Reproduce the original Blender ZIP and verify the release digest
-        run: python3 reproduce_zip.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candidate
-          path: installer.zip
-          compression-level: 0
-          retention-days: 3
-  validate:
-    needs: recover
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
       - uses: actions/checkout@v4
         with:
+          ref: cee298d1bb7976344ab8763c17d238afc23b2614
+          path: release
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: candidate
-      - name: Verify the shared installer
-        shell: bash
+      - name: Check both ZIPs against the expected SHA-256 values
+        run: python3 package_metadata.py
+      - name: Attach files to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 -c "import hashlib, pathlib, os; digest = hashlib.sha256(pathlib.Path('installer.zip').read_bytes()).hexdigest(); print(digest); assert digest == os.environ['INSTALLER_SHA256']"
-      - name: Blender 5.3.0 on Apple Silicon
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          dmg="$RUNNER_TEMP/blender.dmg"
-          curl -fsSL --retry 3 -o "$dmg" https://download.blender.org/release/Blender5.3/blender-5.3.0-macos-arm64.dmg
-          printf '%s  %s\n' 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720 "$dmg" | shasum -a 256 -c -
-          mount="$RUNNER_TEMP/blender-dmg"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-          blender="$mount/Blender.app/Contents/MacOS/Blender"
-          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
-          mkdir -p "$BLENDER_USER_RESOURCES"
-          "$blender" -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
-          "$blender" -b --offline-mode --python-exit-code 1 --python-expr "$CHECK_ARW6"
-          for test in developer_meter_controls auto_exposure native_install_smoke crop_perspective; do
-            "$blender" -b --offline-mode --python-exit-code 1 --python "tests/$test.py"
-          done
-          for test in $INSTALLED_TESTS; do
-            "$blender" -b --offline-mode --python-exit-code 1 --python "tests/$test.py" -- --installed
-          done
-      - name: Provide OpenGL on Windows
-        if: runner.os == 'Windows'
-        uses: ssciwr/setup-mesa-dist-win@2dfeaebfa514f74c2b8cd8d27108c31486d33e72
-        with:
-          version: '26.0.3'
-          deployment-choice: '1'
-      - name: Blender 5.3.0 on Windows x64
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $archive = "$env:RUNNER_TEMP/blender.zip"
-          curl.exe --fail --silent --show-error --location --retry 3 --output $archive 'https://download.blender.org/release/Blender5.3/blender-5.3.0-windows-x64.zip'
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash -ne '3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8') { throw 'Blender download verification failed' }
-          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP" $archive
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $blender = "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/blender.exe"
-          $env:BLENDER_USER_RESOURCES = (New-Item -ItemType Directory "$env:RUNNER_TEMP/profile").FullName
-          & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python-expr $env:CHECK_ARW6
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($test in 'developer_meter_controls', 'auto_exposure', 'native_install_smoke', 'crop_perspective') {
-            & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python "tests/$test.py"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          foreach ($test in ($env:INSTALLED_TESTS -split ' ')) {
-            & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python "tests/$test.py" -- --installed
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          test "$(gh api repos/shawnyhu/RAW-Photo-Editor/git/ref/tags/v1.2.1 --jq .object.sha)" = cee298d1bb7976344ab8763c17d238afc23b2614
+          gh api repos/shawnyhu/RAW-Photo-Editor/releases/495673315 | jq -e '.draft and .tag_name == "v1.2.1" and (.assets | length == 0)'
+          gh release upload v1.2.1 dist/raw_photo_editor-1.2.1.zip dist/raw_photo_editor-1.2.1.zip.sha256 dist/raw_photo_editor-source-1.2.1.zip dist/raw_photo_editor-source-1.2.1.zip.sha256
