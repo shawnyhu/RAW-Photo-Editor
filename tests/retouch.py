@@ -5,6 +5,7 @@ blender -b --factory-startup --offline-mode --python-exit-code 1 -P tests/retouc
 Installed copy: omit --factory-startup and append -- --installed.
 GPU FULL: omit -b and append -- --gpu.
 """
+from contextlib import ExitStack
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -123,6 +124,54 @@ def run(folder):
     assert values(native_effects.effect_node(photo.scene.compositor_effects['Retouch'])) == (45, 55, 65)
     assert values(native_effects.effect_node(target.scene.compositor_effects['Retouch'])) == (45, 10, 65)
     close(render(folder, 'reopened', photo, photo.scene), result, 'saved private graph')
+    check_whitening_bypass(folder, photo)
+
+
+def check_whitening_bypass(folder, photo):
+    node = native_effects.effect_node(photo.scene.compositor_effects['Retouch'])
+    tree = node.node_tree
+    tone = tree.nodes['Tone Repair'].inputs[1]
+    selected = next(s for s in tree.nodes['Apply Selection'].inputs if s.enabled and s.name == 'B')
+
+    def inputs():
+        return tone.links[0].from_node.name, selected.links[0].from_node.name
+
+    original = ('Whitening Correction', 'Bright Skin')
+    assert node.whitening > 0 and inputs() == original
+    with ExitStack() as stack:
+        retouch_node.prepare_render(node, stack)
+        assert inputs() == original
+    node.whitening = 0
+    reference = render(folder, 'zero-whitening', photo, photo.scene)
+    try:
+        with ExitStack() as stack:
+            retouch_node.prepare_render(node, stack)
+            assert inputs() == ('No Detection', 'Balance Color')
+            actual = render(folder, 'zero-whitening-bypass', photo, photo.scene)
+            close(actual, reference, 'bypass preserves color and alpha')
+            raise RuntimeError('test interrupted render')
+    except RuntimeError as error:
+        assert str(error) == 'test interrupted render'
+    assert inputs() == original
+    node.id_data.animation_data_create()
+    with ExitStack() as stack:
+        retouch_node.prepare_render(node, stack)
+        assert inputs() == original
+    node.id_data.animation_data_clear()
+    shared = node.id_data.nodes.new('CompositorNodeGroup')
+    shared.node_tree = tree
+    with ExitStack() as stack:
+        retouch_node.prepare_render(node, stack)
+        assert inputs() == original
+    node.id_data.nodes.remove(shared)
+    tree.links.new(tree.nodes['No Detection'].outputs[0], tone)
+    with ExitStack() as stack:
+        retouch_node.prepare_render(node, stack)
+        assert inputs() == ('No Detection', 'Bright Skin')
+    tree.links.new(tree.nodes['Whitening Correction'].outputs[0], tone)
+    node.whitening = 55
+    assert inputs() == original
+    print('PASS zero-whitening pixels, restoration, animated, shared and custom graphs', flush=True)
 
 
 def detail_controls(folder):

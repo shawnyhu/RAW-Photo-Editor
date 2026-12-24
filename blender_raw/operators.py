@@ -202,6 +202,36 @@ class BR_OT_remove_photo(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BR_OT_select_failed_exports(bpy.types.Operator):
+    bl_idname = "blender_raw.select_failed_exports"
+    bl_label = "Select Failed Exports"
+    bl_description = ("Replace the selection with visible photos that failed in the last export. "
+                      "Use Export to retry after checking the files and settings")
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and not jobs.export_running() and jobs.failed_export_uids())
+
+    def execute(self, context):
+        lib = catalog.library(context)
+        failed = jobs.failed_export_uids()
+        selected = {i for i, photo in filters.filtered(lib) if photo.uid in failed}
+        if not selected:
+            self.report({"WARNING"}, "No failed photos are visible. Check the Gallery filters or removed photos.")
+            return {"CANCELLED"}
+        # Export uses the entire selection, including anything hidden by filters.
+        for i, photo in enumerate(lib.photos):
+            photo.selected = i in selected
+        jobs.redraw()
+        message = f"Selected {len(selected)} of {len(failed)} failed exports"
+        if lib.overwrite_exports:
+            self.report({"WARNING"}, message + ". Overwrite Existing Files is on. Check filenames before retrying.")
+        else:
+            self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+
 class BR_OT_export_photos(bpy.types.Operator):
     bl_idname = "blender_raw.export_photos"
     bl_label = "Export Selected Photos"
@@ -255,7 +285,7 @@ class BR_OT_cancel_export(bpy.types.Operator):
 
 
 _classes = (import_preview.BR_OT_import_grid_events, BR_OT_import_photos, BR_OT_open_photo, BR_OT_pack_selected, BR_OT_relink_photo,
-            BR_OT_remove_photo, BR_OT_export_photos, BR_OT_cancel_export)
+            BR_OT_remove_photo, BR_OT_select_failed_exports, BR_OT_export_photos, BR_OT_cancel_export)
 
 
 def register():

@@ -1,34 +1,61 @@
-name: Native Lite batch bridge build
+name: Windows native film session comparison
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  metal:
-    runs-on: macos-26
-    timeout-minutes: 20
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
         with:
-          python-version: '3.13'
-      - name: Rebuild and verify the Apple Silicon library
+          persist-credentials: false
+          ref: cee298d1bb7976344ab8763c17d238afc23b2614
+          sparse-checkout: blender_raw/vendor/spektrafilm
+          path: baseline
+      - name: Provide OpenGL on Windows
+        if: runner.os == 'Windows'
+        uses: ssciwr/setup-mesa-dist-win@2dfeaebfa514f74c2b8cd8d27108c31486d33e72
+        with:
+          version: '26.0.3'
+          deployment-choice: '1'
+      - name: Blender 5.3.0 on Windows x64
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          set -euo pipefail
-          vendor=blender_raw/vendor/spektrafilm
-          python3 -m venv "$RUNNER_TEMP/metal"
-          source "$RUNNER_TEMP/metal/bin/activate"
-          python -m pip install numpy==2.5.5 scipy==1.18.1 colour-science==0.4.7
-          python "$vendor/build_macos.py"
-          git diff --exit-code -- "$vendor/SpektraFilm.metal" "$vendor/SpektraHanatos2025Spectra.f32" "$vendor/SpektraOutputGamutCompression.f32"
-          codesign --verify --strict --verbose=2 "$vendor/libphoto_film.dylib"
-          lipo "$vendor/libphoto_film.dylib" -verify_arch arm64
-          nm -gU "$vendor/libphoto_film.dylib" | grep 'photo_film_'
-          python tests/spektrafilm_native_catalog.py --report "$RUNNER_TEMP/metal.json"
-          shasum -a 256 "$vendor/libphoto_film.dylib"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lite-arm64
-          path: blender_raw/vendor/spektrafilm/libphoto_film.dylib
-          retention-days: 3
+          $archive = "$env:RUNNER_TEMP/blender.zip"
+          curl.exe --fail --silent --show-error --location --retry 3 --output $archive 'https://download.blender.org/release/Blender5.3/blender-5.3.0-windows-x64.zip'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash -ne '3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8') { throw 'Blender download verification failed' }
+          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP" $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $blender = "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/blender.exe"
+          $env:BLENDER_USER_RESOURCES = (New-Item -ItemType Directory "$env:RUNNER_TEMP/profile").FullName
+          & $blender -b --factory-startup --offline-mode --command extension build --source-dir blender_raw --output-filepath "$PWD/installer.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $mesa = "$env:RUNNER_TEMP/mesa.7z"
+          curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
+          if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5') { throw 'Mesa verification failed' }
+          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP/mesa" $mesa 'x64/*'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $rt = "$env:RUNNER_TEMP/loader.zip"
+          curl.exe -fsSL --retry 3 -o $rt 'https://sdk.lunarg.com/sdk/download/1.4.335.0/windows/VulkanRT-X64-1.4.335.0-Components.zip'
+          if ($LASTEXITCODE -or (Get-FileHash $rt).Hash -ne '4f856da356ffb1c16fbfc792cae70f6e6873680e6b62bc132b9d7131cbc97fe2') { throw 'Vulkan loader verification failed' }
+          Expand-Archive $rt -DestinationPath "$env:RUNNER_TEMP/loader"
+          $rtDir = "$env:RUNNER_TEMP/loader/VulkanRT-X64-1.4.335.0-Components/x64"
+          Copy-Item "$rtDir/vulkan-1.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/"
+          $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json").Path
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          # Elevated Vulkan loaders ignore VK_DRIVER_FILES. Limit the registration to hosted Windows VMs.
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            reg.exe ADD 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v $env:VK_DRIVER_FILES /t REG_DWORD /d 0 /f
+            if ($LASTEXITCODE) { throw 'ICD registration failed' }
+          }
+          & "$rtDir/vulkaninfo.exe" --summary
+          if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
+          python run_cases.py $blender
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

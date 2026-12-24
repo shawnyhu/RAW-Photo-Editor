@@ -339,6 +339,8 @@ def _materialize(scene, passes, folder, mode='RENDER'):
                 stack.callback(retouch_node.apply_result, node, node.node_tree.nodes[retouch_node.CACHE_NODE].image,
                                retouch_node.edited_image(node))
                 retouch_node.apply_result(node, image, edited)
+                if mode == 'RENDER' and bpy.app.background:
+                    retouch_node.prepare_render(node, stack)
             else:
                 image.colorspace_settings.name = 'Linear Rec.709'
                 image.alpha_mode = 'PREMUL'

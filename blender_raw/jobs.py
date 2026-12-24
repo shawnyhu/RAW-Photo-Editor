@@ -22,6 +22,7 @@ _active = {}
 _export = None
 _summary = ""
 _details = []
+_failed_export_uids = frozenset()
 _worker = str(Path(__file__).with_name("worker.py"))
 
 
@@ -35,6 +36,7 @@ class _ExportJob:
     offset: int = 0
     results: list = field(default_factory=list)
     activity: str = ""
+    same_project: bool = True
 
     def read_updates(self):
         # A worker appends newline-terminated events. Retry an incomplete line
@@ -304,6 +306,16 @@ def export_details():
     return _details
 
 
+def failed_export_uids():
+    """Only explicit per-photo failures in the current project's last batch."""
+    return _failed_export_uids
+
+
+def _clear_export_report():
+    global _summary, _details, _failed_export_uids
+    _summary, _details, _failed_export_uids = "", [], frozenset()
+
+
 def _export_bindings(photos, library):
     """Resolve paths before the snapshot moves, following the selected render graphs."""
     from . import compositor, scene_pipeline
@@ -342,7 +354,7 @@ def _export_bindings(photos, library):
 
 
 def start_export(context, photos, directory, fmt="", *, output_settings_scene=None):
-    global _export, _summary, _details
+    global _export, _summary
     from . import compositor, naming
     if _export:
         raise RuntimeError("An export is already running")
@@ -393,12 +405,13 @@ def start_export(context, photos, directory, fmt="", *, output_settings_scene=No
         proc, proc_dir = _start(req, blender=True)
         cleanup.callback(proc_dir.cleanup)
         _export = _ExportJob(proc, proc_dir, cleanup.pop_all(), report, len(items))
-    _details, _summary = [], f"Exporting 0 / {len(items)}"
+    _clear_export_report()
+    _summary = f"Exporting 0 / {len(items)}"
     redraw()
 
 
 def _poll_export(cancel=False):
-    global _export, _summary, _details
+    global _export, _summary, _details, _failed_export_uids
     if not _export:
         return
     job = _export
@@ -424,6 +437,8 @@ def _poll_export(cancel=False):
             redraw()
         return
     failed = [record for record in records if not record["ok"]]
+    if job.same_project:
+        _failed_export_uids = frozenset(record["uid"] for record in failed if record.get("uid"))
     _details = [record["name"] + ": " + record["error"] for record in failed]
     _details.extend(record["name"] + ": " + record["warning"] for record in records if record.get("warning"))
     success = len(records) - len(failed)
@@ -467,6 +482,15 @@ def stop_previews(photo_uids=None):
 
 @persistent
 def _after_load(_):
+    # A snapshot can finish after the user opens another project, even one
+    # saved from the same Gallery with the same photo identifiers.
+    if _export is not None:
+        _export.same_project = False
+    _clear_export_report()
+    _initialize_catalog()
+
+
+def _initialize_catalog():
     stop_previews()
     from . import compositor
     compositor.restore_preview_devices()
@@ -482,10 +506,6 @@ def _after_load(_):
         photo = lib.photos[lib.active_index]
         if photo.scene:
             preview_later(photo)
-
-
-def _initialize_catalog():
-    _after_load(None)
 
 
 def register():
@@ -504,3 +524,4 @@ def unregister():
         bpy.app.handlers.load_post.remove(_after_load)
     stop_previews()
     cancel_export()
+    _clear_export_report()

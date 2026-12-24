@@ -1073,6 +1073,8 @@ def _export_ui(layout):
     status = jobs.export_status()
     if status:
         layout.label(text=status, icon='INFO')
+    if jobs.failed_export_uids():
+        layout.operator("blender_raw.select_failed_exports", icon='RESTRICT_SELECT_OFF')
     for item in jobs.export_details():
         layout.label(text=item)
 

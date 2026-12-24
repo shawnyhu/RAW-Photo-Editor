@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Straight linear Rec.709 float RGB interface to the native film renderer."""
 import ctypes as ct
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import json
 from math import isfinite
@@ -73,9 +75,10 @@ def _library():
     try:
         lib = ct.CDLL(str(path))
         render_params = lib.photo_film_render_parameters
-        if sys.platform == "win32":
-            lib.photo_film_probe.argtypes = [ct.c_char_p, ct.c_size_t]
-            lib.photo_film_probe.restype = ct.c_int
+        lib.photo_film_probe.argtypes = [ct.c_char_p, ct.c_size_t]
+        lib.photo_film_probe.restype = ct.c_int
+        render_batch = lib.photo_film_render_batch
+        end_batch = lib.photo_film_batch_end
     except OSError as error:
         raise RuntimeError(f"Cannot load Spektrafilm: {error}") from error
     except AttributeError as error:
@@ -91,6 +94,9 @@ def _library():
     render_params.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int, ct.c_int,
                               ct.POINTER(_Parameter), ct.c_size_t, ct.c_double, ct.c_char_p, ct.c_size_t]
     render_params.restype = ct.c_int
+    render_batch.argtypes = [ct.POINTER(ct.c_void_p), *render_params.argtypes]
+    render_batch.restype = ct.c_int
+    end_batch.argtypes, end_batch.restype = [ct.c_void_p], None
     return lib
 
 
@@ -99,25 +105,41 @@ def backend_error():
     """Probe once per process. A missing GPU must leave ordinary RAW editing available."""
     try:
         lib = _library()
-        if sys.platform == "win32":
-            message = ct.create_string_buffer(2048)
-            if not lib.photo_film_probe(message, len(message)):
-                return message.value.decode(errors="replace") or "No compatible Vulkan device"
-        else:
-            lib.SpektraRendererCreate.argtypes, lib.SpektraRendererCreate.restype = [], ct.c_void_p
-            lib.SpektraRendererDestroy.argtypes, lib.SpektraRendererDestroy.restype = [ct.c_void_p], None
-            lib.SpektraRendererIsAvailable.argtypes, lib.SpektraRendererIsAvailable.restype = [ct.c_void_p], ct.c_int
-            lib.SpektraRendererLastError.argtypes, lib.SpektraRendererLastError.restype = [ct.c_void_p], ct.c_char_p
-            handle = lib.SpektraRendererCreate()
-            try:
-                if not lib.SpektraRendererIsAvailable(handle):
-                    error = lib.SpektraRendererLastError(handle)
-                    return error.decode(errors="replace") if error else "No compatible Metal device"
-            finally:
-                lib.SpektraRendererDestroy(handle)
+        if sys.platform == "darwin" and not Path(lib._name).with_name("SpektraFilm.metal").is_file():
+            return "Missing SpektraFilm.metal. Reinstall the extension."
+        message = ct.create_string_buffer(2048)
+        if not lib.photo_film_probe(message, len(message)):
+            return message.value.decode(errors="replace") or "No compatible film renderer"
     except (AttributeError, OSError, RuntimeError) as error:
         return str(error)
     return ""
+
+
+_batch = ContextVar("film_export_batch", default=None)
+
+
+class _Batch:
+    """One lazily allocated native renderer in a serial export worker."""
+    def __init__(self):
+        self.handle = ct.c_void_p()
+        self.created = self.reused = 0
+
+    def reset(self):
+        if self.handle.value:
+            _library().photo_film_batch_end(self.handle)
+            self.handle.value = None
+
+
+@contextmanager
+def export_session():
+    """Keep ordinary RAW exports independent of the availability of Lite."""
+    batch = _Batch()
+    token = _batch.set(batch)
+    try:
+        yield batch
+    finally:
+        _batch.reset(token)
+        batch.reset()
 
 
 @lru_cache(maxsize=1)
@@ -348,7 +370,14 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
     params = (_Parameter * len(values))(*values)
     out = np.empty_like(rgba)
     error = ct.create_string_buffer(2048)
-    if not _library().photo_film_render_parameters(rgba.ctypes.data, out.ctypes.data, width, height,
-                                                  params, len(params), frame, error, len(error)):
+    args = (rgba.ctypes.data, out.ctypes.data, width, height, params, len(params), frame, error, len(error))
+    batch = _batch.get()
+    if batch is None:
+        status = _library().photo_film_render_parameters(*args)
+    else:
+        status = _library().photo_film_render_batch(ct.byref(batch.handle), *args)
+        batch.created += status == 1
+        batch.reused += status == 2
+    if not status:
         raise RuntimeError(error.value.decode(errors="replace") or "Spektrafilm rendering failed")
     return out

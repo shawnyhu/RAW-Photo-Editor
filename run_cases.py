@@ -1,22 +1,20 @@
 import os, subprocess,sys,time,tempfile
 from pathlib import Path
 failed = []
-cases = [
-    'render_benchmark --installed', 'native_scene_pipeline --installed --real-film',
-    'spektrafilm_graph --installed', 'retired_film --installed',
-    'sony_arw6_synthetic --installed', 'retouch_preview --installed',
-    'retouch_ai --installed', 'retouch_mask --installed', 'batch_export_format --installed',
-    'native_install_smoke', 'raw_highlights --installed', 'film_exchange --installed',
-    'film_worker_render --installed', 'spektrafilm_processing --installed --pixels',
-    'spektrafilm_recovery --installed', 'adjust_effect_cards --installed'
-]
-suite = os.environ.get('SUITE')
-if suite == 'benchmark':
-    cases = [cases[0], 'film_exchange --installed', 'film_worker_render --installed']
-elif suite == 'pipeline':
-    cases = [case for case in cases[1:] if not case.startswith(('film_worker_render','film_exchange'))]
-elif suite == 'stocks':
-    cases = ['spektrafilm_stock_defaults --pixels']
+suite = os.environ.get("SUITE", "smoke")
+cases = {
+    'smoke': ['film_export_session --reference baseline/blender_raw/vendor/spektrafilm',
+              'film_worker_render --installed', 'retouch --installed', 'export_failed_selection'],
+    'film': ['film_export_session --reference baseline/blender_raw/vendor/spektrafilm',
+             'film_worker_render --installed', 'render_benchmark --installed', 'film_exchange',
+             'spektrafilm_processing --installed --pixels'],
+    'pipeline': ['native_install_smoke', 'adjust_effect_cards --installed', 'sony_arw6_synthetic --installed',
+                 'raw_highlights', 'raw_preview_resize', 'export_failed_selection', 'export_buffer_cleanup',
+                 'batch_export_format --installed', 'retouch --installed', 'retouch_mask --installed',
+                 'retouch_preview --installed', 'retouch_ai --installed', 'retired_film --installed',
+                 'spektrafilm_recovery --installed', 'native_scene_pipeline --installed --real-film',
+                 'spektrafilm_graph --installed', 'batch_export_stress']
+}[suite]
 for case in cases:
     script,*args=case.split()
     print(f'RUN {script}',flush=True)

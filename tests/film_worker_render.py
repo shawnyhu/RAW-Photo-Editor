@@ -29,7 +29,7 @@ def run(folder):
     error = engine.backend_error()
     assert not error, error
     data = gzip.decompress((Path(__file__).parent / 'fixtures/highlight-chart.dng.gz').read_bytes())
-    photos = []
+    photo_ids = []
     for name in ('reference', 'film', 'repeat'):
         source = folder / (name + '.dng')
         source.write_bytes(data)
@@ -47,7 +47,9 @@ def run(folder):
             node.film = 'kodak_portra_400'
             node.grain = node.halation = node.live_preview = False
         photo.selected = True
-        photos.append(photo)
+        photo_ids.append(photo.uid)
+    # Growing Blender's collection can invalidate previously returned RNA wrappers.
+    photos = [catalog.lookup_photo(bpy.context.scene, uid) for uid in photo_ids]
     out = folder / 'exports'
     start = time.monotonic()
     try:

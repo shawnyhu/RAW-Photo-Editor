@@ -103,11 +103,16 @@ def _release_pixels(image):
 
 
 def export_batch(req):
-    import bpy
     package = _load_snapshot(req)
+    with package.spektrafilm_engine.export_session() as batch:
+        _export_items(req, package, batch)
+
+
+def _export_items(req, package, batch):
+    import bpy
     log = Path(req["report"])
     for index, item in enumerate(req["items"]):
-        result = {"name": item["name"], "path": item["path"]}
+        result = {"uid": item["uid"], "name": item["name"], "path": item["path"]}
         dest = Path(item["path"])
         temp = Path(req["staging"]) / f"{index}{dest.suffix}"
         photo = None
@@ -163,6 +168,7 @@ def export_batch(req):
             result["ok"] = True
         except Exception as exc:
             traceback.print_exc()
+            batch.reset()
             result.update(ok=False, error=str(exc))
         finally:
             temp.unlink(missing_ok=True)
