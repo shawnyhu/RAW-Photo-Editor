@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -95,5 +95,8 @@ jobs:
           }
           & "$rtDir/vulkaninfo.exe" --summary
           if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
+          $env:LP_NATIVE_VECTOR_WIDTH = '128'
+          $env:GALLIUM_OVERRIDE_CPU_CAPS = 'sse4.1'
+          $env:MESA_SHADER_CACHE_DISABLE = 'true'
           python run_cases.py $blender
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

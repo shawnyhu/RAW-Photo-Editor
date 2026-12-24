@@ -1,4 +1,4 @@
-import subprocess,sys,time
+import subprocess,sys,time,tempfile
 from pathlib import Path
 failed = []
 cases = [
@@ -23,5 +23,7 @@ for case in cases:
     print('RESULT',script,code,round(time.perf_counter()-start,3),flush=True)
     if code:
         failed.append(script)
+        for f in Path(tempfile.gettempdir()).glob("*.crash.txt"):
+            print(f, f.read_text(errors='replace')[:2000],flush=True)
 if failed:
     sys.exit(f'Failed tests {failed}')
