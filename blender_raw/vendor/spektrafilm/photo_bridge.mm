@@ -27,6 +27,25 @@ extern "C" int photo_film_probe(char *message, size_t size) {
   }
   return 0;
 }
+#elif defined(__APPLE__)
+#import <Metal/Metal.h>
+
+// Node menus poll on Blender's main thread. Compile the full shader library
+// only when a worker actually renders, preserving compile errors there.
+extern "C" int photo_film_probe(char *message, size_t size) {
+  @autoreleasepool {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+      std::snprintf(message, size, "Metal is not available on this system.");
+      return 0;
+    }
+    if (![device newCommandQueue]) {
+      std::snprintf(message, size, "Unable to create Metal command queue.");
+      return 0;
+    }
+    return 1;
+  }
+}
 #endif
 
 struct PhotoFilmEffect {
