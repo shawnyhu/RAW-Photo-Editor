@@ -3,6 +3,7 @@
 
 from functools import lru_cache
 import math
+import os
 from pathlib import Path
 import tempfile
 
@@ -224,16 +225,20 @@ def _spot_value(path, mtime_ns, size, u, v, radius_percent):
         reader.close()
 
 
+def _image_path(image):
+    """Fold Blender's relative components before the OS follows directory links."""
+    import bpy
+    return Path(os.path.normpath(bpy.path.abspath(image.filepath, library=image.library)))
+
+
 def smart_key(image):
     """Identify the actual developed pixels, including offline packed projects."""
-    import bpy
     if not image:
         return None
     if image.packed_file:
         packed = image.packed_file
         return None, image.session_uid, packed.as_pointer(), packed.size
-    else:
-        path = Path(bpy.path.abspath(image.filepath, library=image.library))
+    path = _image_path(image)
     if not path.is_file():
         return None
     info = path.stat()
@@ -261,9 +266,7 @@ def exposure_ev(mode, image, *, spot=(0.5, 0.5, 8.0)):
     film = mode in _FILM_MODES
     if (not film and mode not in _AUTO_MODES and mode != 'SPOT') or image is None:
         return 0.0
-    import bpy
-
-    path = Path(bpy.path.abspath(image.filepath, library=image.library))
+    path = _image_path(image)
     if mode == 'SPOT':
         if image.packed_file:
             packed = image.packed_file

@@ -2,7 +2,10 @@
 """Exercise the installed Smart Exposure meter, real face detector and export path."""
 from contextlib import closing
 import gzip
+import json
+import os
 from pathlib import Path
+import tempfile
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
@@ -143,9 +146,22 @@ def process(folder, backlit):
     settings = scene.render.image_settings
     settings.file_format, settings.color_depth, settings.color_mode = 'OPEN_EXR', '32', 'RGB'
     out = folder/'exports'
-    jobs.start_export(bpy.context, [photo], out)
     deadline = time.monotonic()+180
     try:
+        # Reproduce /var -> /private/var on any POSIX runner. A relative
+        # path that follows the symlink before folding '..' loses the meter.
+        scratch = folder / 'private' / 'var'
+        scratch.mkdir(parents=True)
+        alias = folder / 'var'
+        if os.name != 'nt':
+            alias.symlink_to(scratch.resolve(), target_is_directory=True)
+        else:
+            alias = scratch
+        with patch.object(tempfile, 'tempdir', str(alias)):
+            jobs.start_export(bpy.context, [photo], out)
+        req = json.loads((Path(jobs._export.worker_dir.name) / 'request.json').read_text(encoding='utf8'))
+        snapshot = Path(req['snapshot'])
+        assert snapshot == snapshot.resolve() and snapshot.parent.parent == scratch.resolve()
         while jobs.export_running():
             assert time.monotonic() < deadline, jobs.export_status()
             jobs._poll_export()

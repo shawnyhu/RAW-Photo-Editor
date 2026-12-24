@@ -564,7 +564,8 @@ def _input_key(scene, node):
 
 
 def _snapshot(scene, node, folder):
-    snapshot = str(folder / "preview.blend")
+    # Use the same path spelling as the decoded images when remapping links.
+    snapshot = str(folder.resolve() / "preview.blend")
     if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
         raise RuntimeError("Could not snapshot the compositor for preview")
     return dict(package=__package__, snapshot=snapshot, scene=scene.name, tree=node.id_data.name, node=node.name)

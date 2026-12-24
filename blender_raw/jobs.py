@@ -419,7 +419,9 @@ def _launch_export(cleanup, directory, request, overwrite, checkpoint, *, resume
     global _export, _summary
     scratch = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-export-")))
     folder = checkpoint or scratch
-    snapshot = str(folder / "gallery.blend")
+    # Blender remaps paths relative to the snapshot's spelling. macOS often
+    # aliases /var to /private/var, while the decoded EXRs use resolved paths.
+    snapshot = str(folder.resolve() / "gallery.blend")
     if not resume:
         if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
             raise RuntimeError("Could not save an export snapshot")

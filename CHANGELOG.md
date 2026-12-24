@@ -20,6 +20,7 @@
 
 - Accelerated RAW highlight recovery and reduced temporary memory used to pass large images to Spektrafilm Lite. Unsupported image dimensions are checked before reading the full frame.
 - Fixed stale Film previews after removing a cached image. Live previews regenerate the image and paused previews show their input.
+- Keep the metered exposure when macOS uses an alias for the temporary folder during export.
 - Cancelling a preview or batch export now cleans up intermediate renders. The export worker releases decoded image buffers after failed items as well as successful ones.
 
 ### Migration from Spektrafilm OFX

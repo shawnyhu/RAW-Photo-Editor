@@ -2,7 +2,6 @@
 """Interrupt an installed export, resume in a new Blender and verify its pixels."""
 import gzip
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -97,11 +96,17 @@ def run(base):
     rejects(lambda: jobs.resume_export(str(folder)))
     # Refuse to mix changed linked originals into the old batch.
     file = original[-1]
-    stamp = file.stat()
-    file.write_bytes(b'different input')
-    rejects(lambda: jobs.resume_export(key))
-    file.write_bytes(data)
-    os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    # Keep the original intact. Rewriting its timestamp with os.utime can
+    # lose nanoseconds on macOS and spuriously invalidate the restored input.
+    signature = recovery._signature(file)
+    saved = file.rename(file.with_suffix('.saved'))
+    try:
+        file.write_bytes(b'different input')
+        assert recovery._signature(file) != signature
+        rejects(lambda: jobs.resume_export(key))
+    finally:
+        saved.replace(file)
+    assert recovery._signature(file) == signature
     assert not jobs.export_running()
     # An unrelated file appears after cancellation. Never replace it, even
     # though the original export explicitly allowed overwriting.

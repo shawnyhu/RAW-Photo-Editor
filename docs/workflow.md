@@ -80,6 +80,8 @@ After an interruption or failure, open **Photo Gallery → Resume Export** in th
 
 Successful completion removes the snapshot. **Discard Snapshot** removes the recovery copy and its progress records without deleting the original photos or exported files.
 
+Before updating Blender or the extension, finish any pending exports with the versions that created the snapshots. This includes snapshots created in 1.3.0-beta.4. To recover one later, reinstall the matching versions first.
+
 After a partial export, use **Select Failed Exports** below the Gallery status to replace the current selection with visible photos that reported errors. Clear filters first if you want every failed photo. This button only changes the selection. Fix missing originals or output settings, check **Overwrite Existing Files**, then use **Export** again. Undo restores the previous selection. A metadata warning on a saved photo, an unfinished item at cancellation and photos from a different project are excluded.
 
 For a series with the same frame, resolution and Lite recipe, the background export worker can reuse a renderer. Changing any of those settings starts a fresh renderer. Every photo is developed independently and temporary GPU buffers are released after each render. A photo without an active Lite effect or a failed export ends reuse.
