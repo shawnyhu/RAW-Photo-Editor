@@ -40,7 +40,8 @@ def checks():
     star = gray(.18)
     star[0, 0] = 24.
     assert abs(smart.measure(star, detect=False).ev) < .02
-    for base, before, after in ((.01, .020, .021), (.05, .004, .006)):
+    for base, before, after in ((.01, .020, .021), (.05, .004, .006), (.001, .019, .020),
+                                (.0005, .019, .020)):
         results = []
         for fraction in (before, after):
             patchy = gray(base)
@@ -53,6 +54,11 @@ def checks():
     assert abs(smart.measure(transparent).ev) < 1e-5
     with patch.object(smart, '_portraits', side_effect=RuntimeError('no model')):
         assert smart.measure(image).ev == result.ev
+    small = []
+    for size in (.0279, .0285):
+        with patch.object(smart, '_portraits', return_value=[(.055, size)]):
+            small.append(smart.measure(image).ev)
+    assert abs(small[0]-small[1]) < .06, small
     print('PASS high and low key, bright band, sparse light, invalid and transparent pixels, model fallback')
 
     # The public-domain astronaut has a known face. Put it off-centre and backlight it.
@@ -123,6 +129,10 @@ def process(folder, backlit):
             assert offset.default_value == previous
             smart_preview.stop()
             node.auto_exposure = 'SMART'
+            with patch.object(jobs, '_start', side_effect=OSError('worker unavailable')):
+                poll()
+            assert 'failed' in node.smart_status and offset.default_value == 0.
+            node.auto_exposure = 'SMART'
             poll()
             assert abs(offset.default_value-measured) < 1e-5 and 'failed' not in node.smart_status
     finally:
@@ -146,6 +156,12 @@ def process(folder, backlit):
     with closing(oiio.ImageInput.open(str(out/'test.exr'))) as reader:
         actual = reader.read_image(format=oiio.FLOAT)
     np.testing.assert_allclose(actual, reference * 2**(measured+.35), rtol=2e-5, atol=2e-5)
+    with patch.object(smart_preview, 'bpy', interactive):
+        node.auto_exposure = 'SMART'
+        assert smart_preview._pending
+        bpy.data.node_groups.remove(node.node_tree, do_unlink=True)
+        assert not smart_preview.tick()
+        assert not smart_preview._pending
     print('PASS Smart Exposure packed, async, switch, one click, compensation and full export', measured)
 
 

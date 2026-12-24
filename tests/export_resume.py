@@ -136,6 +136,26 @@ def run(base):
     assert conflict.read_bytes() == b'keep this file' and file.read_bytes() == data
     print('PASS killed worker, corrupt plan rejection and explicit discard')
 
+    # A fully reported batch can still have no successful output. Preserve
+    # its snapshot for a retry even after the current project goes away.
+    photo = lib.photos[-1]
+    file.write_bytes(b'corrupt input')
+    jobs.start_export(bpy.context, [photo], base / 'failed', keep_recovery=True)
+    failed = jobs._export
+    finish()
+    assert len(failed.results) == 1 and not failed.results[0]['ok'], failed.results
+    assert 'snapshot kept' in jobs.export_status() and failed.checkpoint.exists()
+    jobs.discard_export(failed.checkpoint.name)
+    file.write_bytes(data)
+    tree = photo.scene.compositor_effects[0].node_group
+    auxiliary = tree.nodes.new('CompositorNodeOutputFile')
+    try:
+        rejects(lambda: jobs.start_export(bpy.context, [photo], base / 'extra', keep_recovery=True))
+    finally:
+        tree.nodes.remove(auxiliary)
+    assert not jobs.export_running()
+    print('PASS failed batch keeps snapshot and custom File Output blocks recovery')
+
 
 if '--resume' in sys.argv:
     resume(sys.argv[sys.argv.index('--resume') + 1])

@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: read
 env:
-  INSTALLER_SHA256: c216ef325a7cc7066e148978c96fa062b832d510073b93f1085e5346383de0ad
+  INSTALLER_SHA256: b42e19ed6690eb3fc9062ec010c61ed0b1def21f250597e4fdbd583a07a1d9b5
 jobs:
   recover:
     runs-on: ubuntu-24.04
@@ -24,8 +24,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
-        suite: [film, pipeline]
+        include:
+          - os: windows-2025
+            suite: pipeline
+          - os: windows-2025
+            suite: film
+          - os: macos-26
+            suite: film
+          - os: macos-15
+            suite: pipeline
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

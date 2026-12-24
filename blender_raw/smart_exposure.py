@@ -85,8 +85,6 @@ def _portraits(rgb, valid, y, adaptation):
         # A crowd can contain many small, individually confirmed face ovals.
         if values.size >= max(24, .00009*h*w):
             regions.append((float(np.percentile(values, 55)), math.sqrt(values.size/(h*w))))
-    if len(regions) < 3:
-        regions = [item for item in regions if item[1] >= .028]
     return regions
 
 
@@ -133,11 +131,18 @@ def measure(samples, *, detect=True):
         median = np.median(offsets)
         face_ev = float(np.average(np.clip(offsets, median-1., median+1.), weights=sizes))
         face_ev -= float(np.clip(face_ev, -.45, .45)) * .55
-        face_weight = .56 + .32*_ramp(np.linalg.norm(sizes), .035, .18)
+        # Fade in small faces continuously with combined coverage. A subject
+        # crossing a fixed size threshold must not cause a sudden jump in EV.
+        coverage = np.linalg.norm(sizes)
+        face_weight = (.56 + .32*_ramp(coverage, .035, .18)) * _ramp(coverage, .015, .05)
         ev = (1.-face_weight)*base + face_weight*face_ev
-        basis = 'Face priority'
+        if face_weight > .05:
+            basis = 'Face priority'
     # Guard meaningful bright areas using the brightest *channel*, ignoring
     # pinpoints. Use a soft constraint to allow backlit subjects to stay visible.
+    # Evaluate the lift we could actually apply. An unconstrained 8–10 EV
+    # estimate for a very dark background would overwhelm the highlight guard.
+    ev = min(ev, 3.)
     highlights = _band(pixels.max(axis=1), .98, .999)
     excess = float(np.maximum(0., ev + np.log2(highlights/.94)).mean())
     if excess:

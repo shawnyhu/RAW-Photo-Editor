@@ -240,12 +240,15 @@ def _direct_reader_image(node, photo):
 
 
 def _meter_image(node):
+    if not node.node_tree:
+        return None
     variant = node.node_tree.nodes.get("Developed RAW")
     if variant and variant.image:
         return variant.image
     source = _upstream_source(node)
     if source and source.bl_idname == READER_TYPE and source.node_tree:
-        return source.node_tree.nodes["Decoded Image"].image
+        decoded = source.node_tree.nodes.get("Decoded Image")
+        return decoded.image if decoded else None
     photo = developer_source(node)
     if photo:
         return photo.image

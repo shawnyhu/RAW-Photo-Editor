@@ -41,7 +41,14 @@ def _current(token):
     tree = next((tree for tree in bpy.data.node_groups if tree.session_uid == token[0]), None)
     if tree and tree.is_editable:
         return next((node for node in tree.nodes if node.bl_idname == compositor.DEVELOPER_TYPE
-                     and node.auto_exposure == 'SMART' and identity(node) == token), None)
+                     and node.node_tree and node.auto_exposure == 'SMART' and identity(node) == token), None)
+
+
+def _failed(node):
+    meter = node.node_tree.nodes.get('Meter Offset') if node.node_tree else None
+    if meter:
+        meter.inputs[1].default_value = 0.
+    node.smart_status = 'Analysis failed. Retry Smart Exposure.'
 
 
 def _finish(key, result):
@@ -58,14 +65,14 @@ def _finish(key, result):
         if node is None:
             continue
         if not result:
-            node.smart_status = 'Analysis failed. Retry Smart Exposure.'
+            _failed(node)
             continue
         # Re-resolve the current input. An edit or new file at the same path
         # can require a fresh measurement instead of applying this one.
         try:
             compositor._update_grade(node, None)
-        except (OSError, RuntimeError, ValueError):
-            node.smart_status = 'Analysis failed. Retry Smart Exposure.'
+        except (OSError, RuntimeError, ValueError, AttributeError, KeyError):
+            _failed(node)
         except ReferenceError:
             continue
     jobs.redraw()
@@ -107,7 +114,7 @@ def tick():
                 continue
             source, keepalive = metering.smart_source(image, key)
             proc, scratch = jobs._start(dict(mode='smart_exposure', key=source))
-        except (RuntimeError, OSError, ValueError, ReferenceError):
+        except (RuntimeError, OSError, ValueError, ReferenceError, AttributeError, KeyError):
             _finish(key, None)
             return bool(_pending)
         _running = key, proc, scratch, time.monotonic(), keepalive

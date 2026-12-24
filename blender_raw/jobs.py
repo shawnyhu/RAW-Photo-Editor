@@ -361,12 +361,16 @@ def _export_bindings(photos, library):
 
 def start_export(context, photos, directory, fmt="", *, output_settings_scene=None, low_memory=False,
                  keep_recovery=False):
-    from . import compositor, naming
+    from . import compositor, naming, scene_pipeline
     if _export:
         raise RuntimeError("An export is already running")
     photos = tuple(photos)
     for photo in photos:
-        compositor.ensure_photo_scene(context, photo)
+        scene = compositor.ensure_photo_scene(context, photo)
+        # Auxiliary File Output nodes publish independently of the batch's
+        # no-overwrite journal, even when disconnected from the Group Output.
+        if keep_recovery and any(scene_pipeline.node_instances(scene, 'CompositorNodeOutputFile', 'RENDER')):
+            raise ValueError("Disable Keep Recovery Snapshot or mute custom File Output nodes before export")
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     if fmt:
@@ -519,7 +523,9 @@ def _poll_export(cancel=False):
         _summary += f" Existing files kept ({job.protected})."
     _summary = prefix + _summary
     _export = None
-    complete = job.checkpoint and len(records) == total
+    complete = job.checkpoint and success == total
+    if job.checkpoint and not complete:
+        _summary += " Recovery snapshot kept."
     try:
         with job.cleanup:
             if complete:
