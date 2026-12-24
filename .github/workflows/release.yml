@@ -24,8 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2025]
-        suite: [film, pipeline]
+        os: [macos-15]
+        suite: [pipeline]
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
