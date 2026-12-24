@@ -1,3 +1,7 @@
 # git apply matches the LF context lines in the archived upstream sources.
 blender_raw/vendor/spektrafilm/windows.patch text eol=lf
 blender_raw/vendor/spektrafilm/stock-tables.patch text eol=lf
+blender_raw/vendor/nikon_he/sony_arw6.patch text eol=lf
+
+# Preserve serialized model weights on every checkout.
+*.onnx binary

@@ -629,9 +629,9 @@ def _libraw_bridge():
     elif sys.platform == 'darwin':
         filename, path_type = folder / 'libblenderraw_nikon_he.dylib', ct.c_char_p
     else:
-        raise ValueError("The Nikon High Efficiency RAW decoder is unavailable on this platform")
+        raise ValueError("The extended LibRaw decoder is unavailable on this platform")
     if not filename.is_file():
-        raise ValueError("The Nikon High Efficiency RAW decoder is unavailable on this installation")
+        raise ValueError("The extended LibRaw decoder is missing from this installation")
     return ct.CDLL(str(filename)), path_type
 
 
@@ -659,27 +659,41 @@ class _CameraFrame(ct.Structure):
                 ("xyz_to_camera", ct.c_float * 9), ("multipliers", ct.c_float * 4)]
 
 
+class _SensorSizes(ct.Structure):
+    _fields_ = [(name, ct.c_uint32) for name in (
+        'width', 'height', 'left_margin', 'top_margin',
+        'crop_left_margin', 'crop_top_margin', 'crop_width', 'crop_height',
+    )] + [('flip', ct.c_int32)]
+
+
 @contextmanager
-def _nikon_he_frame(path, half_size):
+def _native_frame(path, half_size, *, sony):
     """Borrow the camera-linear bitmap from the private, separately licensed decoder."""
     lib, path_type = _libraw_bridge()
     native_path = str(path) if os.name == 'nt' else os.fsencode(path)
-    lib.br_he_read.argtypes = (path_type, ct.c_int, ct.POINTER(_CameraFrame))
-    lib.br_he_read.restype = ct.c_int
+    sizes = _SensorSizes() if sony else None
+    read = getattr(lib, 'br_arw6_read' if sony else 'br_he_read', None)
+    if read is None:
+        raise ValueError("The installed LibRaw bridge is out of date. Reinstall RAW Photo Editor.")
+    arguments = (path_type, ct.c_int, ct.POINTER(_CameraFrame))
+    read.argtypes = arguments + (ct.POINTER(_SensorSizes),) if sony else arguments
+    read.restype = ct.c_int
     lib.br_he_free.argtypes = (ct.POINTER(_CameraFrame),)
     lib.br_he_free.restype = None
     lib.br_he_error.argtypes = (ct.c_int,)
     lib.br_he_error.restype = ct.c_char_p
     frame = _CameraFrame()
-    code = lib.br_he_read(native_path, half_size, ct.byref(frame))
+    extra = (ct.byref(sizes),) if sony else ()
+    code = read(native_path, half_size, ct.byref(frame), *extra)
     if code:
         detail = lib.br_he_error(code).decode('utf-8', 'replace')
-        raise ValueError(f"Cannot develop this Nikon RAW: {detail}")
+        kind = 'Sony ARW6' if sony else 'Nikon RAW'
+        raise ValueError(f"Cannot develop this {kind}: {detail}")
     try:
         # OIIO accepts the native 'H' Python buffer format; ctypes exposes '<H'.
         pixels = np.ctypeslib.as_array(frame.pixels, shape=(frame.height, frame.width, 3)).view(np.uint16)
         calibration = np.ctypeslib.as_array(frame.xyz_to_camera).reshape(3, 3)
-        yield pixels, calibration, frame.multipliers[:]
+        yield pixels, calibration, frame.multipliers[:], sizes
     finally:
         lib.br_he_free(ct.byref(frame))
 
@@ -711,13 +725,19 @@ class _Rendering:
         return rgb
 
 
-def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, settings, sampled_frame=None,
-                      input_name=None):
-    longest = 1600 if settings.get('preview') else None
+def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, settings,
+                      input_name, source, sensor_sizes):
+    preview = bool(settings.get('preview'))
+    longest = 1600 if preview else None
     percent = settings.get('preview_percent') or 100
-    samples = sampled_frame if sampled_frame is not None else pixels
-    if longest and sampled_frame is None and settings.get('white_balance') in {'SAMPLE', 'AUTO'}:
-        samples = _resized(pixels, longest)
+    # Neutral coordinates saved before ARW cropping refer to the padded frame.
+    uncropped = pixels
+    if sensor_sizes is not None:
+        pixels = _sony_frame(pixels, source, sensor_sizes, preview)
+    legacy_sample = settings.get('legacy_sample_frame') and settings.get('white_balance') == 'SAMPLE'
+    samples = uncropped if legacy_sample else pixels
+    if longest and settings.get('white_balance') in {'SAMPLE', 'AUTO'}:
+        samples = _resized(samples, longest)
     use_icc = settings.get('camera_input') == 'ICC'
     wb = []
     neutral = [] if settings.get('camera_input') in {'AUTO', 'DCP', 'ICC'} else None
@@ -961,14 +981,19 @@ def decode(source_path, output_path, settings):
             raw.open_file(source)
             raw.unpack()
         except rawpy.LibRawFileUnsupportedError as error:
-            if Path(source).suffix.lower() != '.nef' and 'NIKON' not in camera.get(271, '').upper():
+            suffix = Path(source).suffix.lower()
+            sony = suffix == '.arw'
+            if not sony and suffix != '.nef' and 'NIKON' not in camera.get(271, '').upper():
                 raise ValueError("The camera or RAW compression is unsupported by this decoder") from error
-            # LibRaw 0.22 identifies HE/HE* files and their previews but cannot unpack them.
-            # Only the HE decoder in the newer snapshot can accept this fallback request.
-            with _nikon_he_frame(source, preview) as (pixels, matrix, white_balance):
+            # The bridge verifies the actual decoder (ARW6 or Nikon HE) before unpacking.
+            with _native_frame(source, preview, sony=sony) as (pixels, matrix, white_balance, sizes):
                 native_calibration = calibration if 50721 in calibration else {50721: matrix}
+                if not _valid_matrix(native_calibration[50721]):
+                    if input_kind != 'ICC':
+                        raise ValueError("This camera has no compatible three-channel calibration matrix")
+                    native_calibration = {}
                 return _write_camera_rgb(output_path, pixels, white_balance, camera, native_calibration, settings,
-                                         input_name=input_name)
+                                         input_name, source, sizes)
         params = dict(output_bps=16, gamma=(1, 1), no_auto_bright=True,
                       half_size=preview, highlight_mode=rawpy.HighlightMode.Ignore)
         # LibRaw mutates sizes.width/height during half-size postprocessing.
@@ -990,11 +1015,6 @@ def decode(source_path, output_path, settings):
         if (calibration or input_kind == 'ICC') and rgb_input:
             pixels = raw.postprocess(output_color=rawpy.ColorSpace.raw,
                                      user_wb=[1,1,1,1], **params)
-            sampled_frame = None
-            if settings.get('legacy_sample_frame') and settings.get('white_balance') == 'SAMPLE':
-                # Neutral coordinates saved before ARW cropping refer to the padded frame.
-                sampled_frame = _resized(pixels, 1600) if preview else pixels
-            pixels = _sony_frame(pixels, source, sensor_sizes, preview)
             white_balance = raw.camera_whitebalance
             if ((input_kind or (settings.get('profile_mode') == 'AUTO' and camera.get(272) == 'Canon EOS R8 Mark II'))
                     and Path(source).suffix.lower() == '.cr3'
@@ -1002,7 +1022,7 @@ def decode(source_path, output_path, settings):
                     and not all(channel > 0 for channel in white_balance[:3])):
                 white_balance = canon_wb.as_shot(source) or white_balance
             return _write_camera_rgb(output_path, pixels, white_balance, camera,
-                                     calibration, settings, sampled_frame, input_name)
+                                     calibration, settings, input_name, source, sensor_sizes)
         else:
             if requires_rgb or settings.get('white_balance') in ('CUSTOM', 'SAMPLE'):
                 raise ValueError("This camera has no compatible three-channel calibration matrix")
@@ -1021,9 +1041,8 @@ def decode(source_path, output_path, settings):
     return _write_image(output_path, pixels, matrix, 65535.0 / gain, temporary=settings.get('temporary_output', False))
 
 
-def _import_thumbnail_pixels(image):
-    """Bound filtering and orientation work to the File Browser's 256px preview."""
-    limit = 256
+def _import_thumbnail_pixels(image, limit=256):
+    """Bound filtering and orientation work to the requested thumbnail size."""
     width, height = image.spec().width, image.spec().height
     if min(width, height) < 1:
         raise ValueError("Cannot read camera thumbnail")
@@ -1044,8 +1063,80 @@ def _import_thumbnail_pixels(image):
     return pixels
 
 
-def thumbnail(source_path, output_path, *, import_preview=False):
-    """Write an upright JPEG using the camera's embedded data when available."""
+def _orient_thumbnail(pixels, orientation, source_orientation, source_portrait):
+    if orientation == 1:
+        # Some embedded JPEGs have already been physically rotated.
+        orientation = source_orientation
+        if orientation in (5, 6, 7, 8) and (pixels.shape[0] > pixels.shape[1]) != source_portrait:
+            orientation = 1
+    if orientation == 1:
+        return pixels
+    image = oiio.ImageBuf(np.ascontiguousarray(pixels))
+    image.orientation = orientation
+    return oiio.ImageBufAlgo.reorient(image).get_pixels(oiio.UINT8)
+
+
+def _jpeg_thumbnail(data, limit, source_orientation, source_portrait):
+    with tempfile.TemporaryDirectory() as folder:
+        jpeg = Path(folder) / 'preview.jpg'
+        jpeg.write_bytes(data)
+        img = oiio.ImageBuf(str(jpeg))
+        spec = img.spec()
+        orientation = spec.get_int_attribute('Orientation', 1)
+        if spec.width * spec.height > 256_000_000 or spec.nchannels != 3:
+            raise ValueError("Invalid embedded JPEG dimensions or channel count")
+        pixels = _import_thumbnail_pixels(img, limit) if limit else img.get_pixels(oiio.UINT8)
+        if img.has_error or pixels is None or not pixels.size:
+            raise ValueError("Cannot read embedded camera preview")
+    return _orient_thumbnail(pixels, orientation, source_orientation, source_portrait)
+
+
+def _arw6_preview(source, limit):
+    # LibRaw 0.22 rejects ARW6 even before extract_thumb. Prefer the IFD0
+    # preview over the tiny EXIF thumbnail and the full-resolution JPEG.
+    import pyexiv2
+    with pyexiv2.Image(str(source)) as image:
+        tags = image.read_exif(encoding="latin-1")
+    if (tags.get('Exif.Image.Make', '').strip().upper() != 'SONY' or
+            tags.get('Exif.SubImage1.Compression') != '32766'):
+        return None
+    offset = int(tags['Exif.Image.JPEGInterchangeFormat'])
+    length = int(tags['Exif.Image.JPEGInterchangeFormatLength'])
+    with open(source, 'rb') as handle:
+        if offset <= 0 or not 0 < length <= 16 * 1024 * 1024 or offset + length > os.fstat(handle.fileno()).st_size:
+            return None
+        handle.seek(offset)
+        data = handle.read(length)
+    if not data.startswith(b'\xff\xd8'):
+        return None
+    orientation = int(tags.get('Exif.Image.Orientation', 1))
+    portrait = int(tags['Exif.SubImage1.ImageLength']) > int(tags['Exif.SubImage1.ImageWidth'])
+    return _jpeg_thumbnail(data, limit, orientation, portrait)
+
+
+def _arw6_thumbnail(source, import_preview):
+    limit = 256 if import_preview else 320
+    try:
+        pixels = _arw6_preview(source, limit)
+        if pixels is not None:
+            return pixels
+    except (KeyError, ValueError, OverflowError, RuntimeError):
+        pass  # Missing or damaged preview. Try the sensor data below.
+
+    if __package__:
+        from . import lut
+    else:
+        import lut
+    with _native_frame(source, True, sony=True) as (pixels, matrix, wb, sizes):
+        if not _valid_matrix(matrix):
+            raise ValueError("Cannot color correct this Sony thumbnail")
+        pixels = _resized(_sony_frame(pixels, source, sizes, True), limit)
+        to_rgb, _ = _camera_transform(wb, {}, {50721: matrix}, {}, pixels)
+        linear = (pixels.astype(np.float32) / 65535.0) @ to_rgb.T
+        return np.rint(255 * lut._srgb_encode(np.clip(linear, 0, 1))).astype(np.uint8)
+
+
+def _rawpy_thumbnail(source_path, import_preview):
     import rawpy
     with rawpy.RawPy() as raw:
         raw.open_file(str(source_path))
@@ -1060,34 +1151,27 @@ def thumbnail(source_path, output_path, *, import_preview=False):
             pixels = _sony_frame(pixels, source_path, sensor_sizes, True)
             if import_preview:
                 pixels = _import_thumbnail_pixels(oiio.ImageBuf(np.ascontiguousarray(pixels)))
-        else:
-            if embedded.format == rawpy.ThumbFormat.JPEG:
-                with tempfile.TemporaryDirectory() as folder:
-                    jpeg = Path(folder) / 'preview.jpg'
-                    jpeg.write_bytes(embedded.data)
-                    img = oiio.ImageBuf(str(jpeg))
-                    orientation = img.spec().get_int_attribute('Orientation', 1)
-                    stored_portrait = img.spec().height > img.spec().width
-                    pixels = _import_thumbnail_pixels(img) if import_preview else img.get_pixels(oiio.UINT8)
-                    if img.has_error or pixels is None:
-                        raise ValueError("Cannot read embedded camera preview")
-            else:
-                orientation = 1
-                pixels = embedded.data
-                stored_portrait = pixels.shape[0] > pixels.shape[1]
-                if import_preview:
-                    pixels = _import_thumbnail_pixels(oiio.ImageBuf(np.ascontiguousarray(pixels)))
-            if orientation == 1:
-                # Embedded JPEGs may already be physically rotated.
-                sizes = raw.sizes
-                upright_swapped = stored_portrait != (sizes.height > sizes.width)
-                orientation = {3:3, 5:8, 6:6}.get(sizes.flip, 1)
-                if orientation in (6, 8) and upright_swapped:
-                    orientation = 1
-            if orientation != 1:
-                image = oiio.ImageBuf(np.ascontiguousarray(pixels))
-                image.orientation = orientation
-                pixels = oiio.ImageBufAlgo.reorient(image).get_pixels(oiio.UINT8)
+            return pixels
+        sizes = raw.sizes
+        orientation = {3: 3, 5: 8, 6: 6}.get(sizes.flip, 1)
+        portrait = sizes.height > sizes.width
+        if embedded.format == rawpy.ThumbFormat.JPEG:
+            return _jpeg_thumbnail(embedded.data, 256 if import_preview else None, orientation, portrait)
+        pixels = embedded.data
+        if import_preview:
+            pixels = _import_thumbnail_pixels(oiio.ImageBuf(np.ascontiguousarray(pixels)))
+        return _orient_thumbnail(pixels, 1, orientation, portrait)
+
+
+def thumbnail(source_path, output_path, *, import_preview=False):
+    """Write an upright JPEG using the camera's embedded data when available."""
+    import rawpy
+    try:
+        pixels = _rawpy_thumbnail(source_path, import_preview)
+    except rawpy.LibRawFileUnsupportedError:
+        if Path(source_path).suffix.lower() != '.arw':
+            raise
+        pixels = _arw6_thumbnail(source_path, import_preview)
     if not import_preview:
         pixels = _resized(pixels, 320)
     return bool(_write_image(output_path, pixels))

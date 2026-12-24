@@ -73,7 +73,7 @@ def _scene(context, node):
 def refresh(scene, node):
     """Refresh display data only. Automatic processing lives in the native graph."""
     global _capturing
-    from . import film_node, film_preview, scene_pipeline
+    from . import film_node, film_preview, retouch_node, scene_pipeline
     sig, missing = signature(scene, node)
     if missing:
         raise ValueError('Waiting for the input preview')
@@ -81,6 +81,10 @@ def refresh(scene, node):
     if not effect:
         raise ValueError('Enable this card for preview to show its histogram')
     for _, upstream, _ in scene_pipeline.upstream(scene, (node.inputs['Image'],), effect=effect, parents=parents):
+        if (upstream.bl_idname == retouch_node.TYPE and upstream.selection != 'COLOR'
+                and (retouch_node.enabled(upstream) or upstream.outputs['Skin Mask'].is_linked)
+                and not film_preview._result_image(upstream)):
+            raise ValueError('Waiting for the upstream skin selection')
         if upstream.bl_idname in film_node.FILM_TYPES and upstream.live_preview:
             state, _ = film_preview.preview_status(upstream)
             if state in {'QUEUED', 'PROCESSING', 'ERROR'}:

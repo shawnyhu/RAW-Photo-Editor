@@ -196,6 +196,9 @@ if __name__ == "__main__":
         elif data["mode"] == "film_raw_preview":
             import film_backend
             film_backend.process(data["source"], data["output"], data["recipe"], raw_exposure=data["exposure"])
+        elif data["mode"] == "retouch_raw_preview":
+            import portrait_mask
+            portrait_mask.process(data["source"], data["output"], raw_exposure=data["exposure"])
         elif data["mode"] == "import_thumbnails":
             for item in data['items']:
                 try:

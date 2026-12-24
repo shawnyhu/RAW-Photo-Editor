@@ -12,7 +12,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
-from . import adjust_effects, catalog, compositor, crop_node, film_node, levels_node
+from . import adjust_effects, catalog, compositor, crop_node, film_node, levels_node, retouch_node
 
 
 KIND_TAG = "photo_editor_native_effect"
@@ -230,7 +230,7 @@ def _ui_uninstall():
 
 
 def _processing_types():
-    return {compositor.READER_TYPE, compositor.DEVELOPER_TYPE, crop_node.TYPE, levels_node.TYPE,
+    return {compositor.READER_TYPE, compositor.DEVELOPER_TYPE, crop_node.TYPE, *adjust_effects.PHOTO_NODES,
             *film_node.FILM_TYPES}
 
 
@@ -372,7 +372,8 @@ def _create_effect(scene, kind, *, photo=None, group=None):
     """Append an independent photo stage or editable Custom Compositor effect."""
     names = {compositor.READER_TYPE: 'Raw Reader', compositor.DEVELOPER_TYPE: 'Raw Developer',
              film_node.FILM_TYPE: 'Spektrafilm Lite', film_node.OFX_TYPE: 'Spektrafilm OFX',
-             crop_node.TYPE: 'Crop & Perspective', CUSTOM_TYPE: 'Custom Compositor', **adjust_effects.NODES}
+             crop_node.TYPE: 'Crop & Perspective', CUSTOM_TYPE: 'Custom Compositor',
+             **adjust_effects.PHOTO_NODES, **adjust_effects.NODES}
     if kind not in names:
         raise ValueError(f'Unsupported photo effect: {kind}')
     if kind == CUSTOM_TYPE and group:
@@ -615,8 +616,7 @@ class BR_OT_reset_native_effect(bpy.types.Operator):
         effect = (context.scene.compositor_effects.get(self.effect_name) if self.effect_name
                   else context.scene.compositor_effects.active)
         node = effect_node(effect)
-        if (not node or node.bl_idname == compositor.READER_TYPE
-                or node.bl_idname in adjust_effects.NODES and node.bl_idname != levels_node.TYPE):
+        if not node or node.bl_idname == compositor.READER_TYPE or node.bl_idname in adjust_effects.NODES:
             return {'CANCELLED'}
         if node.bl_idname == compositor.DEVELOPER_TYPE:
             compositor.reset_developer(node, context)
@@ -625,6 +625,8 @@ class BR_OT_reset_native_effect(bpy.types.Operator):
             crop_node.reset(node, context)
         elif node.bl_idname == levels_node.TYPE:
             levels_node.reset(node, context)
+        elif node.bl_idname == retouch_node.TYPE:
+            retouch_node.reset(node, context)
         else:
             film_node.reset_recipe(node)
         return {'FINISHED'}
@@ -661,8 +663,7 @@ class BR_PT_native_effect_controls(bpy.types.Panel):
             return
         effect = self.custom_data
         node = effect_node(effect)
-        if (node and node.bl_idname != compositor.READER_TYPE
-                and (node.bl_idname not in adjust_effects.NODES or node.bl_idname == levels_node.TYPE)):
+        if node and node.bl_idname != compositor.READER_TYPE and node.bl_idname not in adjust_effects.NODES:
             self.layout.operator(BR_OT_reset_native_effect.bl_idname, text='',
                                  icon='LOOP_BACK', emboss=False).effect_name = effect.name
 
@@ -687,9 +688,6 @@ class BR_PT_native_effect_controls(bpy.types.Panel):
                      for other in scene.compositor_effects)
         if owners > 1:
             layout.label(text='Preparing independent effect controls…', icon='INFO')
-            return
-        if node.bl_idname == levels_node.TYPE:
-            node.draw_buttons(context, layout)
             return
         if node.bl_idname in adjust_effects.NODES:
             adjust_effects.draw(layout, node)
@@ -724,7 +722,8 @@ class BR_MT_adjust_effects(bpy.types.Menu):
 
 _RAW_ENTRIES = ((compositor.READER_TYPE, 'Raw Reader'), (compositor.DEVELOPER_TYPE, 'Raw Developer'))
 _FILM_ENTRIES = ((film_node.FILM_TYPE, 'Spektrafilm Lite'), (film_node.OFX_TYPE, 'Spektrafilm OFX'))
-_COMPOSITOR_ENTRIES = ((crop_node.TYPE, 'Crop & Perspective'), (CUSTOM_TYPE, 'Custom Compositor'))
+_COMPOSITOR_ENTRIES = ((crop_node.TYPE, 'Crop & Perspective'), (CUSTOM_TYPE, 'Custom Compositor'),
+                       *adjust_effects.PHOTO_NODES.items())
 
 
 def _other_scene_entries(self, _context):

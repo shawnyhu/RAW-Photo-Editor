@@ -27,11 +27,13 @@ def main():
         with tarfile.open(archive) as source:
             source.extractall(tmp, filter="data")
         root = Path(tmp) / "LibRaw-70513b5fd839614626f665265487e6856bed3c92"
+        # Backport upstream's malformed ARW6 input checks to this snapshot.
+        subprocess.run(["git", "apply", str(here / "sony_arw6.patch")], cwd=root, check=True)
         makefile = (root / "Makefile.am").read_text().replace("\\\n", " ")
         line = next(l for l in makefile.splitlines() if l.startswith("lib_libraw_a_SOURCES ="))
         sources = re.findall(r"src/[\w/]+\.cpp", line)
-        if "src/decoders/nikonhe.cpp" not in sources:
-            raise ValueError("LibRaw build does not include the Nikon HE decoder")
+        if not {"src/decoders/nikonhe.cpp", "src/decoders/sony_arw6.cpp"}.issubset(sources):
+            raise ValueError("LibRaw build requires the Nikon HE and Sony ARW6 decoders")
         artifact = root / filename
         link = ["-Wl,-dead_strip", "-Wl,-install_name,@rpath/" + filename]
         if args.windows:

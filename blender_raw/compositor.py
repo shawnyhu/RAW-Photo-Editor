@@ -11,12 +11,13 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, PointerProperty, StringProperty
 
-from . import crop_node, levels_node
+from . import adjust_effects, crop_node, retouch_node
 from . import catalog, film_display, film_node, metering, spektrafilm_engine, spot_meter
 
 
 NODE_TYPE = "BlenderRawDevelop"
 DEVELOPER_TYPE = NODE_TYPE
+PREVIEW_NODE_TYPES = (DEVELOPER_TYPE, retouch_node.TYPE, *film_node.FILM_TYPES)
 READER_TYPE = "PhotoRawReader"
 STUDIO_TAG = "blenderraw_darkroom"
 PHOTO_TAG = "blenderraw_photo_id"
@@ -218,12 +219,13 @@ def _preview_status_menu(self, context):
 
 
 def _preview_status(node):
-    if node and node.bl_idname == NODE_TYPE:
+    """Single status source for the effect card, node overlay and context menu."""
+    if not node or node.bl_idname not in PREVIEW_NODE_TYPES:
+        return None
+    if node.bl_idname == DEVELOPER_TYPE:
         return developer_status(node)
-    if node and node.bl_idname in film_node.FILM_TYPES:
-        from . import film_preview
-        return film_preview.preview_status(node)
-    return None
+    from . import film_preview
+    return film_preview.preview_status(node)
 
 
 def _direct_reader_image(node, photo):
@@ -892,6 +894,7 @@ def _add_node_menu(self, context):
         if not spektrafilm_engine.backend_error():
             types.append((film_node.FILM_TYPE, "Spektrafilm Lite"))
         types.extend(((film_node.OFX_TYPE, "Spektrafilm OFX"), (crop_node.TYPE, "Crop & Perspective")))
+        types.extend(adjust_effects.PHOTO_NODES.items())
         for node_type, label in types:
             op = self.layout.operator("node.add_node", text=label, icon="IMAGE_DATA")
             op.type = node_type
@@ -1309,7 +1312,8 @@ def _retain_legacy_groups(_filepath):
         if tree.bl_idname != "CompositorNodeTree" or tree.library:
             continue
         for node in tree.nodes:
-            if node.bl_idname in (READER_TYPE, DEVELOPER_TYPE, crop_node.TYPE, levels_node.TYPE, *film_node.FILM_TYPES):
+            if node.bl_idname in (READER_TYPE, DEVELOPER_TYPE, crop_node.TYPE,
+                                  *adjust_effects.PHOTO_NODES, *film_node.FILM_TYPES):
                 group = node.node_tree
                 if group in missing_users and not group.use_extra_user:
                     group.use_extra_user = True

@@ -59,6 +59,13 @@ jobs:
           set -euo pipefail
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/native_install_smoke.py
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/sony_arw6_synthetic.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_ai.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_preview.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/portrait_people.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_mask_math.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_mask.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level_black_floor.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level_colorspace.py -- --installed
@@ -113,6 +120,8 @@ jobs:
         run: |
           set -euo pipefail
           "$BLENDER" --offline-mode --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed --ui
+          "$BLENDER" --offline-mode --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/retouch_status_ui.py
+          "$BLENDER" --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/retouch_mask_ui.py -- --installed
           "$BLENDER" --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/viewer_background_ui.py -- "$RUNNER_TEMP/viewer-background" --installed
           test -f "$RUNNER_TEMP/viewer-background/passed"
       - name: Audit the installer and produce matching source without prior history
@@ -172,6 +181,20 @@ jobs:
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/native_install_smoke.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/sony_arw6_synthetic.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_ai.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_preview.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/portrait_people.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_mask_math.py -- --installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_mask.py -- --installed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/auto_level.py -- --installed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -6,6 +6,8 @@ Choose **Open Photo Workspace** and import originals into **Photo Gallery**. Sel
 
 New photos use LibRaw. Choose **Custom DCP** to load your own camera profile. Apple Silicon also offers **Apple RAW (Core Image)**. Use the Developer’s camera input, white balance and metering controls for each photo. **Proxy**, **Half** and **Full** set the interactive preview resolution.
 
+For Sony α7 V Compressed (HQ) RAW, import the original `.ARW` and leave **Camera & Look** on **LibRaw**. The file browser and gallery use the embedded JPEG when available. Editing and full-resolution export use the sensor data and the camera's image area. If an older project uses Apple RAW, select **Use LibRaw for Reader** and also set the Developer's camera input to **LibRaw**.
+
 In **Raw Developer**, **Camera & Look** selects the camera input and look. **White Balance** includes the picker, temperature and tint. Under **Auto Exposure**, **Exposure** applies manual compensation in stops. With **As Shot** on, the recorded exposure is used and the **Meter** menu stays visible but grayed out. Turn off **As Shot** to enable **Meter** and start in **Spot** mode. Use **Pick Area** to place the spot, or select **Global** to meter the whole frame.
 
 In the Photo Workspace image viewer, press **N**, open **Editor**, and choose **Black**, **Dark Gray** or **Light Gray** under **Canvas Background**. Black is the default. The choice follows the workspace when switching photos and is saved with the project.
@@ -58,10 +60,46 @@ Keep linked originals available or enable **Embed Originals** when portability m
 
 ## Auto Level
 
-Choose **Add Scene Effect → Adjust → Auto Level**. The switch starts enabled. It finds a common RGB black and white point from the whole image arriving at this card, then maps that range to 0–1. Put it after the effects whose result you want to stretch. Changing earlier effects recalculates the range; later effects do not affect its measurement. Copying an enabled Auto Level card to another photo adapts to that photo automatically.
+Choose **Add Scene Effect → Auto Level**, directly below **Custom Compositor**. The switch starts enabled. It finds a common RGB black and white point from the whole image arriving at this card, then maps that range to 0–1. Put it after the effects whose result you want to stretch. Changing earlier effects recalculates the range. Later effects do not affect its measurement. Copying an enabled Auto Level card to another photo adapts to that photo automatically.
 
 Automatic endpoints are constrained to the visible 0–1 range. Negative film/grain values cannot lift black; values above one cannot pull white down. This is a shared-channel contrast stretch with no percentile tail trimming. Existing beta.7 cards upgrade when the project opens. Manual endpoints can still use negative values or values above one for intentional HDR normalization or lifted blacks.
 
 The card shows the **input histogram above the output histogram**, with black/white markers on the input. Choose **Edit Histogram** to drag either marker. Dragging turns Auto off and preserves the other endpoint. **Done** or Enter accepts the edit; Esc cancels it. In Manual, the Black Point and White Point fields also accept precise values. Turn Auto back on to resume automatic adjustment.
 
 The horizontal scale is linear RGB in the project's working color space. Auto scopes use 0–1, with out-of-range values counted at the display edges; manual endpoints may expand the axis. Histogram heights use a square-root display so sparse tails remain visible. Scopes show the current preview input; exports recompute Auto from their full-resolution input, so isolated extrema lost in a reduced preview can change the final endpoints. Manual endpoints remain fixed at every resolution. Alpha stays unchanged, transparent pixels are excluded from the range, and inputs with no usable visible RGB range pass through in Auto. Values beyond manually selected endpoints clip to black or white.
+
+## Retouch
+
+Choose **Add Scene Effect → Retouch** below **Auto Level**. Set white balance and exposure first, and add any film grain after Retouch. Open **Settings** and choose **Natural Retouch** for a gentle starting point. The button sets **Skin Smoothing** to 8%, **Keep Texture** to 98%, **Blemishes** to 10%, **Fine Lines** to 4%, **Even Skin Tone** to 8% and **Dark Circles** to 10% in automatic modes. **Whitening** starts at 0% with the Natural tint. This keeps the original complexion as a starting point. Existing projects keep their slider values. Applying the preset leaves the mask intact. To start from scratch, use the reset arrow. Correction strengths start at zero.
+
+With Compositor overlays enabled, the bar above **Retouch** shows the same status as the bottom of **Settings**. Yellow means queued, blue means detecting skin, green means detection finished and red indicates an error. A green bar can report no skin or no face. Gray indicates an idle node, a missing input, a pending RAW preview or **Color Range**. Right-click the node and open **Preview Status** for the full message. Changing sliders reuses the mask, so the status can stay green while Blender updates the image. Downstream **Spektrafilm** has its own **Live Preview** switch and status.
+
+**Face & Body** selects exposed skin. **Face Only** limits the selection to confirmed faces. The bundled [YuNet and MediaPipe models](../blender_raw/vendor/portrait/NOTICE.md) run offline. They locate faces, separate skin from hair and clothing, and use facial landmarks to protect eyes, eyebrows, lips and nostrils. While detection is pending the image passes through. If no skin is found, the selection starts empty. You can still add skin by hand. **Color Range** selects warm colors without face detection or eye correction. Retouch cards saved by beta.1 open in that mode and keep their original graph until you edit them.
+
+| Control | What to look for at 100% zoom |
+| --- | --- |
+| **Skin Smoothing** | Reduces uneven shading between fine surface texture and the larger shapes of the face. |
+| **Keep Texture** | Raise it to retain the original fine luminance detail during smoothing. Lower it to soften pores and noise. |
+| **Blemishes** | Reduces isolated changes in color and contrast using neighboring skin. Check freckles, moles and facial hair. |
+| **Fine Lines** | Softens narrow shadow lines. Start low to preserve expression. |
+| **Even Skin Tone** | Reduces local color differences while preserving luminance. |
+| **Dark Circles** | Uses the area below each lower eyelid to soften shadows and correct color relative to nearby skin. Available in both automatic modes. |
+| **Whitening** | Brightens midtones, limits the lift near highlights and balances uneven color. It includes a mild under-eye correction in automatic modes, even with **Dark Circles** at zero. |
+| **Whitening Tint** | Choose Natural, Rosy, Cool or Warm. The tint follows the Whitening strength and has no effect at zero. |
+
+Detection can miss small, occluded or strongly side-lit faces and pick up parts of the background. **Face & Body** can find skin even when no face is confirmed. Landmark protection and eye correction require a confirmed face. The blemish and line controls use local contrast and color, so check skin details you want to keep. To check the final selection in a custom graph, connect **Skin Mask** to a Viewer. Connect a grayscale image to **Mask** to limit all corrections, including hand additions. Black excludes an area, white preserves the selection and gray reduces its strength.
+
+### Edit Skin Mask
+
+After detection finishes in **Face & Body** or **Face Only**, choose **Edit Skin Mask** in the card or on the node. The editor shows the image entering Retouch with a colored overlay. It uses a simple sRGB display for inspection. Downstream effects and a separate **Mask** input stay out of this view.
+
+- **Inspect** with **Overlay**, **B&W** or **Photo**. Press `M` to cycle views, hold Space to check the input and press `H` to hide the guides. **Color** cycles between cyan, red and green. Overlay opacity only affects the display.
+- **Choose faces** by clicking a numbered face on the photo. Click a thumbnail or double-click a face to zoom. Left and Right move between faces, the mouse wheel zooms around the pointer and the middle button pans. Press Home to fit the image.
+- **Adjust coverage** with the chosen face’s strength. Shift-click any face to switch it on or off. **Only this face** turns off other automatic regions. **All faces** enables all detected faces. **Body skin** controls remaining automatic skin together, including hands and necks. A face selection follows its outline. It cannot assign a body to a particular face.
+- **Paint** with **Add** (`B`), **Erase** (`E`) or **Restore** (`R`). Restore returns to the automatic selection with the current face weights. Pick a face (`F`) to confine strokes to its outline. Choose **Whole photo** to paint anywhere, including missed skin. Whole-photo additions remain independent of face switches. **Start blank** clears selections and strokes so you can paint from scratch.
+- Adjust brush radius with `[` and `]`. Strength controls the effect of one stroke. Lower hardness makes a softer edge. Hold Alt to temporarily reverse Add and Erase. Undo and Redo work inside the editor with Ctrl+Z and Ctrl+Shift+Z or the corresponding Command shortcuts on Mac.
+- **Apply** or Enter commits the session. Esc cancels it. **Reset** inside the editor or the small arrow beside **Edit Skin Mask** clears mask edits and keeps the retouch strengths. The main effect reset clears both.
+
+Strokes are saved in the project in normalized image coordinates and replayed at export resolution. The editor displays a mask up to 2048 pixels on its long side. A new detection matches faces by location. If a target is missing, its local strokes are skipped. Recheck the selection after cropping or rotating upstream. Duplicating the effect on the same photo retains an independent copy. Gallery **Paste Adjustments** starts with a fresh mask for the destination photo.
+
+Adjusting sliders or switching between the two automatic areas reuses the detection result. Changing upstream pixels, pasting onto another photo or exporting from the original causes a new analysis. The detector uses a working image up to 2048 pixels on its long side. Texture and color corrections run at the current image resolution. For a final check choose **Full**. Preview and export may differ with reduced previews. The monitor and camera switches remain independent.

@@ -1,0 +1,36 @@
+--- a/src/decoders/sony_arw6.cpp
++++ b/src/decoders/sony_arw6.cpp
+@@ -1404,6 +1404,8 @@
+   const int low_start = guarded_height ? 1 : 0;
+   const int low_count = low_rows - low_start;
+
++  sony_arw6_require(low_count > 0);
++
+   std::vector<SonyArw6Plane> g0 =
+       sony_arw6_decode_packet_arrays(stream, stream_size, dir,
+                                      header.coded_width, coded_height, 0, 0);
+@@ -1455,6 +1457,8 @@
+         sony_arw6_decode_packet_arrays(stream, stream_size, dir,
+                                        header.coded_width, coded_height, group,
+                                        0);
++    sony_arw6_require(planes.size() == 3);
++
+     if (guarded_height)
+     {
+       if (group == 1)
+@@ -1474,6 +1478,7 @@
+     planes = sony_arw6_decode_packet_arrays(stream, stream_size, dir,
+                                             header.coded_width, coded_height,
+                                             group, 1);
++    sony_arw6_require(planes.size() == 3);
+     if (guarded_height)
+     {
+       if (group == 1)
+@@ -1494,6 +1499,7 @@
+     planes = sony_arw6_decode_packet_arrays(stream, stream_size, dir,
+                                             header.coded_width, coded_height,
+                                             group, 2);
++    sony_arw6_require(planes.size() == 3);
+     if (guarded_height)
+     {
+       if (group == 1)

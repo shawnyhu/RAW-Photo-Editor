@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Debounced whole-frame film previews from an isolated copy of the user's graph."""
+"""Debounced film and portrait previews from an isolated copy of the user's graph."""
 from collections import defaultdict, OrderedDict
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
@@ -12,7 +12,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, film_bake, jobs, film_node, scene_pipeline
+from . import catalog, film_bake, jobs, film_node, retouch_node, scene_pipeline
 
 
 @dataclass
@@ -35,15 +35,63 @@ _seen = {}
 _job = None
 
 _WAITING_RAW = "Waiting for RAW preview"
+_QUEUED = "Queued"
+_DETECTING = "Detecting skin"
 _CACHE_SIGNATURE = 'photo_editor_film_preview_v2'
+_RETOUCH_SIGNATURE = 'photo_editor_retouch_preview_v2'
 
 
 def _key(node):
-    return node.id_data.session_uid, node.instance_uid
+    identity = node.as_pointer() if node.bl_idname == retouch_node.TYPE else node.instance_uid
+    return node.id_data.session_uid, identity
+
+
+def _stamp_key(node):
+    return _RETOUCH_SIGNATURE if node.bl_idname == retouch_node.TYPE else _CACHE_SIGNATURE
+
+
+def _result_image(node):
+    name = retouch_node.CACHE_NODE if node.bl_idname == retouch_node.TYPE else "Film Result"
+    cached = node.node_tree.nodes.get(name) if node.node_tree else None
+    return cached.image if cached else None
+
+
+def _worker_phase(node):
+    """A replacement may already be queued while the previous job is cancelling."""
+    key = _key(node)
+    if key in _pending:
+        return 'QUEUED'
+    if _job and _job.key == key and not _job.cancelled:
+        return 'PROCESSING'
+    return None
+
+
+def _retouch_status(node):
+    if node.mute:
+        return 'IDLE', 'Muted'
+    if not node.inputs or not film_bake.active_input_links(node.inputs[0]):
+        return 'IDLE', 'Waiting for input'
+    if node.selection == 'COLOR':
+        return 'IDLE', 'Color Range'
+    phase = _worker_phase(node)
+    if phase == 'QUEUED':
+        return phase, 'Queued · Skin detection'
+    if phase == 'PROCESSING':
+        return phase, _DETECTING
+    if node.status == _WAITING_RAW:
+        return 'IDLE', _WAITING_RAW
+    if node.status and node.status not in {_QUEUED, _DETECTING, 'Ready'}:
+        return 'ERROR', 'Error · ' + node.status
+    image = _result_image(node)
+    if image and node.status == 'Ready':
+        return 'READY', 'Ready · ' + retouch_node.detection_summary(node, image)
+    return 'IDLE', 'Waiting for skin detection'
 
 
 def preview_status(node):
-    """Read the film worker state for the compositor overlay without scheduling work."""
+    """Read the current worker state without scheduling work or loading pixels."""
+    if node.bl_idname == retouch_node.TYPE:
+        return _retouch_status(node)
     if not node.live_preview:
         if node.mute:
             return "IDLE", "Muted"
@@ -58,10 +106,10 @@ def preview_status(node):
         return "IDLE", "Live preview · Muted"
     if not node.inputs or not film_bake.active_input_links(node.inputs[0]):
         return "IDLE", "Live preview · Waiting for input"
-    key = _key(node)
-    if key in _pending:
+    phase = _worker_phase(node)
+    if phase == 'QUEUED':
         return "QUEUED", "Live preview · Queued"
-    if _job and _job.key == key and not _job.cancelled:
+    if phase == 'PROCESSING':
         return "PROCESSING", "Live preview · Rendering"
     if node.status == "Ready":
         return "READY", "Live preview · Ready"
@@ -115,7 +163,7 @@ _TRACKED_NODE_DATA = {p.identifier for p in bpy.types.Node.bl_rna.properties} | 
 
 
 def _signature(node, scene, parents=(), *, inputs_only=False):
-    """Track the connected branch; never include a film node's own cached result."""
+    """Track the connected branch without signing a node's own cached result."""
     from . import compositor, film_node
     visited = set()
     missing_raw = False
@@ -177,6 +225,11 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
             if n.bl_idname == film_node.OFX_TYPE:
                 from . import ofx_config, spektrafilm_ofx_engine
                 state.append(spektrafilm_ofx_engine.cache_identity(ofx_config.current_path()))
+        elif n.bl_idname == retouch_node.TYPE:
+            # Consumers see the adjusted pixels, including the user Mask input.
+            # Ignore the asynchronous status and the internal detection map.
+            state.append((n.selection, n.mask_edits if n.selection != 'COLOR' else '',
+                          *(getattr(n, key) for key in retouch_node.CONTROLS)))
         else:
             skip = _DECORATION
             # Assets such as masks, movie clips, textures and render layers have external
@@ -262,7 +315,11 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
             if socket.enabled:
                 visit_socket(socket, path, effect)
 
-    if inputs_only:
+    if node.bl_idname == retouch_node.TYPE:
+        # A single inference supplies both automatic areas. Sliders and Mask
+        # operate on the result in Blender and never require new inference.
+        visit_socket(node.inputs['Image'], parents, owner_effect)
+    elif inputs_only:
         visit_inputs(node, parents, owner_effect)
     else:
         visit(node, parents, effect=owner_effect)
@@ -275,15 +332,18 @@ def _active_nodes():
     for window in bpy.context.window_manager.windows:
         scene = window.scene
         for _effect, node, parents in scene_pipeline.node_instances(scene):
-            if node.bl_idname in film_node.FILM_TYPES and not node.id_data.library:
+            automatic = node.bl_idname == retouch_node.TYPE and node.selection != 'COLOR'
+            if (automatic or node.bl_idname in film_node.FILM_TYPES) and not node.id_data.library:
                 found.setdefault(_key(node), (scene, node, parents))
     return found
 
 
 def _clear_result(node):
-    from . import film_node
-    cached = node.node_tree.nodes["Film Result"].image
-    film_node.invalidate(node)
+    cached = _result_image(node)
+    if node.bl_idname == retouch_node.TYPE:
+        retouch_node.bind_preview(node, None, None)
+    else:
+        film_node.invalidate(node)
     if cached is not None and cached.get("photo_editor_decode_cache") and not cached.users and not cached.library:
         bpy.data.images.remove(cached)
 
@@ -294,11 +354,11 @@ def discard_scan(node):
         _job.cancel()
     _seen.pop(key, None)
     _pending.pop(key, None)
-    cached = node.node_tree.nodes.get('Film Result') if node.node_tree else None
-    if cached and cached.image:
+    if _result_image(node) or node.bl_idname == retouch_node.TYPE:
         _clear_result(node)
-    if _CACHE_SIGNATURE in node:
-        del node[_CACHE_SIGNATURE]
+    stamp_key = _stamp_key(node)
+    if stamp_key in node:
+        del node[stamp_key]
     if node.status:
         node.status = ''
 
@@ -397,12 +457,15 @@ def _start(key, scene, node):
         direct = film_bake.direct_raw_input(scene, node, folder)
         if direct:
             source, exposure = direct
-            recipe = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
-            req = dict(mode="film_raw_preview", source=str(source), exposure=exposure, recipe=recipe, output=result)
+            if node.bl_idname == retouch_node.TYPE:
+                req = dict(mode="retouch_raw_preview", source=str(source), exposure=exposure, output=result)
+            else:
+                recipe = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
+                req = dict(mode="film_raw_preview", source=str(source), exposure=exposure, recipe=recipe, output=result)
         else:
             snapshot = str(folder / "preview.blend")
             if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
-                raise RuntimeError("Could not snapshot the compositor for Spektrafilm")
+                raise RuntimeError("Could not snapshot the compositor for preview")
             req = dict(mode="film_preview", package=__package__, snapshot=snapshot,
                        scene=scene.name, tree=node.id_data.name, node=node.name, output=result)
         process, worker_dir = jobs._start(req, blender=direct is None)
@@ -427,10 +490,15 @@ def _finish(job, node):
     if not intact:
         result.replace(dest)
     image = catalog._cached_image(dict(key=key, output=str(dest)))
-    image.alpha_mode = "PREMUL"
-    image['spektrafilm_neutral_exposure'] = True
-    previous = node.node_tree.nodes["Film Result"].image
-    film_node.apply_result(node, image)
+    previous = _result_image(node)
+    if node.bl_idname == retouch_node.TYPE:
+        retouch_node.configure_image(image, dest)
+        from . import retouch_maps
+        retouch_node.bind_preview(node, image, retouch_maps.preview(image, node.mask_edits))
+    else:
+        image.alpha_mode = "PREMUL"
+        image['spektrafilm_neutral_exposure'] = True
+        film_node.apply_result(node, image)
     if previous and previous != image and previous.get("photo_editor_decode_cache") and not previous.users and not previous.library:
         bpy.data.images.remove(previous)
     node.status = "Ready"
@@ -447,29 +515,33 @@ def _tick():
     for key in _pending.keys() - active.keys():
         del _pending[key]
     for key, (scene, node, parents) in active.items():
-        if error := film_node.backend_error(node):
+        portrait = node.bl_idname == retouch_node.TYPE
+        if not portrait and (error := film_node.backend_error(node)):
             _pending.pop(key, None)
             _seen.pop(key, None)
             if node.status != error:
                 node.status = error
                 redraw = True
             continue
-        cache_node = node.node_tree.nodes.get('Film Result') if node.node_tree else None
-        cached = cache_node.image if cache_node else None
-        if (cached and not cached.has_data and not cached.packed_file
-                and not Path(bpy.path.abspath(cached.filepath, library=cached.library)).is_file()):
+        cached = _result_image(node)
+        images = [cached]
+        if portrait and cached and node.mask_edits:
+            images.append(retouch_node.edited_image(node))
+        if cached and any(not item or (not item.has_data and not item.packed_file and
+                           not Path(bpy.path.abspath(item.filepath, library=item.library)).is_file())
+                          for item in images):
             _clear_result(node)
             cached = None
             _seen.pop(key, None)
             node.status = ''
             redraw = True
-        if not node.live_preview:
+        if not portrait and not node.live_preview:
             _seen.pop(key, None)
             _pending.pop(key, None)
             continue
         if node.mute or not node.inputs or not film_bake.active_input_links(node.inputs[0]):
             _seen.pop(key, None)
-            if node.node_tree and node.node_tree.nodes["Film Result"].image:
+            if cached:
                 _clear_result(node)
             if node.status:
                 node.status = ""
@@ -479,28 +551,45 @@ def _tick():
         try:
             signature, missing_raw = _signature(node, scene, parents)
         except ValueError as exc:
-            node.status = str(exc)
+            if portrait and cached:
+                _clear_result(node)
+            error = str(exc) or 'Preview failed'
+            if node.status != error:
+                node.status = error
+                redraw = True
             _pending.pop(key, None)
             _seen.pop(key, None)
             continue
         if missing_raw:
+            if portrait and cached:
+                _clear_result(node)
             _seen.pop(key, None)
             _pending.pop(key, None)
             if node.status != _WAITING_RAW:
                 node.status = _WAITING_RAW
                 redraw = True
             continue
+        if portrait and not cached and node.status in {'', 'Ready'}:
+            # Undo or deleting an image can detach a map without changing the source.
+            _seen.pop(key, None)
         changed = signature != _seen.get(key)
         if changed or key in _pending:
             # Loading a graph can queue the same request as an edit. Check the actual inputs
             # and bound result before launching a worker for either kind of notification.
             stamp = signature[0] + ':' + str(cached.get('photo_editor_decode_cache')) if cached else None
-            if signature[1] and stamp and node.get(_CACHE_SIGNATURE) == stamp and catalog.ensure_cache_pixels(cached):
+            if signature[1] and stamp and node.get(_stamp_key(node)) == stamp and catalog.ensure_cache_pixels(cached):
                 _pending.pop(key, None)
                 node.status = 'Ready'
                 redraw = True
-            elif changed and (key in _seen or key not in _pending):
-                _pending[key] = now + 0.35
+            else:
+                # Holding the last scan is fine for film, but a stale portrait
+                # mask would retouch unrelated pixels after a crop or photo swap.
+                if portrait and cached:
+                    _clear_result(node)
+                if changed and (key in _seen or key not in _pending):
+                    _pending[key] = now + 0.35
+                    if portrait:
+                        node.status = _QUEUED
             _seen[key] = signature
             redraw |= changed
 
@@ -514,12 +603,13 @@ def _tick():
                 node = active[job.key][1]
                 try:
                     image = _finish(job, node)
+                    stamp_key = _stamp_key(node)
                     if job.signature[1]:
-                        node[_CACHE_SIGNATURE] = job.signature[0] + ':' + image['photo_editor_decode_cache']
-                    elif _CACHE_SIGNATURE in node:
-                        del node[_CACHE_SIGNATURE]
+                        node[stamp_key] = job.signature[0] + ':' + image['photo_editor_decode_cache']
+                    elif stamp_key in node:
+                        del node[stamp_key]
                 except Exception as exc:
-                    node.status = str(exc) or "Film preview failed"
+                    node.status = str(exc) or "Preview failed"
         finally:
             job.worker_dir.cleanup()
             job.snapshot_dir.cleanup()
@@ -534,11 +624,10 @@ def _tick():
             del _pending[key]
             redraw = True
             try:
-                # Keep the last scan and its display view while the replacement renders.
-                node.status = "Rendering film preview"
+                node.status = _DETECTING if node.bl_idname == retouch_node.TYPE else "Rendering film preview"
                 _job = _start(key, scene, node)
             except Exception as exc:
-                node.status = str(exc) or "Film preview failed"
+                node.status = str(exc) or "Preview failed"
             break
     if redraw or _job is not previous_job:
         jobs.redraw()

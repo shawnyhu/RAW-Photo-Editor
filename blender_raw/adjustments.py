@@ -15,7 +15,7 @@ import uuid
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, compositor, film_node, film_preview
+from . import catalog, compositor, film_node, film_preview, retouch_node
 
 
 @dataclass
@@ -145,6 +145,10 @@ def _reset_cache(node):
     elif node.bl_idname in film_node.FILM_TYPES:
         film_preview.discard_scan(node)
         film_node.invalidate(node)
+    elif node.bl_idname == retouch_node.TYPE:
+        # Face identities and image-space brush strokes belong to the source photograph.
+        node.mask_edits = ''
+        film_preview.discard_scan(node)
 
 
 def _prune(ids):
@@ -174,7 +178,7 @@ def _snapshot_group(source, copies, *, cache_images=()):
         tree["photo_editor_effect_uid"] = uuid.uuid4().hex
     for node in tree.nodes:
         child = getattr(node, "node_tree", None)
-        managed = node.bl_idname in (compositor.DEVELOPER_TYPE, *film_node.FILM_TYPES)
+        managed = node.bl_idname in (compositor.DEVELOPER_TYPE, retouch_node.TYPE, *film_node.FILM_TYPES)
         if managed and not child:
             raise ValueError(f"{node.name}: its processing group is missing")
         if child and (managed or not child.library):
@@ -183,8 +187,10 @@ def _snapshot_group(source, copies, *, cache_images=()):
                 cached = ("As Shot RAW", "Developed RAW")
             elif node.bl_idname in film_node.FILM_TYPES:
                 cached = ("Film Result",)
+            elif node.bl_idname == retouch_node.TYPE:
+                cached = (retouch_node.CACHE_NODE, retouch_node.EDIT_NODE)
             node.node_tree = _snapshot_group(child, copies, cache_images=cached)
-        if managed:
+        if managed and node.bl_idname != retouch_node.TYPE:
             node.instance_uid = uuid.uuid4().hex
         _reset_cache(node)
         # Auxiliary images, masks and Render Layers Scenes remain project

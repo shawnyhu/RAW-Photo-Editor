@@ -1,6 +1,19 @@
-# RAW decoder distribution
+# Third-party software and models
 
 The optional Spektrafilm OFX node uses a separately installed official plugin. Its small bundled OpenFX host, corresponding source, upstream revisions and license notices are documented in [spektrafilm_ofx/NOTICE.md](spektrafilm_ofx/NOTICE.md). The embedded Spektrafilm Lite engine retains its existing [notices](spektrafilm/NOTICE.md).
+
+## Retouch
+
+The [portrait model notices](portrait/NOTICE.md) document YuNet (MIT), Google MediaPipe Face Mesh V2 and Selfie Multiclass (Apache-2.0), including the original weights, conversions and licenses.
+
+Retouch runs the bundled models locally with the unmodified [ONNX Runtime 1.24.4 CPython 3.13 wheels](https://pypi.org/project/onnxruntime/1.24.4/#files), copyright Microsoft Corporation, MIT License. Each wheel contains `onnxruntime/LICENSE`, `onnxruntime/ThirdPartyNotices.txt` and `onnxruntime/Privacy.md`. Retouch disables runtime telemetry before creating inference sessions. [Upstream source](https://github.com/microsoft/onnxruntime/tree/v1.24.4)
+
+| Wheel | SHA-256 |
+|---|---|
+| `onnxruntime-1.24.4-cp313-cp313-win_amd64.whl` | `3b6ba8b0181a3aa88edab00eb01424ffc06f42e71095a91186c2249415fcff93` |
+| `onnxruntime-1.24.4-cp313-cp313-macosx_14_0_arm64.whl` | `e99a48078baaefa2b50fe5836c319499f71f13f76ed32d0211f39109147a49e0` |
+
+## RAW decoder distribution
 
 RAW Photo Editor uses the upstream rawpy 0.28.0 CPython 3.13 bindings. The Apple Silicon wheel is unmodified. The Windows wheel uses a project build of LibRaw 0.22.2 and LLVM OpenMP 22.1.8. Blender selects the wheel for the operating system and CPU, and supplies NumPy and OpenImageIO. [Upstream release files and hashes](https://pypi.org/project/rawpy/0.28.0/#files)
 
@@ -13,6 +26,7 @@ RAW Photo Editor uses the upstream rawpy 0.28.0 CPython 3.13 bindings. The Apple
 * **LibRaw 0.22.2** is included as a separate dynamically loaded library (`raw_r.dll` on Windows and `libraw_r.25.dylib` on macOS). The LGPL 2.1 license is in each wheel. The corresponding upstream source archive accompanies this notice. The library can be replaced with a compatible build. [LibRaw source revision](https://github.com/LibRaw/LibRaw/tree/b93f6e45c194f5df9b02a43b1af9a54b4f41f33f) · [CMake integration](https://github.com/LibRaw/LibRaw-cmake/tree/6e26c9e73677dc04f9eb236a97c6a4dc225ba7e8)
 * The Windows build uses zlib, libjpeg-turbo, JasPer, Little CMS and LLVM's `libomp.dll`. The wheel includes the LLVM license. [LLVM 22.1.8 sources](https://github.com/llvm/llvm-project/tree/llvmorg-22.1.8/openmp) · [Build script](../../tools/build_windows_rawpy.py). Run the script from an x64 VS developer prompt with the upstream Windows wheel, LLVM 22.1.8 and Ninja. The release workflow verifies all upstream hashes and decoder flags before packaging. [Upstream build recipe](https://github.com/letmaik/rawpy/blob/v0.28.0/.github/scripts/build-windows.ps1)
 * The Apple Silicon wheel bundles libjpeg-turbo, JasPer and Little CMS in `rawpy/.dylibs` and links to the system's zlib. Their license notices are included in this directory.
+* The separate [LibRaw bridge](nikon_he/README.md) supplies camera matrices, Nikon HE and Sony ARW6 decoding. Its pinned source archive, ARW6 input checks, runtime notices and build instructions ship in `nikon_he/`.
 
 The offline installer includes two MIT-licensed daylight matrices and model identifiers for embedded DNG calibration. See the [camera data notices](camera_profiles/NOTICE.md) and [profile index](camera_profiles/index.json). External DCP files are selected by the user.
 

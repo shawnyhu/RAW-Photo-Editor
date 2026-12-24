@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// Small, replaceable C ABI for LibRaw camera calibration and Nikon HE decoding.
+// Small, replaceable C ABI for LibRaw calibration, Nikon HE and Sony ARW6.
 #include "libraw/libraw.h"
 #include <cstdint>
 #include <cstring>
@@ -20,6 +20,14 @@ struct CameraFrame {
     float xyz_to_camera[9], as_shot_multipliers[4];
 };
 
+// Geometry before dcraw_process applies half-size and orientation. Keep the
+// original CameraFrame ABI unchanged for existing Nikon callers.
+struct SensorSizes {
+    uint32_t width, height, left_margin, top_margin;
+    uint32_t crop_left_margin, crop_top_margin, crop_width, crop_height;
+    int32_t flip;
+};
+
 // Identification reads the current LibRaw color data without unpacking sensor pixels.
 BR_API int br_camera_matrix(const PathChar *path, float matrix[9]) noexcept {
     try {
@@ -38,7 +46,8 @@ BR_API int br_camera_matrix(const PathChar *path, float matrix[9]) noexcept {
     }
 }
 
-BR_API int br_he_read(const PathChar *path, int half_size, CameraFrame *out) noexcept {
+static int read_frame(const PathChar *path, int half_size, CameraFrame *out,
+                      const char *expected_decoder, SensorSizes *sizes) noexcept {
     *out = {};
     try {
         LibRaw raw;
@@ -47,11 +56,17 @@ BR_API int br_he_read(const PathChar *path, int half_size, CameraFrame *out) noe
         libraw_decoder_info_t decoder{};
         err = raw.get_decoder_info(&decoder);
         if (err) return err;
-        if (!decoder.decoder_name || std::strcmp(decoder.decoder_name, "nikon_he_load_raw()") != 0)
+        if (!decoder.decoder_name || std::strcmp(decoder.decoder_name, expected_decoder) != 0)
             return LIBRAW_FILE_UNSUPPORTED;
 
         err = raw.unpack();
         if (err) return err;
+        if (sizes) {
+            const auto &s = raw.imgdata.sizes;
+            const auto &crop = s.raw_inset_crops[0];
+            *sizes = {s.width, s.height, s.left_margin, s.top_margin,
+                      crop.cleft, crop.ctop, crop.cwidth, crop.cheight, s.flip};
+        }
         std::memcpy(out->xyz_to_camera, raw.imgdata.color.cam_xyz, sizeof(out->xyz_to_camera));
         std::memcpy(out->as_shot_multipliers, raw.imgdata.color.cam_mul, sizeof(out->as_shot_multipliers));
         auto &params = raw.imgdata.params;
@@ -81,6 +96,14 @@ BR_API int br_he_read(const PathChar *path, int half_size, CameraFrame *out) noe
     } catch (...) {
         return LIBRAW_UNSPECIFIED_ERROR;
     }
+}
+
+BR_API int br_he_read(const PathChar *path, int half_size, CameraFrame *out) noexcept {
+    return read_frame(path, half_size, out, "nikon_he_load_raw()", nullptr);
+}
+
+BR_API int br_arw6_read(const PathChar *path, int half_size, CameraFrame *out, SensorSizes *sizes) noexcept {
+    return read_frame(path, half_size, out, "sony_arw6_load_raw()", sizes);
 }
 
 BR_API void br_he_free(CameraFrame *frame) noexcept {

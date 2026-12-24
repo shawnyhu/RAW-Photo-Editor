@@ -134,8 +134,8 @@ def terminal_dimensions(scene, width, height, mode):
         return width, height
     # Follow the image through color adjustments. Keep the effect and group path
     # so two instances of the same custom group resolve their own inputs.
-    same_size = {*adjust_effects.NODES, *film_node.FILM_TYPES, compositor.DEVELOPER_TYPE,
-                 'CompositorNodeGamma'}
+    same_size = {*adjust_effects.NODES, *adjust_effects.PHOTO_NODES, *film_node.FILM_TYPES,
+                 compositor.DEVELOPER_TYPE, 'CompositorNodeGamma'}
     crops = []
     visited = set()
     parents = ()

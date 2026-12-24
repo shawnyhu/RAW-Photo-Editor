@@ -199,3 +199,69 @@ macOS 26.6.2 arm64、Blender 5.3.0 已从 1.1.1 安装包复验以上 64 款胶�
 安装包 SHA-256 为 `d6eb2b2aa53b7371198e11c3758ce19b090f47b8b76f6f79e5a5917b005225fd`。与 1.1.1 发布包逐文件对比，186 个文件中仅版本清单和 `spot_meter.py` 有变化。在 Linux x64 上用 Blender 5.3.0 的 Python 模块对源码及安装包解压内容分别运行 [控件回归](../tests/developer_meter_controls.py)、[测光计算](../tests/auto_exposure.py)和[源图绑定](../tests/native_source_binding.py)，均通过。控件回归记录传给布局的属性和启用状态，覆盖重新勾选、无源节点、复制、关键帧及保存重开。该检查不覆盖 Windows 和 Apple Silicon 的实际安装或窗口绘制。
 
 [GitHub Actions 双平台验收](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/50576257544)在 Apple Silicon 和 Windows x64 上分别使用 Blender 5.3.0 校验上述 SHA-256，并在独立配置中离线安装。两端均通过 Developer 控件、自动曝光、原生安装与 EXR 输出、批量 JPEG 导出和裁切透视测试。Apple Silicon 另从已启用的 1.1.1 升级到 1.1.2，重启进程后核对启用状态、版本清单和测光模块，再次通过控件测试。测试使用托管机器，未访问用户的本机配置。
+
+## 1.2.0-beta.1 · Retouch 与自研节点菜单（基于 4effe36）
+
+此前 Auto Level 混在 Blender 原生调整项中。按用户要求，**Add Scene Effect** 主菜单末尾现在依次为 **Custom Compositor**、**Auto Level**、**Retouch**。自研节点都放在主菜单，**Adjust** 与 Blender 原生 **Color → Adjust** 保持一致。[菜单测试](../tests/adjust_effect_cards.py) 同时检查照片工作区、普通 Scene 和当前 Blender 的九项原生节点顺序。Auto Level 的类型、图和已有设置保持原样。
+
+[Retouch](../blender_raw/retouch_node.py) 使用原生合成节点。三个强度默认都是 0，零值旁路。按色相、饱和度和去预乘后的亮度选择皮肤，可连接 Mask 缩小范围，用 Skin Mask 查看结果。两个高斯半径随输入长边缩放，按遮罩和 Alpha 加权，磨皮在高反差边缘减弱，均匀肤色保留每个像素的亮度，美白在高光处减弱。颜色相近的木材、服装也可能入选，彩色光下的肤色可能漏选。在 [native_effects.py](../blender_raw/native_effects.py) 中接入独立复制和重置，[compositor.py](../blender_raw/compositor.py) 和 [crop_node.py](../blender_raw/crop_node.py) 沿用保存和尺寸处理。
+
+Linux x64、Blender 5.3.0 源码测试通过菜单、窗口 Settings、[Retouch EXR](../tests/retouch.py)、Auto Level 像素、黑白位与旧图迁移、色域、源图绑定。真实窗口打开主菜单、Adjust 子菜单并在示例人像上输入三项强度，检查预览和重置。测试图中均匀肤色的 Rec.709 亮度最大绝对变化小于 1e-6，Mask 为零时输出与输入一致。批量复制脚本通过了自身断言，但 Linux 缺少 Spektrafilm 原生后端，初始化报错，未验收胶片。
+
+交付 ZIP 的 SHA-256 为 `1e5ef157335ba542719b23148ad1f42f9874a9bef4de5569920b18b14a16a97a`。扩展管理器按清单拒绝在 Linux 安装此包。另在全新配置中安装了仅替换平台清单和 Linux rawpy 0.28.0、pyexiv2 2.16.1 wheel 的临时副本，其余文件逐字节相同。该副本通过安装 smoke、菜单、Retouch CPU 和 OpenGL FULL、三项 Auto Level、带裁切的 RAW 后台导出及批量 JPEG 测试。OpenGL 使用 Mesa llvmpipe 软件渲染。交付 ZIP 尚待 Windows x64 和 Apple Silicon 实机安装及硬件 GPU 验收。
+
+## 1.2.0-beta.2 · 离线皮肤识别与分频修图（基于 4effe36）
+
+beta.1 的暖色选区可能误选木材和衣服，也无法单独保护五官。新建 Retouch 默认选择 **Face & Body**，可切换 **Face Only**。旧项目保留 **Color Range**，第一次编辑时复用原接口升级内部图。识别没有结果时，自动模式不会退回暖色选区。
+
+[portrait_faces.py](../blender_raw/portrait_faces.py) 双尺度运行 YuNet，按双眼方向对齐局部人脸，用 MediaPipe 478 个关键点保护眉、眼、嘴唇和鼻孔，并沿下眼睑生成独立眼下区域。[portrait_mask.py](../blender_raw/portrait_mask.py) 用 MediaPipe Selfie Multiclass 分割面部和身体皮肤，对远处人脸再次局部推理，按亮度引导细化边缘。检测工作图长边最多 2048 像素。结果为与输入同尺寸的 Non-Color EXR，R 为面部皮肤，G 为面部与身体皮肤，B 为眼下区域。检测不生成身份特征。模型及其重建、许可见 [NOTICE](../blender_raw/vendor/portrait/NOTICE.md)，运行库见[第三方说明](../blender_raw/vendor/THIRD_PARTY.md)。发行检查会核对三个模型和两个运行库 wheel 的 SHA-256。
+
+[film_preview.py](../blender_raw/film_preview.py) 和 [worker.py](../blender_raw/worker.py) 在后台读取上游合成快照，能直接定位已解码的 RAW 时使用其 EXR 和曝光补偿。照片变化时先解除旧遮罩，控件与手工 Mask 不参与识别缓存键。[adjustments.py](../blender_raw/adjustments.py) 粘贴时移除原图缓存。[film_bake.py](../blender_raw/film_bake.py) 在导出阶段按依赖顺序重新计算遮罩，不改变普通 JPEG 编码方式。下游 Auto Level 直方图会等上游遮罩就绪。
+
+[retouch_node.py](../blender_raw/retouch_node.py) 按人脸中位高度设置三个邻域尺度，以皮肤选区和 Alpha 加权，分离细节、局部起伏与大范围明暗。保留原始高频亮度，独立调节纹理、细纹和斑点修复。用局部明暗与色度残差减小异常样本对参考肤色的影响。在眼下用附近皮肤估计阴影与偏色，美白时限制高光增益，色调选项在 Rec.709 中保持亮度。**Natural Retouch** 是可修改的起点，添加节点时各修复强度仍为零。设计时参考了 [darktable 分频修图](https://docs.darktable.org/usermanual/5.8/en/module-reference/processing-modules/retouch/)、[Retouch4me Heal](https://retouch4.me/heal)、[Skin Tone](https://retouch4.me/skintone)、[Evoto](https://www.evoto.ai/features/portrait-retouching) 和 [PortraitPro](https://www.anthropics.com/portraitpro/) 公开的功能说明。
+
+本地验证使用 Linux x64 与 Blender 5.3.0。交付 ZIP 的 SHA-256 为 `ddee24a38be33466797796f91c7c32e2d4017368e1d6fe994298dfa5ebadb3a1`。在全新配置安装了只调整平台和三个 Linux wheel 的临时副本，其余扩展文件逐字节相同。安装、[控件与实际像素](../tests/retouch.py)、[自动识别和眼下恢复](../tests/retouch_ai.py)、[真实后台预览与缓存](../tests/retouch_preview.py)、菜单、三项 Auto Level、裁切与批量导出均通过。用 beta.1 安装副本保存后再打开，原强度、Mask 与外部连线保留，切自动模式可升级。Retouch 像素测试还通过了虚拟显示下的 OpenGL FULL 软件合成。抽查五张公开照片，定位 11 张脸，包含七人合照。另验证了长边超过检测上限的 3072 × 3072 输入遮罩对齐。
+
+上述样本无法代表总体准确率。局部修复依赖明暗和颜色差异，无法可靠区分痣、雀斑、妆容与临时瑕疵。侧脸、遮挡、极端光线和人脸尺寸悬殊的合照需要检查选区。未进行商业修图软件盲测，交付包尚待 Windows x64 与 Apple Silicon 实机安装和硬件 GPU 验收。
+
+## 1.2.0-beta.3 · Retouch 预览状态（基于 beta.2）
+
+此前 Retouch 把排队和运算都显示为 Detecting skin，且只有节点内的文字。[film_preview.py](../blender_raw/film_preview.py) 现在从当前节点自己的待处理队列和运行任务读取阶段。新任务排队优先于正在取消的旧任务。启用自动识别时，排队黄、识别中蓝、完成绿、错误红。识别结束后由 [retouch_node.py](../blender_raw/retouch_node.py) 汇总人脸数量或空选区。等待 RAW、未连接输入、静音或 Color Range 使用灰色。状态反映后台识别，复用遮罩的滑块调整不会触发新任务。
+
+[compositor.py](../blender_raw/compositor.py) 统一提供节点上方、Settings 底部及右键 Preview Status 的状态数据。[node_status.py](../blender_raw/node_status.py) 使用现有颜色、缩放和避让规则。读取状态不启动任务，不加载图像像素。移除了原先独立的信息行，防止重复。
+
+Linux x64、Blender 5.3.0 全新配置，使用只更换平台及三个 Linux wheel 的安装副本验证。交付安装包 SHA-256 为 `18e6bb00b43bd1454a2ed79985771bb5d6fab1b1a21a69f6992c0fb116542638`。[真实后台任务](../tests/retouch_preview.py) 验证了排队、运行、完成、无皮肤、取消、模拟失败与恢复。[窗口测试](../tests/retouch_status_ui.py) 在虚拟显示和 OpenGL 软件合成下验证状态文字、色条位置与颜色，报错使用模拟故障。另通过 Settings、安装、Retouch 像素和识别测试。Raw Developer → Retouch → Spektrafilm Lite / OFX 在预览和导出传递的输入像素与单独 Retouch 输出一致。Linux 测试截取了胶片引擎入口，未执行胶片算法。交付包尚待 Windows x64 和 Apple Silicon 实机验收。
+
+## 1.2.0-beta.4 · 多人遮罩与 Natural Retouch 校准
+
+用户实拍反馈旧预设会抹掉过多面部细节，通常只敢将磨皮与瑕疵设为约 10%。[一键预设](../blender_raw/retouch_node.py)现为磨皮 8%、保留纹理 98%、瑕疵 10%、细纹 4%、匀肤色 8%、美白 0%、自动模式黑眼圈 10%。未改变滑杆映射和旧工程参数。新节点所有修图力度仍从 0 开始。
+
+[人脸模块](../blender_raw/portrait_faces.py)在识别 EXR 的 `retouch:people` 字段保存从左到右的归一化脸框与面部轮廓。[分割](../blender_raw/portrait_mask.py)对合影复用逐脸分割的高置信身体皮肤，限于下巴附近补充 Face & Body 选区。11 张实拍合影、1 张拼接双人照与单人夹具的前后对照中，原人脸数量、脸部与眼下通道保持一致。针对 6 张合影的漏选抽检中，40 处下颌及颈部区域平均覆盖率大于 0.5 的数量由 27 处提高到 40 处。49 处衣领、头发附近的对照区域仍有 1 处边缘误选。这是特定诊断点，无法推断一般人群的准确率。
+
+[交互](../blender_raw/retouch_editor.py)和[绘制](../blender_raw/retouch_draw.py)复用输入图像纹理，自动显示人脸缩略图，支持分人强度、限定轮廓、全图补选、擦除与恢复。松开画笔只更新临时会话，按 Apply 提交。黑白和叠色检查会考虑亮暗保护，显示的是外部 Mask 限制之前的选区。编辑器按 sRGB 显示输入图像，正式调色在 Blender 结果视图确认。
+
+[遮罩运算](../blender_raw/retouch_mask.py)按归一化照片坐标保存笔迹，以脸框重叠匹配不同预览尺寸中的同一张脸。匹配失败时跳过定向笔迹。身体皮肤共用一个开关，全图笔迹独立。改变上游构图后需复查位置。遮挡、极小侧脸和复杂光线仍可能漏检。[遮罩缓存](../blender_raw/retouch_maps.py)独立于原始识别图。[后台预览](../blender_raw/film_preview.py)更新识别缓存版本，下游节点签名包含手工笔迹，改笔迹不触发重新识别。[导出](../blender_raw/film_bake.py)按实际分辨率重放。[图库粘贴](../blender_raw/adjustments.py)舍弃源图笔迹与人脸选择。
+
+30 张公开 NASA 与美国海军样片按文件校验无重复。17 张检出单人，11 张检出多人，另外 2 张头盔样片未检出脸。使用同张照片的 beta.3 识别图分别渲染旧 Natural、只开磨皮和瑕疵 10%（保留纹理 85%）、新 Natural 的参数。28 张可测照片的面部中频亮度对比相对输入的中位数依次为 88.94%、97.53%、97.45%，高频为 97.21%、98.54%、98.82%。面部平均绝对亮度变化的中位数为 0.1025、0.0144、0.0146 EV。[复测脚本](../tests/retouch_calibration.py)读取 32 位线性 EXR，取脸部与综合遮罩均至少 0.95 的像素，以对数亮度的 3×3 和 11×11 均值之差的均方根衡量中频对比。公开样片主要是 JPEG，亮度对比受噪点、照片尺寸等影响，无法直接等同于毛孔保留或主观自然度。
+
+另用 beta.4 的实际按钮复跑了同一组样片，新 Natural 的中频对比中位数仍约 97.45%。首轮连续测试对第 29 张 nasa_portrait.jpg 的旧预设触发一次遮罩外线性 RGB 绝对误差 1e-5 的断言，当次未记录数值。校准脚本改为每次分配不同测试照片 ID 并记录误差。保持原阈值，两次复测该照片均通过，包括与前后照片按相同顺序运行，旧预设为 2.59e-6，新预设为 5.66e-7。未确定偶发误差原因。两张无确认人脸的照片只测了遮罩外的像素。
+
+Linux x64、Blender 5.3.0 的全新配置安装了只调整平台和三个 Linux wheel 的测试副本。交付安装包 SHA-256 为 `530ef9eaedf9a167485882a56696b5f7b899e0afefb593ca2b729cef3d1297c7`。安装、菜单、原有修图和后台状态、人脸数据、[遮罩运算](../tests/retouch_mask_math.py)、[实际预览和导出](../tests/retouch_mask.py)、工程重开与跨图粘贴测试通过。[窗口测试](../tests/retouch_mask_ui.py)在双人夹具和真实七人合影中检查缩略图、选人、缩放、遮罩显示、涂抹、撤销、重做、应用、取消与重置。另在 Spektrafilm Lite 与 OFX 后端入口截取带手工擦除的实际输入，预览和导出与独立 Retouch 输出绝对差最大为 1.27e-7。没有运行平台专属胶片算法，Windows x64、Apple Silicon 与硬件 GPU 仍需实机验证。
+
+## 2026-12-24 · Sony α7 V 压缩 HQ RAW（1.1.2-beta.1，基于 4effe36）
+
+ILCE-7M5 的 14 位样片在 rawpy 0.28.0 / LibRaw 0.22.2 的 `open_file` 阶段即报 `LibRawFileUnsupportedError`，导入缩略图和显影都受影响。ExifTool 13.71 读取到 Sony MakerNote 0x202e 为 `5 0`，即 Compressed (HQ) RAW。[普通压缩和 HQ 的 Quality 定义](https://github.com/exiftool/exiftool/blob/e326221318b6a720bc2009e9594a32975968f3da/lib/Image/ExifTool/Sony.pm#L1652-L1661)不同，两者的 RAW SubIFD 压缩码都可以是 32766。IFD0 的 JPEG 仅用于浏览。
+
+沿用 `vendor/nikon_he` 中的 LibRaw 70513b5。旧版只导出了 Nikon HE 解码入口和矩阵查询。`bridge.cpp` 增加 `br_arw6_read`，检查实际解码器为 `sony_arw6_load_raw()`，保留 Nikon ABI。`build_macos.py` 应用上游两项输入检查，见[重建说明](../blender_raw/vendor/nikon_he/README.md)。`raw_backend.py` 在 rawpy 不支持 ARW 时才调用新入口，使用 16 位线性相机 RGB、机身白平衡和处理前的裁切信息。原始 7040 × 4688，LibRaw 可见区域 7028 × 4688，按 (12, 8) 起点裁到 7008 × 4672。缺少预览时可用传感器生成缩略图。缺少传感器数据时显影失败。原片和衍生图均不入库。
+
+Linux x64 上使用 Blender 5.3.0 的独立配置离线安装临时测试包。该包额外使用 Linux 版同版本的两个 Python 依赖、同源编译的桥接库及其加载路径。通过 `native_install_smoke.py`、`raw_highlights.py`、`import_preview.py`、`sony_frame.py`、`camera_batch.py` 和 `native_worker_export.py`。实图预览和显影为 1600 × 1067、3504 × 2336、5256 × 3504 和 7008 × 4672。完整 JPEG 保留拍摄信息，另测 16 位灰度 PNG。全尺寸 EXR 加 0.75 EV 与参考采样最大绝对差为 0，16 位 TIFF 减 0.5 EV 为 1.71e-5。另在临时脚本中检查机身、自动、自定、吸管白平衡、等效矩阵 DCP 和修改方向标签的副本。`tests/sony_frame.py -- RAW_DIRECTORY --installed` 覆盖相机裁切、缩略图损坏和 RAW 数据缺失。
+
+Windows x64 DLL 在 Wine 10 下读取中文路径，半尺寸与全尺寸 RGB16 的像素哈希和通道总和都与 Linux 桥接库一致。Apple Silicon dylib 已检查 arm64 架构、导出符号及临时签名页哈希。双平台安装包 SHA-256 为 `949681765e2a5038b25a0a8fdfdd5a570e13e439d29723faf72cf4ae7bfcd06b`。原生 Windows、Apple Silicon 的同包验收仍待进行。实拍仅覆盖这一张全画幅 HQ，尚未用普通 ARW6、APS-C 模式或其他机型的实拍复验。未发布正式版。
+
+## 1.2.1 · Retouch、Sony ARW6 与测光菜单合并
+
+以公开 1.1.2 的 bbcddd4 为基线，保留 As Shot 下禁用但可见的 Meter 菜单。根据原始四轮改动记录恢复 Retouch 至 beta.4，包括多人编辑、预览状态、手绘遮罩和 Natural Retouch 参数。三份 ONNX 与两份 ONNX Runtime wheel 的 SHA-256 均与原记录一致。恢复的 beta.4 ZIP 大小与记录相同，未取得原始归档进行逐文件比对，重建包的 SHA-256 不同。Git 将 ONNX 视为二进制文件，避免检出时改写模型。
+
+[合成 ARW6 测试](../tests/sony_arw6_synthetic.py)在内存构造不带 JPEG 的小型小波编码样本，检查原生入口、白平衡、旋转裁切、预览、全尺寸显影与缩略图。[发行检查](../tools/verify_distribution.py)同时校验人像模型、运行库、许可文件以及源码和安装包的一致性。原始照片和衍生图没有加入仓库或测试包。
+
+在 Linux x64 的 Blender 5.3.0 新配置中离线安装测试副本，使用同版本的三个 Linux wheel、同源桥接库及其加载路径。通过安装、测光、自动曝光、高光、原生菜单、裁切、批量导出、合成 ARW6、Retouch 人像与无脸输入、预览缓存、多人选区、手绘编辑、粘贴、重开、校准和导出测试。Xvfb 软件 OpenGL 窗口验证了预览状态、选脸、缩放、涂抹、撤销、重做、取消、应用及重置。

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Materialize the pixels arriving at a film node in an isolated Blender worker."""
+"""Materialize film scans and portrait masks in compositor dependency order."""
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import bpy
 
-from . import compositor, film_node, scene_pipeline
+from . import compositor, film_node, retouch_node, scene_pipeline
 
 
 def group_output(tree):
@@ -111,7 +111,7 @@ def _capture_scene(scene, root, mode='RENDER'):
         effects = scene.compositor_effects
         matches = [i for i, e in enumerate(effects) if e.node_group == root]
         if len(matches) > 1:
-            raise ValueError('Spektrafilm requires a unique instance of this scene effect')
+            raise ValueError('Input capture requires a unique instance of this scene effect')
         pos = matches[0] if matches else None
         for i, effect in enumerate(effects):
             if pos is None or i > pos:
@@ -153,7 +153,7 @@ def _capture_scene(scene, root, mode='RENDER'):
 def _capture(scene, root, node, parents, folder, mode='RENDER', *, colorspace='Linear Rec.709'):
     links = active_input_links(node.inputs['Image'])
     if not links:
-        raise ValueError(f'Connect an image to {node.name} before rendering film')
+        raise ValueError(f'Connect an image to {node.name} before rendering')
 
     with _capture_scene(scene, root, mode), ExitStack() as stack:
         socket = links[0].from_socket
@@ -162,7 +162,7 @@ def _capture(scene, root, node, parents, folder, mode='RENDER', *, colorspace='L
             child = parent.node_tree
             output = group_output(child)
             if not output or child.library:
-                raise ValueError(f'Cannot capture Spektrafilm in linked or incomplete group {child.name}')
+                raise ValueError(f'Cannot capture {node.name} in linked or incomplete group {child.name}')
             extra = child.interface.new_socket(name='Spektrafilm Capture', in_out='OUTPUT', socket_type='NodeSocketColor')
             stack.callback(child.interface.remove, extra)
             child.links.new(socket, _matching(output.inputs, extra.identifier))
@@ -299,8 +299,14 @@ def direct_raw_input(scene, film, folder, mode='PREVIEW'):
 
 
 def _process(scene, root, node, path, folder, output, *, temporary=False, mode='RENDER'):
-    from . import film_backend
     direct = direct_raw_input(scene, node, folder, mode)
+    if node.bl_idname == retouch_node.TYPE:
+        from . import portrait_mask
+        source, exposure = direct or (_capture(scene, root, node, path, folder, mode), 0.)
+        portrait_mask.process(source, output, raw_exposure=exposure)
+        return
+
+    from . import film_backend
     params = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
     if direct:
         source, exposure = direct
@@ -320,35 +326,57 @@ def _materialize(scene, passes, folder, mode='RENDER'):
             _process(scene, root, node, path, work, output, temporary=True, mode=mode)
             image = bpy.data.images.load(str(output), check_existing=False)
             stack.callback(bpy.data.images.remove, image)
-            image.colorspace_settings.name = 'Linear Rec.709'
-            image.alpha_mode = 'PREMUL'
-            previous = node.node_tree.nodes['Film Result'].image
-            stack.callback(film_node.apply_result, node, previous)
-            film_node.apply_result(node, image)
+            if node.bl_idname == retouch_node.TYPE:
+                retouch_node.configure_image(image, output)
+                edited = None
+                if node.mask_edits:
+                    from . import retouch_maps
+                    edit_path = work / 'edited.exr'
+                    retouch_maps.write(image, node.mask_edits, edit_path)
+                    edited = bpy.data.images.load(str(edit_path), check_existing=False)
+                    stack.callback(bpy.data.images.remove, edited)
+                    edited.colorspace_settings.name = 'Non-Color'
+                stack.callback(retouch_node.apply_result, node, node.node_tree.nodes[retouch_node.CACHE_NODE].image,
+                               retouch_node.edited_image(node))
+                retouch_node.apply_result(node, image, edited)
+            else:
+                image.colorspace_settings.name = 'Linear Rec.709'
+                image.alpha_mode = 'PREMUL'
+                stack.callback(film_node.apply_result, node, node.node_tree.nodes['Film Result'].image)
+                film_node.apply_result(node, image)
         yield
 
 
 @contextmanager
 def prepared(scene, tree, scratch):
-    """Bind full-resolution film results across the complete native scene stack."""
+    """Bind full-resolution results. Only a film pass selects the film JPEG encoder."""
     passes = _scene_film_passes(scene_pipeline.upstream(scene, mode='RENDER'))
     if not passes:
         yield False
         return
     with TemporaryDirectory(dir=scratch, prefix='film-') as folder:
         with _materialize(scene, passes, Path(folder)):
-            yield True
+            yield any(node.bl_idname in film_node.FILM_TYPES for _, node in passes)
+
+
+def _needs_bake(node):
+    # Skin Mask can feed another node even when the image controls are at zero.
+    return node.bl_idname in film_node.FILM_TYPES or (
+        node.bl_idname == retouch_node.TYPE and node.selection != 'COLOR')
 
 
 def _scene_film_passes(instances):
     passes = {}
     seen = {}
     for effect, node, parents in instances:
-        if node.bl_idname not in film_node.FILM_TYPES:
+        if not _needs_bake(node):
+            continue
+        if (node.bl_idname == retouch_node.TYPE and not retouch_node.enabled(node)
+                and not node.outputs['Skin Mask'].is_linked):
             continue
         identity = (effect.as_pointer(), tuple(n.as_pointer() for n in parents))
         if node in seen and seen[node] != identity:
-            raise ValueError(f'Make the group containing {node.name} single-user before rendering film')
+            raise ValueError(f'Make the group containing {node.name} single-user before rendering')
         seen[node] = identity
         passes[(effect.node_group, node)] = parents
     return passes
@@ -356,11 +384,11 @@ def _scene_film_passes(instances):
 
 def preview(scene, tree, node, output):
     """Render a node in the snapshot, honoring paused previews on its inputs."""
-    if node.bl_idname not in film_node.FILM_TYPES:
-        raise ValueError('The selected Spektrafilm node no longer exists')
+    if not _needs_bake(node):
+        raise ValueError('The selected effect no longer needs a preview')
     effect, path = scene_pipeline.instance_for_node(scene, node, 'PREVIEW')
     if not effect:
-        raise ValueError('The selected Spektrafilm effect is disabled or no longer exists')
+        raise ValueError(f'The {node.name} effect is disabled or no longer exists')
     root = effect.node_group
     nodes = _scene_film_passes(scene_pipeline.upstream(scene, [node.inputs['Image']], effect=effect,
                                                       parents=path, mode='PREVIEW'))

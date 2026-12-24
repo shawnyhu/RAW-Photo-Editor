@@ -30,6 +30,32 @@ STOCK_NOTICES = {
     "Legal/Negs/CHANGELOG.txt", "Legal/Dyeworks/SPEKTRAFILM_LICENSE.txt",
     "Legal/Dyeworks/CHANGELOG.txt",
 }
+PORTRAIT_MODELS = {
+    "face_detection_yunet_2026may.onnx": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+    "face_mesh.onnx": "745935d0686a5772a856382bcabfe4c591b8a38ebc459e7b5e8ae3e00ba44642",
+    "selfie.onnx": "c125eedc1cddb964dc9d871e057f4bd81bc9c5410fc390e0cfffddd194a7ff35",
+}
+ORT_WHEELS = {
+    "wheels/onnxruntime-1.24.4-cp313-cp313-win_amd64.whl":
+        "3b6ba8b0181a3aa88edab00eb01424ffc06f42e71095a91186c2249415fcff93",
+    "wheels/onnxruntime-1.24.4-cp313-cp313-macosx_14_0_arm64.whl":
+        "e99a48078baaefa2b50fe5836c319499f71f13f76ed32d0211f39109147a49e0",
+}
+
+
+def verify_portrait(package, wheels):
+    """Prevent placeholder model files and incomplete offline installations."""
+    for name in ("NOTICE.md", "LICENSE.YuNet", "APACHE.txt"):
+        assert package.read("vendor/portrait/" + name).strip(), name
+    for name, digest in PORTRAIT_MODELS.items():
+        assert hashlib.sha256(package.read("vendor/portrait/" + name)).hexdigest() == digest, name
+    for name, digest in ORT_WHEELS.items():
+        assert name in wheels, "Missing ONNX Runtime wheel in manifest: " + name
+        data = package.read(name)
+        assert hashlib.sha256(data).hexdigest() == digest, name
+        with zipfile.ZipFile(io.BytesIO(data)) as runtime:
+            for notice in ("LICENSE", "Privacy.md", "ThirdPartyNotices.txt"):
+                assert runtime.read("onnxruntime/" + notice).strip(), name
 
 
 def inspect_file(name, data):
@@ -58,7 +84,9 @@ def build(artifact, source):
         manifest = tomllib.loads(package.read("blender_manifest.toml").decode())
         assert manifest["maintainer"] == "ShawnHu" and manifest["id"] == "raw_photo_editor"
         assert manifest["license"] == ["SPDX:GPL-3.0-or-later"]
-        assert len(manifest["wheels"]) == 4 and all(p.removeprefix("./") in paths for p in manifest["wheels"])
+        wheels = {p.removeprefix("./") for p in manifest["wheels"]}
+        assert len(wheels) == 6 and wheels == {p for p in paths if p.endswith(".whl")}
+        verify_portrait(package, wheels)
         wheel, = [p for p in paths if p.startswith("wheels/rawpy-") and p.endswith("win_amd64.whl")]
         with zipfile.ZipFile(io.BytesIO(package.read(wheel))) as rawpy:
             assert {"rawpy/raw_r.dll", "rawpy/libomp.dll"} <= set(rawpy.namelist())

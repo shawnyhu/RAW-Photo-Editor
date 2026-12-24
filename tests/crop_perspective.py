@@ -140,7 +140,7 @@ def gallery(folder):
         source_dims=tuple(reference.size)
         assert source_dims[0]!=source_dims[1] and min(source_dims)>10,source_dims
     # Color cards after a Crop keep the cropped image domain in preview and full export.
-    for kind in adjust_effects.NODES:
+    for kind in (*adjust_effects.PHOTO_NODES, *adjust_effects.NODES):
         native_effects.create_effect(scene,kind,photo=photo)
         for mode in ('PREVIEW','RENDER'):
             assert crop_node.terminal_dimensions(scene,*source_dims,mode)==(min(source_dims),)*2, (kind,mode)

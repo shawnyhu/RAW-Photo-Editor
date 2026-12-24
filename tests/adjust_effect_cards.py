@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import sys
 
 import bpy
+from bl_ui.node_add_menu_compositor import NODE_MT_compositor_node_color_adjust_base
 
 if '--installed' in sys.argv:
     from bl_ext.user_default.raw_photo_editor import adjust_effects, adjustments, catalog, compositor, native_effects
@@ -49,17 +50,26 @@ def menus():
     assert [getattr(item, 'text', item) for item in fake.layout.items] == [
         'Search...', '|', 'BR_MT_adjust_effects', 'SCENE_MT_add_compositor_effect_root_catalogs',
         '|', 'Spektrafilm Lite', 'Spektrafilm OFX', '|', 'Raw Reader', 'Raw Developer',
-        'Crop & Perspective', 'Custom Compositor']
+        'Crop & Perspective', 'Custom Compositor', 'Auto Level', 'Retouch']
+    photo_items = fake.layout.items[-2:]
     assert fake.layout.items[0].menu_idname == menu.__name__
     fake.layout = MenuLayout()
     native_effects._add_menu(fake, SimpleNamespace(workspace={}, scene={}))
     assert 'Scene Effect' in [getattr(item, 'text', item) for item in fake.layout.items]
+    assert fake.layout.items[-2:] == photo_items
     fake.layout = MenuLayout()
     native_effects.BR_MT_adjust_effects.draw(fake, None)
     items = fake.layout.items
-    assert [op.text for op in items] == ['Auto Level', 'Brightness/Contrast', 'Color Balance', 'Color Correction', 'Exposure',
+    assert [op.text for op in items] == ['Brightness/Contrast', 'Color Balance', 'Color Correction', 'Exposure',
                                          'Gamma', 'Hue Correct', 'Hue/Saturation/Value', 'RGB Curves', 'Tonemap']
-    return items
+    # Compare actual node IDs and order with the running Blender version.
+    native = []
+    menu = SimpleNamespace(layout=None, menu_path='Color/Adjust',
+                           node_operator=lambda layout, kind: native.append(kind),
+                           draw_assets_for_catalog=lambda *args: None)
+    NODE_MT_compositor_node_color_adjust_base.draw(menu, None)
+    assert [op.kind for op in items] == native
+    return photo_items + items
 
 
 def run(folder):
@@ -164,7 +174,7 @@ def run_window():
                     ('CompositorNodeColorCorrection', 'Master'), ('CompositorNodeExposure', 'Exposure'),
                     ('ShaderNodeGamma', 'Gamma'), ('CompositorNodeHueCorrect', 'Edit Curve Map'),
                     ('CompositorNodeHueSat', 'Saturation'), ('CompositorNodeCurveRGB', 'Edit Curve Map'),
-                    ('CompositorNodeTonemap', 'Intensity'))
+                    ('CompositorNodeTonemap', 'Intensity'), ('BlenderRawRetouch', 'Even Skin Tone'))
         for kind, marker in expected:
             effect = native_effects.create_effect(window.scene, kind)
             effect.show_expanded = True
@@ -174,6 +184,18 @@ def run_window():
                 if marker in seen.get(kind, ''):
                     break
             assert marker in seen.get(kind, ''), (kind, marker, seen.get(kind, 'not drawn'))
+            if kind == 'BlenderRawRetouch':
+                for label in ('Natural Retouch', 'Keep Texture', 'Blemishes', 'Fine Lines',
+                              'Dark Circles', 'Whitening Tint'):
+                    assert label in seen[kind], (label, seen[kind])
+                retouch = native_effects.effect_node(effect)
+                effect.node_group.links.remove(retouch.inputs['Image'].links[0])
+                for _ in range(20):
+                    area.tag_redraw()
+                    yield
+                    if 'Waiting for input' in seen[kind]:
+                        break
+                assert seen[kind].count('Waiting for input') == 1, seen[kind]
             if kind == 'CompositorNodeColorBalance':
                 mode = native_effects.effect_node(effect).inputs['Type']
                 for method, marker in (('Offset/Power/Slope (ASC-CDL)', 'Slope'), ('White Point', 'Temperature')):

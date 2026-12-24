@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 — 2026-12-24
+
+- **LibRaw** develops Sony ARW6 Compressed and Compressed (HQ) RAW files. The α7 V (ILCE-7M5) HQ sample exports at 7008 × 4672 with the camera crop and recorded white balance. The file browser and gallery can use its embedded JPEG independently.
+- **Add Scene Effect → Retouch** detects skin offline. Choose **Face & Body**, **Face Only** or **Color Range**. The status bar shows progress and the face count. **Auto Level** now sits next to Retouch in the main menu.
+- **Natural Retouch** starts with 8% smoothing, 98% texture retention and 10% blemish correction. Adjust fine lines, uneven tone, under-eye shadows and whitening separately. Existing projects keep their slider values.
+- In **Edit Skin Mask**, select people by face or thumbnail, adjust each person’s coverage and paint with Add, Erase or Restore. The project saves edits for full-resolution export. Pasting adjustments onto another photo starts with a fresh selection.
+
 ## 1.1.2 — 2026-12-20
 
 - **Raw Developer → Auto Exposure** keeps the **Meter** menu visible in both the effect card and the compositor node. **As Shot** grays out the menu while leaving **Exposure** compensation available. Clear **As Shot** to start metering in **Spot** mode.

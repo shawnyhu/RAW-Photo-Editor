@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Preview status anchored to Raw Developer and Spektrafilm compositor nodes."""
+"""Preview status above Raw Developer, Retouch and Spektrafilm nodes."""
 
 import blf
 import bpy
 import bpy.utils.previews
 import gpu
 
-from . import compositor, film_node, film_preview, gallery
+from . import compositor, gallery
 
 
 _handle = None
@@ -47,7 +47,7 @@ def _draw():
             or not space.edit_tree):
         return
     tree = space.edit_tree
-    nodes = [node for node in tree.nodes if node.bl_idname in (compositor.NODE_TYPE, *film_node.FILM_TYPES)]
+    nodes = [node for node in tree.nodes if node.bl_idname in compositor.PREVIEW_NODE_TYPES]
     if not nodes:
         return
     scale = context.preferences.system.ui_scale
@@ -73,8 +73,7 @@ def _draw():
                 y += round(20 * pixels_per_unit)
             if y + height < 0:
                 continue
-            status = (film_preview.preview_status(node) if node.bl_idname in film_node.FILM_TYPES
-                      else compositor.developer_status(node))
+            status = compositor._preview_status(node)
             if not status:
                 continue
             phase, text = status

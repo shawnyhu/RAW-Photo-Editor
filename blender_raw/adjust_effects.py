@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compositor nodes exposed by the Adjust scene-effect menu."""
-from . import levels_node
+"""Size-preserving adjustments in the main Scene Effect menu and Adjust submenu."""
+from . import levels_node, retouch_node
 
 
-NODES = {
+PHOTO_NODES = {
     levels_node.TYPE: 'Auto Level',
+    retouch_node.TYPE: 'Retouch',
+}
+
+# Mirror Blender's Compositor → Color → Adjust. Extension nodes belong at the top level.
+NODES = {
     'CompositorNodeBrightContrast': 'Brightness/Contrast',
     'CompositorNodeColorBalance': 'Color Balance',
     'CompositorNodeColorCorrection': 'Color Correction',
@@ -23,11 +28,6 @@ def image_socket(sockets, kind):
 
 
 def draw(layout, node):
-    if node.bl_idname == levels_node.TYPE:
-        from . import levels_ui
-        import bpy
-        levels_ui.draw(layout, node, bpy.context)
-        return
     # Blender 5.3's generic template draws every Tonemap input, including
     # the ones the chosen algorithm never evaluates.
     if node.bl_idname == 'CompositorNodeTonemap' and not node.inputs['Type'].is_linked:
