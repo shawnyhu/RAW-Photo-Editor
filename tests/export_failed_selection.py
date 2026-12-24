@@ -109,13 +109,16 @@ def run(folder):
     project = str(folder / 'copy.blend')
     assert bpy.ops.wm.save_as_mainfile(filepath=project, copy=True) == {'FINISHED'}
     proc = Mock(returncode=0)
-    proc.poll.return_value = 0
+    proc.poll.side_effect = [None, 0]
     report = folder / 'previous.jsonl'
     worker._report_event(report, dict(uid=ids[2], name='other', ok=False, error='Earlier project'))
     jobs._export = jobs._ExportJob(proc, Mock(), ExitStack(), report, 1)
     assert bpy.ops.wm.open_mainfile(filepath=project) == {'FINISHED'}
     assert not jobs.failed_export_uids()
     jobs._poll_export()
+    assert jobs.export_status().startswith("Previous project · Exporting")
+    jobs._poll_export()
+    assert jobs.export_status().startswith("Previous project · Export complete.")
     assert not select.poll() and selected() == {ids[0]}
     print('PASS interrupted batch, metadata warning, undo, deleted item and project switch isolation')
 

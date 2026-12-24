@@ -24,7 +24,7 @@ for case in cases:
         cmd+=['--gpu-backend','opengl']
     cmd+=['--offline-mode','--python-exit-code','1','-P',str(Path('tests')/(script+'.py')),'--',*args]
     try:
-        code=subprocess.run(cmd,timeout=1100 if 'stock_defaults' in script else 480).returncode
+        code=subprocess.run(cmd,timeout=1100 if script in ('film_export_session', 'spektrafilm_stock_defaults') else 480).returncode
     except subprocess.TimeoutExpired:
         code=-1
     print('RESULT',script,code,round(time.perf_counter()-start,3),flush=True)

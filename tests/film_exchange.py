@@ -11,6 +11,20 @@ import OpenImageIO as oiio
 from bl_ext.user_default.raw_photo_editor import film_backend, spektrafilm_engine as engine
 
 
+def check_metal_resources(folder):
+    runtime = Path(engine.__file__).parent / "vendor" / "spektrafilm"
+    assert not engine._metal_resource_error(runtime)
+    for name in ("SpektraFilm.metal", "SpektraHanatos2025Spectra.f32", "SpektraOutputGamutCompression.f32"):
+        assert name in engine._metal_resource_error(folder)
+        with (folder / name).open('wb') as stream:
+            if name.endswith('.f32'):
+                stream.write(b'bad')
+                stream.flush()
+                assert name in engine._metal_resource_error(folder)
+            stream.truncate((runtime / name).stat().st_size)
+    assert not engine._metal_resource_error(folder)
+
+
 def check_headers():
     for width, height, depth, deep in [(16384, 16384, 1, False), (2**27, 1, 1, False),
                                       (16, 16, 2, False), (16, 16, 1, True)]:
@@ -62,5 +76,7 @@ def check_exchange(folder):
 
 check_headers()
 with TemporaryDirectory() as tmp:
+    check_metal_resources(Path(tmp))
     check_exchange(Path(tmp))
+print('PASS missing and truncated Metal renderer resources')
 print('PASS EXR dimensions before allocation, RGB/RGBA, direct exposure and final invalid pixel')

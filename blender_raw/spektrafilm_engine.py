@@ -100,13 +100,28 @@ def _library():
     return lib
 
 
+def _metal_resource_error(folder):
+    # Check the pinned renderer's expected byte counts without reading the
+    # tables or compiling shaders while Blender draws the node menu.
+    for name, expected in (("SpektraFilm.metal", None),
+                           ("SpektraHanatos2025Spectra.f32", 11_943_936),
+                           ("SpektraOutputGamutCompression.f32", 1_872)):
+        path = folder / name
+        size = path.stat().st_size if path.is_file() else 0
+        if not size or (expected is not None and size != expected):
+            return f"Missing or invalid {name}. Reinstall the extension."
+    return ""
+
+
 @lru_cache(maxsize=1)
 def backend_error():
     """Probe once per process. A missing GPU must leave ordinary RAW editing available."""
     try:
         lib = _library()
-        if sys.platform == "darwin" and not Path(lib._name).with_name("SpektraFilm.metal").is_file():
-            return "Missing SpektraFilm.metal. Reinstall the extension."
+        if sys.platform == "darwin":
+            error = _metal_resource_error(Path(lib._name).parent)
+            if error:
+                return error
         message = ct.create_string_buffer(2048)
         if not lib.photo_film_probe(message, len(message)):
             return message.value.decode(errors="replace") or "No compatible film renderer"

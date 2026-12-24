@@ -37,6 +37,7 @@ def _render_inputs(package, photo, scene):
     pipeline = import_module('.scene_pipeline', package.__name__)
     photos = {photo.uid: photo}
     developers = {}
+    needs_film = False
     compositor = package.compositor
     for _effect, node, _parents in pipeline.upstream(scene, mode='RENDER'):
         if node.bl_idname == compositor.READER_TYPE:
@@ -48,7 +49,9 @@ def _render_inputs(package, photo, scene):
             source = compositor.developer_source(node, mode='RENDER')
             if source and compositor.uses_camera_adjustments(node):
                 developers[node.as_pointer()] = (source, node)
-    return photos.values(), developers.values()
+        elif node.bl_idname in package.film_node.FILM_TYPES:
+            needs_film = True
+    return photos.values(), developers.values(), needs_film
 
 
 def _prune_import_thumbnails(directory):
@@ -124,7 +127,11 @@ def _export_items(req, package, batch):
                 raise RuntimeError("The photo is missing from the snapshot")
             source_scene = package.compositor.ensure_photo_scene(bpy.context, photo)
             with tempfile.TemporaryDirectory(dir=log.parent, prefix="pixels-") as scratch, ExitStack() as buffers:
-                sources, developers = _render_inputs(package, photo, source_scene)
+                sources, developers, needs_film = _render_inputs(package, photo, source_scene)
+                if not needs_film:
+                    # Release the previous photo's GPU buffers before decoding a
+                    # full-resolution non-film item on a shared-memory device.
+                    batch.reset()
                 for source in sources:
                     binding = req["bindings"].get(source.uid, {})
                     if binding.get("source"):

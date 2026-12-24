@@ -37,6 +37,7 @@ def build(args):
                 raise ValueError(f"{table} differs from the shared Metal/Vulkan runtime table")
 
         run("git", "apply", "--no-index", HERE / "windows.patch")
+        run("git", "apply", "--no-index", HERE / "frame-resources.patch")
         shaders = root / "shaders"
         binaries = []
         for source in sorted((shaders / "vulkan").glob("*.comp")):

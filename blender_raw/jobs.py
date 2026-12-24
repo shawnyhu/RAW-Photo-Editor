@@ -410,6 +410,15 @@ def start_export(context, photos, directory, fmt="", *, output_settings_scene=No
     redraw()
 
 
+def _terminate_worker(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _poll_export(cancel=False):
     global _export, _summary, _details, _failed_export_uids
     if not _export:
@@ -418,18 +427,14 @@ def _poll_export(cancel=False):
     proc, total = job.process, job.total
     cancelled = cancel and proc.poll() is None
     if cancelled:
-        proc.terminate()
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        _terminate_worker(proc)
     # Check exit first. Once the worker has exited its final report is complete.
     running = proc.poll() is None
     job.read_updates()
     records = job.results
+    prefix = "" if job.same_project else "Previous project · "
     if running:
-        label = f"Exporting {len(records)} / {total}"
+        label = f"{prefix}Exporting {len(records)} / {total}"
         if job.activity:
             label += f"  ·  {job.activity}"
         if label != _summary:
@@ -451,6 +456,7 @@ def _poll_export(cancel=False):
         _summary = f"Export complete. {success} saved, {len(failed)} failed."
         if len(_details) > len(failed):
             _summary += f" {len(_details) - len(failed)} metadata warnings."
+    _summary = prefix + _summary
     _export = None
     job.cleanup.close()
     redraw()
@@ -474,8 +480,7 @@ def stop_previews(photo_uids=None):
         if photo_uids is not None and key[0] not in photo_uids:
             continue
         if process.poll() is None:
-            process.terminate()
-            process.wait(timeout=15)
+            _terminate_worker(process)
         scratch.cleanup()
         del _active[key]
 

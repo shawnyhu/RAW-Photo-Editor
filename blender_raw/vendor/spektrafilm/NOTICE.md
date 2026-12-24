@@ -33,6 +33,16 @@ The public source provides filtered-enlarger print timing. This package is an
 independent build. It uses no resources extracted from installed apps or OFX
 distributions.
 
+On December 24, 2026, RAW Photo Editor added a scoped batch renderer to
+`photo_bridge.mm` and the corresponding Windows exports in `photo_film.def`.
+The session owns a single native renderer and recreates it on a size, recipe
+or frame change. Both builds apply `frame-resources.patch` to the shared app
+bridge to release transient GPU buffers after each successful render.
+The Mac device probe checks Metal and command queue availability.
+The updated `windows.patch` validates the Vulkan device, tables and SPIR-V
+headers. Both defer pipeline creation to the render worker. The upstream source archives,
+shaders, data sets and their licenses are unchanged.
+
 Additional colour film and motion-picture print stocks come from
 [Negs by Noah Haasis](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551/data).
 Their profiles and calibration data are CC BY-SA 4.0. They include work by Noah

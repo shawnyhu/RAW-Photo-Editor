@@ -30,7 +30,7 @@ def run(folder):
     assert not error, error
     data = gzip.decompress((Path(__file__).parent / 'fixtures/highlight-chart.dng.gz').read_bytes())
     photo_ids = []
-    for name in ('reference', 'film', 'repeat'):
+    for name in ('reference', 'film', 'repeat', 'plain'):
         source = folder / (name + '.dng')
         source.write_bytes(data)
         photo, created = catalog.add_photo(bpy.context, source)
@@ -41,11 +41,12 @@ def run(folder):
         developer = next(node for _, node, _ in scene_pipeline.node_instances(scene, compositor.DEVELOPER_TYPE))
         developer.camera_input, developer.look = 'AUTO', 'NONE'
         developer.white_balance, developer.auto_exposure = 'CAMERA', 'AS_SHOT'
-        if name != 'reference':
+        if name in {'film', 'repeat'}:
             effect = native_effects.create_effect(scene, film_node.FILM_TYPE, photo=photo)
             node = native_effects.effect_node(effect)
             node.film = 'kodak_portra_400'
             node.grain = node.halation = node.live_preview = False
+            recipe, frame = film_node.recipe(node), scene.frame_current
         photo.selected = True
         photo_ids.append(photo.uid)
     # Growing Blender's collection can invalidate previously returned RNA wrappers.
@@ -62,9 +63,10 @@ def run(folder):
     finally:
         jobs.cancel_export()
     print('WORKER_S', round(time.monotonic() - start, 3), flush=True)
-    assert sorted(p.name for p in out.iterdir()) == ['film.exr', 'reference.exr', 'repeat.exr']
+    assert sorted(p.name for p in out.iterdir()) == ['film.exr', 'plain.exr', 'reference.exr', 'repeat.exr']
     base = read(out / 'reference.exr')
-    expected = engine.render(base, frame=scene.frame_current, **film_node.recipe(node))
+    np.testing.assert_array_equal(read(out / 'plain.exr'), base)
+    expected = engine.render(base, frame=frame, **recipe)
     actual = read(out / 'film.exr')
     assert np.max(np.abs(actual - base)) > .01
     np.testing.assert_allclose(actual, expected, rtol=8e-4, atol=2e-4)

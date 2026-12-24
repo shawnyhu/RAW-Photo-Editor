@@ -556,7 +556,7 @@ class _CameraHighlights:
         tile[mask] += delta
         return tile
 
-    def resized(self, longest, percent):
+    def resized(self, longest, percent, *, proxy=None):
         if (not longest or max(self.shape[:2]) <= longest) and percent == 100:
             return self
         height, width = self.shape[:2]
@@ -575,7 +575,7 @@ class _CameraHighlights:
         # the existing 16-bit resampler's exact rounding. The delta is float
         # because a reconstructed camera channel can exceed its input ceiling.
         if longest and max(self.shape[:2]) > longest:
-            base = _resized(base, longest)
+            base = proxy[..., :3] if proxy is not None else _resized(base, longest)
             difference = _resized(difference, longest)
         base = _resized(base, percent=percent)
         difference = _resized(difference, percent=percent)
@@ -738,8 +738,13 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
         pixels = _sony_frame(pixels, source, sensor_sizes, preview)
     legacy_sample = settings.get('legacy_sample_frame') and settings.get('white_balance') == 'SAMPLE'
     samples = uncropped if legacy_sample else pixels
+    proxy = None
     if longest and settings.get('white_balance') in {'SAMPLE', 'AUTO'}:
         samples = _resized(samples, longest)
+        # Reuse the 16-bit WB proxy only in the same crop domain. Legacy
+        # white balance can be sampled from a padded, uncropped Sony frame.
+        if not legacy_sample:
+            proxy = samples
     use_icc = settings.get('camera_input') == 'ICC'
     wb = []
     neutral = [] if settings.get('camera_input') in {'AUTO', 'DCP', 'ICC'} else None
@@ -748,10 +753,10 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
     blend = (neutral and min(neutral) > 0 and np.isfinite(neutral).all() and
              max(neutral) != min(neutral) and pixels[..., :3].max() > _HIGHLIGHT_START)
     if blend:
-        pixels = _CameraHighlights(pixels, neutral).resized(longest, percent)
+        pixels = _CameraHighlights(pixels, neutral).resized(longest, percent, proxy=proxy)
     else:
         if longest:
-            pixels = _resized(pixels, longest)
+            pixels = proxy if proxy is not None else _resized(pixels, longest)
         pixels = _resized(pixels, percent=percent)
     if use_icc:
         if __package__:
