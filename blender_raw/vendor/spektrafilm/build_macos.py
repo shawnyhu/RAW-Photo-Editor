@@ -23,6 +23,7 @@ def build():
         subprocess.run(["patch", "-p1", "-i", str(vendor / "extension.patch")], cwd=root, check=True)
         subprocess.run(["patch", "-p1", "-i", str(vendor / "stock-tables.patch")], cwd=root, check=True)
         subprocess.run(["patch", "-p1", "-i", str(vendor / "bw-stock-model.patch")], cwd=root, check=True)
+        subprocess.run(["patch", "-p1", "-i", str(vendor / "frame-resources.patch")], cwd=root, check=True)
         subprocess.run([sys.executable, "tools/generate_profile_curves.py",
                         "--output", "SpektraGeneratedProfileCurves.cpp",
                         "--counts-output", "SpektraGeneratedProfileCounts.h",
