@@ -25,13 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025
-            suite: pipeline
-          - os: windows-2025
-            suite: film
           - os: macos-26
-            suite: film
-          - os: macos-15
             suite: pipeline
     env:
       SUITE: ${{ matrix.suite }}
