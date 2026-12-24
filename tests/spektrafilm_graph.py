@@ -1,9 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run the installed film node through Blender's compositor (or use the source tree).
 
 blender -b --factory-startup --python-exit-code 1 --python tests/spektrafilm_graph.py
 Use -- --graph-only to exercise the node and its controls without a GPU backend.
 """
-from contextlib import closing, nullcontext
+from contextlib import closing, ExitStack
 from pathlib import Path
 import sys
 import tempfile
@@ -15,10 +16,11 @@ import OpenImageIO as oiio
 
 installed = "bl_ext.user_default.raw_photo_editor" in bpy.context.preferences.addons
 if installed:
-    from bl_ext.user_default.raw_photo_editor import catalog, compositor, film_bake, film_effects, film_node, spektrafilm_engine
+    from bl_ext.user_default.raw_photo_editor import (
+        catalog, compositor, film_bake, film_effects, film_node, native_effects, spektrafilm_engine)
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from blender_raw import catalog, compositor, film_bake, film_effects, film_node, spektrafilm_engine
+    from blender_raw import catalog, compositor, film_bake, film_effects, film_node, native_effects, spektrafilm_engine
 
 
 def write_image(path, pixels):
@@ -29,6 +31,7 @@ def write_image(path, pixels):
         assert writer.open(str(path), spec) and writer.write_image(pixels), writer.geterror()
     image = bpy.data.images.load(str(path))
     image.colorspace_settings.name = "Linear Rec.709"
+    image.alpha_mode = "PREMUL"
     return image
 
 
@@ -85,17 +88,6 @@ def check_paused_chain(scene, tree, lead, folder):
 
 
 def run(folder, graph_only):
-    scene = bpy.context.scene
-    scene.render.resolution_x, scene.render.resolution_y = 64, 48
-    scene.render.resolution_percentage = 100
-    scene.render.compositor_device = "CPU"
-    scene.render.compositor_precision = "FULL"
-    scene.render.image_settings.file_format = "OPEN_EXR"
-    scene.render.image_settings.color_depth = "32"
-    scene.render.image_settings.color_mode = "RGBA"
-    scene.render.use_sequencer = False
-    scene.render.use_compositing = True
-    scene.compositor_effects.clear()
     x = np.linspace(0.05, 1.5, 64, dtype=np.float32)
     rgb = np.broadcast_to(np.stack((x**2, x * 0.4, x[::-1] * 0.2), axis=-1), (48, 64, 3)).copy()
     alpha = np.ones((48, 64, 1), dtype=np.float32)
@@ -103,13 +95,31 @@ def run(folder, graph_only):
     rgba = np.concatenate((rgb * alpha, alpha), axis=2)
     source = write_image(folder / "input.exr", rgba)
 
-    photo = scene.blender_raw.photos.add()
+    bpy.context.scene.blender_raw.owner = True
+    photo = catalog.library(bpy.context).photos.add()
     photo.name, photo.uid, photo.image = "Film test", "film-test", source
-    tree = compositor.ensure_tree(bpy.context, photo)
-    scene.compositor_effects.new("Photo").node_group = tree
+    photo.filepath = photo.source_absolute = source.filepath
+    scene = compositor.ensure_photo_scene(bpy.context, photo)
+    bpy.context.window.scene = scene
+    compositor.ensure_render_camera(scene)
+    scene.render.compositor_device = "CPU"
+    scene.render.compositor_precision = "FULL"
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.image_settings.color_mode = "RGBA"
+    effect = scene.compositor_effects["Raw Developer"]
+    tree = effect.node_group
     assert not any(n.bl_idname == film_node.FILM_TYPE for n in tree.nodes)
-    dev = next(n for n in tree.nodes if n.bl_idname == compositor.DEVELOPER_TYPE)
-    junction = next(n for n in tree.nodes if n.type == "REROUTE")
+    dev = native_effects.effect_node(effect)
+    assert dev.bl_idname == compositor.DEVELOPER_TYPE
+    # Exercise the Developer shortcut with a shared output and a separate muted branch.
+    output = film_bake.group_output(tree).inputs["Image"]
+    assert output.links[0].from_node == dev
+    junction = tree.nodes.new("NodeReroute")
+    viewer = tree.nodes.new("CompositorNodeViewer")
+    tree.links.new(dev.outputs["Image"], junction.inputs[0])
+    tree.links.new(junction.outputs[0], output)
+    tree.links.new(junction.outputs[0], viewer.inputs["Image"])
     extra = tree.nodes.new("CompositorNodeExposure")
     tree.links.new(dev.outputs[0], extra.inputs[0]).is_muted = True
     for _ in range(2):
@@ -118,10 +128,12 @@ def run(folder, graph_only):
     assert len(films) == 1
     node = films[0]
     assert node == tree.nodes.active and not node.live_preview
+    assert node.film == spektrafilm_engine.default_film()
+    parameters = spektrafilm_engine.stock_defaults(node.film)["parameters"]
     default_effects = film_node.recipe(node)["effects"]
     for key, effect in film_effects.BY_KEY.items():
-        assert not node.is_property_set(key)
-        np.testing.assert_allclose(default_effects[key], effect.default)
+        assert node.is_property_set(key), key  # New nodes persist the stock's recommended settings.
+        np.testing.assert_allclose(default_effects[key], parameters.get(key, effect.default), atol=1e-6, err_msg=key)
     assert node.inputs[0].links[0].from_node == dev
     assert junction.inputs[0].links[0].from_node == node
     assert extra.inputs[0].links[0].from_node == node and extra.inputs[0].links[0].is_muted
@@ -179,12 +191,13 @@ def run(folder, graph_only):
     assert film_node.recipe(node) == persisted
     assert persisted["effects"]["cameraDiffusionFamily"] == 3
     assert persisted["effects"]["printDiffusionFamily"] == 0
-    node_name, tree_name, uid = node.name, tree.name, node.instance_uid
+    scene_name, node_name, tree_name, uid = scene.name, node.name, tree.name, node.instance_uid
     project = str(folder / "roundtrip.blend")
     assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=project)
     assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=project, load_ui=False)
-    scene = bpy.context.scene
-    tree = bpy.data.node_groups[tree_name]
+    scene = bpy.data.scenes[scene_name]
+    tree = scene.compositor_effects["Raw Developer"].node_group
+    assert tree.name == tree_name
     node = tree.nodes[node_name]
     assert node.instance_uid == uid and node.print_exposure == 0.0 and node.live_preview
     assert film_node.recipe(node) == persisted
@@ -218,9 +231,16 @@ if not installed:
     catalog.register()
     compositor.register()
 try:
-    with tempfile.TemporaryDirectory(prefix="photo-editor-film-test-") as temporary, (
-        patch.object(spektrafilm_engine, "backend_error", return_value="") if graph_only else nullcontext()
-    ):
+    with tempfile.TemporaryDirectory(prefix="photo-editor-film-test-") as temporary, ExitStack() as stack:
+        if graph_only:
+            stack.enter_context(patch.object(spektrafilm_engine, "backend_error", return_value=""))
+            if sys.platform == "linux":
+                try:
+                    spektrafilm_engine.default_film()
+                except RuntimeError:
+                    # The Linux graph fixture has stock JSON but no native parameter table.
+                    stack.enter_context(patch.multiple(spektrafilm_engine, default_film=lambda: "kodak_portra_400",
+                                                       validate_parameter=lambda *args: None))
         run(Path(temporary), graph_only)
 finally:
     if not installed:

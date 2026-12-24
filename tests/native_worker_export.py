@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Export two native photo scenes through the isolated worker from a real RAW.
 
 blender -b --factory-startup --python-exit-code 1 -P tests/native_worker_export.py -- PHOTO.CR3
@@ -28,10 +29,6 @@ else:
 catalog, compositor, jobs, raw_backend, scene_pipeline = (
     importlib.import_module('.' + name, addon.__name__)
     for name in ('catalog', 'compositor', 'jobs', 'raw_backend', 'scene_pipeline'))
-if '--ofx' in sys.argv:
-    film_node, native_effects, ofx_node, spektrafilm_ofx_engine = (
-        importlib.import_module('.' + name, addon.__name__)
-        for name in ('film_node', 'native_effects', 'ofx_node', 'spektrafilm_ofx_engine'))
 
 
 def samples(path):
@@ -60,10 +57,6 @@ def run(source, folder):
         developer = next(node for _, node, _ in scene_pipeline.node_instances(scene, compositor.DEVELOPER_TYPE))
         developer.camera_input, developer.look = 'AUTO', 'NONE'
         developer.white_balance, developer.auto_exposure, developer.exposure = 'CAMERA', 'AS_SHOT', ev
-        if '--ofx' in sys.argv and fmt == 'OPEN_EXR':
-            film = native_effects.effect_node(native_effects.create_effect(scene, film_node.OFX_TYPE, photo=photo))
-            setattr(film, ofx_node.parameter_property('grainEnabled'), False)
-            setattr(film, ofx_node.parameter_property('halationEnabled'), False)
         photo.selected = True
         photos.append(photo)
     # Preview toggles must not hide a source from the full-resolution worker.
@@ -88,14 +81,6 @@ def run(source, folder):
         actual_size, actual = samples(path)
         assert actual_size == dimensions
         expected = base * 2 ** ev
-        if '--ofx' in sys.argv and path.suffix.lower() == '.exr':
-            with closing(oiio.ImageInput.open(str(reference))) as input_image:
-                linear = input_image.read_image(format=oiio.FLOAT)[..., :3].copy()
-            recipe = film_node.recipe(native_effects.effect_node(photo.scene.compositor_effects[-1]))
-            recipe.pop('engine')
-            linear = spektrafilm_ofx_engine.render(linear * (2 ** ev), **recipe, frame=photo.scene.frame_current)
-            expected = linear[::max(1, dimensions[1] // 79), ::max(1, dimensions[0] // 83), :3].copy()
-            del linear
         if path.suffix.lower() in {'.tif', '.tiff'}:
             expected = np.maximum(expected, 0)
             expected = np.where(expected <= .0031308, expected * 12.92,
@@ -103,7 +88,7 @@ def run(source, folder):
             expected = np.clip(expected, 0, 1)
             tolerance = 4e-4
         else:
-            tolerance = 4e-4 if '--ofx' in sys.argv else 2e-5
+            tolerance = 2e-5
         np.testing.assert_allclose(actual, expected, rtol=tolerance, atol=tolerance)
         print(f'PASS isolated RAW worker {path.name}: {actual_size}, {ev:+.2f} EV, max error {np.max(np.abs(actual - expected)):.6g}', flush=True)
     # The snapshot worker must leave the UI photo scenes and their original flags intact.

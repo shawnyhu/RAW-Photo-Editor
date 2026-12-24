@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Read the links Blender drops when a registered custom group has lost its data."""
 import json
 import os
@@ -37,7 +38,7 @@ def read(filepath, tree_names):
 
 
 def _write_links(filepath, request_path, result_path):
-    types = ("PhotoRawReader", "BlenderRawDevelop", "BlenderPhotoSpektrafilm", "BlenderPhotoSpektrafilmOFX")
+    types = ("PhotoRawReader", "BlenderRawDevelop", "BlenderPhotoSpektrafilm")
     if any(bpy.types.Node.bl_rna_get_subclass_py(name) is not None for name in types):
         raise RuntimeError("The saved-link reader needs unregistered Photo Editor node types")
     # Undefined custom nodes keep their serialized sockets, including branches Blender

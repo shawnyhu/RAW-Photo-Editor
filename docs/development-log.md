@@ -269,3 +269,13 @@ Windows x64 DLL 在 Wine 10 下读取中文路径，半尺寸与全尺寸 RGB16 
 在上述 Linux 安装副本上，α7 V 的 14 位 Compressed (HQ) 原片通过浏览、损坏预览回退、缺失 RAW 拒绝显影、四档显影、批量 JPEG 及 PNG 导出。7008 × 4672 全尺寸隔离导出对比参考图，增加 0.75 EV 的 EXR 采样最大绝对误差为 0，降低 0.5 EV 的 16 位 TIFF 为 1.71e-5。在原片上应用 Natural Retouch 后，独立导出的同尺寸 EXR 像素均为有限值，与未应用修图的版本相比，按行列间隔 3 像素采样有 206216 个通道值的变化超过 0.0001。真实 ARW6 目前仅验证了这一个机型和录制模式。
 
 [Blender 5.3.0 双平台验收](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51518671770)使用单个 SHA-256 为 `ae19b80d6d16157b15868aaf46ae0b4a321ffb76047a7aab366fa25b427dfe28` 的安装包。Windows x64 和 Apple Silicon 均在独立配置中校验哈希并离线安装，通过原生扩展、测光、曝光、裁切、批量导出、菜单、合成 ARW6、人像识别、Retouch、后台预览、逐脸选区、笔画运算和工程重开测试。验证分支从 5947476 的安装文件和 Blender ZIP 元数据还原了与本地构建逐字节一致的安装包。两台托管机器的测试未使用用户照片。
+
+## 1.3.0-beta.1 · 移除 Spektrafilm OFX，保留离线 Lite
+
+1.2.1 的 Spektrafilm Lite 使用随包的 Metal 和 Vulkan 引擎。原来的第二个胶片节点还需另外安装兼容的官方插件。此版删除了该节点、参数描述、外部预设与 LUT 操作、路径设置、进程路径传递、独立宿主、相关源码及专用 CI。保留 Lite 的原有节点 ID、胶片与相纸、个人预设、原生二进制和 GPU 源码。[film_backend.py](../blender_raw/film_backend.py) 只接受 Lite，拒绝把其他引擎的旧配方按 Lite 解释。Retouch 继续使用独立的离线人像流程。
+
+旧工程直接加载未注册的节点可能输出透明黑。[node_recovery.py](../blender_raw/node_recovery.py) 在加载或启用时检查可编辑本地合成组。如有未识别的活动节点，短暂注册不可添加的空 Node 来确定其实际类型，在 finally 中撤销注册后仅静音旧 OFX 实例。它保留旧配方和接线，不改动其他扩展的缺失节点。[旧工程测试](../tests/retired_film.py) 检查识别、旁路、重开及像素。[旧工程指南](workflow.md#opening-projects-with-spektrafilm-ofx) 说明外部链接组和回退方法。旧插件的色彩效果不能自动复现。
+
+[第三方声明](../blender_raw/vendor/THIRD_PARTY.md) 和 [Lite 说明](../blender_raw/vendor/spektrafilm/NOTICE.md) 区分了 GPL 程序和 CC BY-SA 数据，保留来源、原始许可与修改记录。补充了 MediaPipe 轮廓改动署名和 LibRaw 补丁的日期说明。LibRaw 补丁在固定版本源码上通过 git apply --check。Exiv2 0.28.9 和 Brotli 1.2.0 源码下载哈希匹配构建脚本。[发行检查](../tools/verify_distribution.py) 检查声明、构建输入、模型、着色器和两套平台绑定的源码，并拒绝旧 OFX 文件。更新第三方材料仍需人工复核授权和再分发条件。
+
+Blender 5.3.0 Linux x64 在新配置以及 1.2.1 测试配置上安装了临时平台副本，使用 Linux wheel 和同源 RAW 桥接库。通过菜单、窗口面板、透明度、双节点、保存重开、预览缓存、旧图恢复、批量导出、合成 Sony ARW6 与 Retouch 预览及遮罩测试。升级目录无旧宿主或模块。1.2.1 生成的改名卡片、嵌套节点和缺失内部组工程均能旁路渲染，回存后用 1.2.1 读回原参数。Wine 读取 Windows DLL 的 140 个参数描述符、64 款胶片与 14 款相纸，临时适配到 Blender 测试，验证了默认值、切换和跨进程个人预设。Linux 节点图测试使用模拟胶片渲染，未进行原生 Metal 或 Vulkan 像素验收。正式发布前仍需按双平台流程验证。候选安装包 SHA-256 为 `ef5c82da2f6350fd180ba2299f9401b05afea6197b77092d7d978c364fd07ecf`。

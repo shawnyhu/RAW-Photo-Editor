@@ -89,12 +89,7 @@ def _start(req, blender=False):
                 raise RuntimeError("Blender's bundled Python interpreter could not be found")
             args = [sys.executable, _worker, str(request_file)]
         with (folder / "worker.log").open("wb") as output:
-            from . import ofx_config
-            environment = os.environ.copy()
-            if ofx_path := ofx_config.current_path():
-                environment[ofx_config.ENVIRONMENT] = ofx_path
             process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
-                                       env=environment,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return process, scratch
     except Exception:

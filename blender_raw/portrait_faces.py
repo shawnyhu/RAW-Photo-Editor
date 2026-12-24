@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Face contours adapted from MediaPipe, Copyright 2021 The MediaPipe Authors (Apache-2.0).
+# Reordered as closed polygons with added nostril boundaries. See vendor/portrait/NOTICE.md.
 """Offline YuNet detection and MediaPipe Face Mesh V2 geometry, in image pixels."""
 import numpy as np
 import OpenImageIO as oiio

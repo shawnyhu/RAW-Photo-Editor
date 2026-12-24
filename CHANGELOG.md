@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0-beta.1 — Unreleased
+
+- Removed the Spektrafilm OFX node, OpenFX host, plugin folder preferences and external renderer. **Spektrafilm Lite** retains its bundled renderer, film stocks and personal presets.
+- Older editable projects open with OFX nodes bypassed. Their saved settings and connections remain available. Keep the original project and use [1.2.1](https://github.com/shawnyhu/RAW-Photo-Editor/releases/tag/v1.2.1) with the original plugin to reproduce its appearance.
+- Added distribution checks for bundled source, native build files, license texts, attributions and shader sources.
+
 ## 1.2.1 — 2026-12-24
 
 - **LibRaw** develops Sony ARW6 Compressed and Compressed (HQ) RAW files. The α7 V (ILCE-7M5) HQ sample exports at 7008 × 4672 with the camera crop and recorded white balance. The file browser and gallery can use its embedded JPEG independently.

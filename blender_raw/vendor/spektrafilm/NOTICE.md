@@ -3,9 +3,13 @@
 The Apple Silicon Metal and Windows x64 Vulkan builds use Aedan Diez's GPL-3.0 renderers from
 [spektrafilm-ofx at 86476af](https://github.com/chaert-s/spektrafilm-ofx/tree/86476afc5b077de77e2278e3658d1ba9309892a1),
 based on the [spektrafilm simulation by Andrea Volpato](https://github.com/andreavolpato/spektrafilm).
-The original 20 film and eight paper tables derive from Andrea Volpato's profiles, licensed
-CC BY-SA 4.0. See `SPEKTRAFILM_LICENSE.txt` and the upstream attribution in
-`THIRD_PARTY_NOTICES.txt`. The table generator uses Colour's colorimetric and
+The original 20 film and eight paper tables derive from Andrea Volpato's profiles.
+The May 14, 2026 source snapshots in `core-source.tar.gz` retain their original
+GPLv3 metadata. Volpato's [May 28, 2026 license](SPEKTRAFILM_LICENSE.txt) covers
+the profiles and direct encodings such as lookup tables under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). We preserve both
+notices and the upstream attribution in `THIRD_PARTY_NOTICES.txt`.
+The table generator uses Colour's colorimetric and
 spectral reference data (`LICENSE.colour-science`).
 
 **CIE standard observer.** The renderer includes the x̄, ȳ and z̄ matching functions
@@ -16,6 +20,11 @@ samples to numeric arrays and compiles them into the renderer. These sampled
 tables are distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),
 as specified in the [dataset metadata](https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv_metadata.json). The project GPL text is in
 the extension's LICENSE.txt and in the source archive.
+
+On November 24, 2026, RAW Photo Editor adapted the native bridge and resource
+loading for the extension. On November 27, 2026, it updated the stock tables,
+black-and-white processing and default selection in both renderers. The
+[stock changelog](CHANGELOG.txt) records the data changes.
 
 RAW Photo Editor generated the runtime tables from the public source data,
 added the small `photo_bridge.mm` entry point, and changed resource lookup and
@@ -33,6 +42,12 @@ individual author, measurements, source and fitting assumptions. See the
 `Legal/Negs/` in `additional-stock-data.tar.gz`. Four further stocks come from the
 CC BY-SA 4.0 profiles in [The Dyeworks 2.2.3 by Celian Le Bolloch](https://github.com/natcelian/spektrafilm.exe/releases/tag/2.2.3).
 See `Legal/Dyeworks/` in the same archive.
+
+The archive also preserves two unmodified Negs preparation scripts,
+`Sources/Negs/scripts/bw_expansion/extract_sources.py` and `prepare.py`.
+These are [GPLv3 software](https://github.com/noahhaasis/negs/blob/2f5b5703d807e9490801d9155ac30b2c19460551/LICENSE).
+See the [upstream license notes](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551#license)
+and the [included GPL text](../../LICENSE.txt).
 
 Both native builds extract that archive and apply `stock-tables.patch` to the
 pinned generator. Additional film and print IDs are appended. Their TH-KG3

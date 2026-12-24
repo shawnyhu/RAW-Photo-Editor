@@ -1,9 +1,38 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Recover private compositor groups omitted by older versions during a clipboard copy."""
+"""Recover older compositor graphs without replacing the user's saved recipes."""
 import bpy
 from bpy.app.handlers import persistent
 
-from . import compositor, film_node, saved_links
+from . import compositor, film_node, native_effects, saved_links
+
+
+def _bypass_retired_film():
+    """Preserve serialized settings and wires. An active undefined node renders black."""
+    missing = [node for tree in bpy.data.node_groups if tree.bl_idname == 'CompositorNodeTree'
+               and tree.is_editable and not tree.library
+               for node in tree.nodes if node.bl_idname == 'NodeUndefined' and not node.mute]
+    if not missing or bpy.types.Node.bl_rna_get_subclass_py(native_effects.LEGACY_FILM_TYPE):
+        return
+
+    # Blender exposes all missing node types as NodeUndefined. Resolve only the
+    # exact saved ID, including renamed nodes inside custom groups. A plain Node
+    # avoids rebuilding sockets when a private group is missing.
+    class RetiredFilm(bpy.types.Node):
+        bl_idname = native_effects.LEGACY_FILM_TYPE
+        bl_label = 'Retired film effect'
+
+        @classmethod
+        def poll(cls, tree):
+            return False
+
+    bpy.utils.register_class(RetiredFilm)
+    try:
+        matches = [node for node in missing if node.bl_idname == RetiredFilm.bl_idname]
+    finally:
+        bpy.utils.unregister_class(RetiredFilm)
+    for node in matches:
+        node.mute = True
+        print(f"RAW Photo Editor bypassed retired Spektrafilm OFX in {node.id_data.name} / {node.name}")
 
 
 def _endpoints(record):
@@ -54,6 +83,7 @@ def restore_links(tree, records, repaired):
 
 
 def repair_groups(filepath=None):
+    _bypass_retired_film()
     kinds = {compositor.READER_TYPE, compositor.DEVELOPER_TYPE, *film_node.FILM_TYPES}
     damaged = {tree: [n for n in tree.nodes if n.bl_idname in kinds and not n.node_tree]
                for tree in bpy.data.node_groups if tree.bl_idname == 'CompositorNodeTree'

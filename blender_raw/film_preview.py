@@ -12,7 +12,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, film_bake, jobs, film_node, retouch_node, scene_pipeline
+from . import catalog, film_bake, jobs, film_node, retouch_node, scene_pipeline, spektrafilm_engine
 
 
 @dataclass
@@ -99,7 +99,7 @@ def preview_status(node):
         if scan and scan.image:
             return "IDLE", "Paused · Holding last scan"
         return "IDLE", "Preview paused"
-    error = film_node.backend_error(node)
+    error = spektrafilm_engine.backend_error()
     if error:
         return "ERROR", error
     if node.mute:
@@ -122,7 +122,7 @@ def preview_status(node):
 
 def request(node):
     """Called by node buttons/properties. Defer file and RNA writes to the timer."""
-    if not bpy.app.background and node.instance_uid and node.live_preview and not film_node.backend_error(node):
+    if not bpy.app.background and node.instance_uid and node.live_preview and not spektrafilm_engine.backend_error():
         _pending[_key(node)] = time.monotonic() + 0.35
 
 
@@ -131,7 +131,7 @@ def live_preview_changed(node):
         return
     key = _key(node)
     _seen.pop(key, None)
-    if node.live_preview and not film_node.backend_error(node):
+    if node.live_preview and not spektrafilm_engine.backend_error():
         _pending[key] = time.monotonic()
     else:
         _pending.pop(key, None)
@@ -222,9 +222,6 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
                     visit_inputs(n, path, effect)
                 return
             state.append(tuple(film_node.recipe(n).items()))
-            if n.bl_idname == film_node.OFX_TYPE:
-                from . import ofx_config, spektrafilm_ofx_engine
-                state.append(spektrafilm_ofx_engine.cache_identity(ofx_config.current_path()))
         elif n.bl_idname == retouch_node.TYPE:
             # Consumers see the adjusted pixels, including the user Mask input.
             # Ignore the asynchronous status and the internal detection map.
@@ -516,7 +513,7 @@ def _tick():
         del _pending[key]
     for key, (scene, node, parents) in active.items():
         portrait = node.bl_idname == retouch_node.TYPE
-        if not portrait and (error := film_node.backend_error(node)):
+        if not portrait and (error := spektrafilm_engine.backend_error()):
             _pending.pop(key, None)
             _seen.pop(key, None)
             if node.status != error:

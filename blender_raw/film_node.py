@@ -13,23 +13,12 @@ from .film_processing import FILM_FORMATS, PARAMETERS as PROCESSING_PARAMETERS, 
 
 
 FILM_TYPE = "BlenderPhotoSpektrafilm"
-OFX_TYPE = "BlenderPhotoSpektrafilmOFX"
-FILM_TYPES = (FILM_TYPE, OFX_TYPE)
+FILM_TYPES = (FILM_TYPE,)
 _connections = {}
 _applying_user_preset = set()
 
 
-def backend_error(node):
-    if node.bl_idname == OFX_TYPE:
-        from . import ofx_config, spektrafilm_ofx_engine
-        return spektrafilm_ofx_engine.backend_error(ofx_config.current_path())
-    return spektrafilm_engine.backend_error()
-
-
 def recipe(node):
-    if node.bl_idname == OFX_TYPE:
-        from . import ofx_node
-        return ofx_node.recipe(node)
     settings = {key: getattr(node, key) for key in
                 ("film", "paper", "grain", "halation")}
     settings.update(exposure=0.0, print_exposure=0.0)
@@ -150,9 +139,6 @@ def reset_legacy_exposure(node):
 
 
 def reset_recipe(node):
-    if node.bl_idname == OFX_TYPE:
-        from . import ofx_node
-        return ofx_node.reset_recipe(node)
     from . import film_preview
     apply_stock_defaults(node, spektrafilm_engine.default_film())
     reset_legacy_exposure(node)
@@ -673,17 +659,13 @@ _CLASSES = (BR_NODE_spektrafilm, BR_OT_add_spektrafilm, BR_OT_refresh_spektrafil
 def register():
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
-    from . import film_stock_ui, film_user_presets, ofx_config, ofx_node
+    from . import film_stock_ui, film_user_presets
     film_stock_ui.register()
     film_user_presets.register()
-    ofx_config.register()
-    ofx_node.register()
 
 
 def unregister():
-    from . import film_stock_ui, film_user_presets, ofx_config, ofx_node
-    ofx_node.unregister()
-    ofx_config.unregister()
+    from . import film_stock_ui, film_user_presets
     film_user_presets.unregister()
     film_stock_ui.unregister()
     _connections.clear()

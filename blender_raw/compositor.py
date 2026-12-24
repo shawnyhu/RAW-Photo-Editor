@@ -893,7 +893,7 @@ def _add_node_menu(self, context):
         types = [(READER_TYPE, "Raw Reader"), (NODE_TYPE, "Raw Developer")]
         if not spektrafilm_engine.backend_error():
             types.append((film_node.FILM_TYPE, "Spektrafilm Lite"))
-        types.extend(((film_node.OFX_TYPE, "Spektrafilm OFX"), (crop_node.TYPE, "Crop & Perspective")))
+        types.append((crop_node.TYPE, "Crop & Perspective"))
         types.extend(adjust_effects.PHOTO_NODES.items())
         for node_type, label in types:
             op = self.layout.operator("node.add_node", text=label, icon="IMAGE_DATA")

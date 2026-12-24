@@ -1,236 +1,99 @@
-name: Optional hosted extension validation
-on:
-  workflow_dispatch:
-    inputs:
-      macos_runner:
-        description: Apple Silicon runner for this validation
-        type: choice
-        default: macos-15
-        options: [macos-15, macos-26]
+name: RAW Photo Editor 1.3.0-beta.1 installed render validation
+on: workflow_dispatch
 permissions:
   contents: read
+env:
+  INSTALLER_SHA256: ef5c82da2f6350fd180ba2299f9401b05afea6197b77092d7d978c364fd07ecf
 jobs:
-  decoder:
-    uses: ./.github/workflows/prepare-decoder.yml
-  install-and-test:
-    needs: decoder
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
-    # Hosted Metal recorded 180 of 672 reference renders in 18 minutes.
-    # The same job also renders all 672 candidate images and the stock checks.
-    timeout-minutes: 240
-    outputs:
-      digest: ${{ steps.upload.outputs.artifact-digest }}
-      version: ${{ steps.build.outputs.version }}
-      filename: ${{ steps.build.outputs.filename }}
+  recover:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reproduce the original Blender ZIP and verify the release digest
+        run: python3 reproduce_zip.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate
+          path: installer.zip
+          compression-level: 0
+          retention-days: 3
+  validate:
+    needs: recover
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: verified-rawpy-wheel
-          path: blender_raw/wheels
-      - name: Mount verified Blender 5.3.0 for Apple Silicon
+          name: candidate
+      - name: Verify the shared installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c "import hashlib, pathlib, os; digest = hashlib.sha256(pathlib.Path('installer.zip').read_bytes()).hexdigest(); print(digest); assert digest == os.environ['INSTALLER_SHA256']"
+      - name: Blender 5.3.0 on Apple Silicon
+        if: runner.os == 'macOS'
+        shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           dmg="$RUNNER_TEMP/blender.dmg"
-          curl --fail --silent --show-error --location --retry 3 --output "$dmg" https://download.blender.org/release/Blender5.3/blender-5.3.0-macos-arm64.dmg
+          curl -fsSL --retry 3 -o "$dmg" https://download.blender.org/release/Blender5.3/blender-5.3.0-macos-arm64.dmg
           printf '%s  %s\n' 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720 "$dmg" | shasum -a 256 -c -
           mount="$RUNNER_TEMP/blender-dmg"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-          mkdir -p "$RUNNER_TEMP/blender-profile" "$RUNNER_TEMP/validation"
-          echo "BLENDER=$mount/Blender.app/Contents/MacOS/Blender" >> "$GITHUB_ENV"
-          echo "BLENDER_USER_RESOURCES=$RUNNER_TEMP/blender-profile" >> "$GITHUB_ENV"
-
-      - name: Build the release ZIP and install offline
-        id: build
-        run: |
-          set -euo pipefail
-          version=$(python3 -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('blender_raw/blender_manifest.toml').read_text(encoding='utf-8'))['version'])")
-          package="$RUNNER_TEMP/validation/raw_photo_editor-$version.zip"
-          "$BLENDER" -b --factory-startup --offline-mode --command extension build --source-dir blender_raw --output-filepath "$package"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "filename=$(basename "$package")" >> "$GITHUB_OUTPUT"
-          "$BLENDER" -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$package"
-
-      - name: Verify the installed extension and batch image settings
-        run: |
-          set -euo pipefail
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/native_install_smoke.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/sony_arw6_synthetic.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_ai.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_preview.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/portrait_people.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_mask_math.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/retouch_mask.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level_black_floor.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/auto_level_colorspace.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/developer_meter_controls.py
-          python3 tests/film_user_library.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_user_settings.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_added_calibration.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_stock_defaults.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_processing.py
-          for stage in write use; do
-            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_user_preset_flow.py -- "$stage" "$RUNNER_TEMP/film-user-presets"
-          done
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/batch_export_format.py -- --installed
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/import_batch_paths.py
-          "$BLENDER" -b --factory-startup --offline-mode --python-exit-code 1 --python tests/preview_scheduling.py
-          "$BLENDER" -b --factory-startup --offline-mode --python-exit-code 1 --python tests/native_source_binding.py
-      - name: Exercise installed crop node and pixel output
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$BLENDER" -b --factory-startup --offline-mode --python-exit-code 1 --python tests/crop_detection_confidence.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/crop_axis_geometry.py
-          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/crop_perspective.py
-      - name: Compare all beta.5 color recipes with the previous Metal renderer
-        run: |
-          set -euo pipefail
-          previous="$RUNNER_TEMP/raw_photo_editor-1.0.2-beta.5.zip"
-          curl --fail --silent --show-error --location --retry 3 -o "$previous" \
-            https://github.com/shawnyhu/RAW-Photo-Editor/releases/download/v1.0.2-beta.5/raw_photo_editor-1.0.2-beta.5.zip
-          printf '%s  %s\n' 178331fa74af838e1eda53d1c8f8896cd957a8ac97afe7f7295472aaee5e309d "$previous" | shasum -a 256 -c -
-          profile="$RUNNER_TEMP/previous-film-profile"
-          baseline="$RUNNER_TEMP/previous-film-pixels.npz"
-          mkdir -p "$profile"
-          BLENDER_USER_RESOURCES="$profile" "$BLENDER" -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$previous"
-          BLENDER_USER_RESOURCES="$profile" "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_color_compatibility.py -- record-if-available "$baseline"
-          if [[ -f "$baseline" ]]; then
-            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_color_compatibility.py -- compare "$baseline"
-            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_added_calibration.py -- --pixels
-            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_stock_defaults.py -- --pixels
-            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_processing.py -- --pixels
-          else
-            echo 'SKIP actual Metal acceptance: runner has no usable GPU; requires a physical Mac.'
-          fi
-      - name: Drag crop and perspective handles in a Blender window
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$BLENDER" --offline-mode --enable-event-simulate --window-geometry 30 30 1000 720 --python-exit-code 1 --python tests/crop_perspective_ui.py -- "$RUNNER_TEMP/crop-ui-passed"
-          test -f "$RUNNER_TEMP/crop-ui-passed"
-      - name: Verify the color cards and viewer background in a Blender window
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$BLENDER" --offline-mode --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed --ui
-          "$BLENDER" --offline-mode --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/retouch_status_ui.py
-          "$BLENDER" --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/retouch_mask_ui.py -- --installed
-          "$BLENDER" --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 --python tests/viewer_background_ui.py -- "$RUNNER_TEMP/viewer-background" --installed
-          test -f "$RUNNER_TEMP/viewer-background/passed"
-      - name: Audit the installer and produce matching source without prior history
-        run: |
-          version="${{ steps.build.outputs.version }}"
-          python3 tools/verify_distribution.py "$RUNNER_TEMP/validation/${{ steps.build.outputs.filename }}" "$RUNNER_TEMP/raw_photo_editor-source-$version.zip"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: raw_photo_editor-source-${{ steps.build.outputs.version }}.zip
-          archive: false
-          path: ${{ runner.temp }}/raw_photo_editor-source-*.zip
-          if-no-files-found: error
-          retention-days: 90
-      - uses: actions/upload-artifact@v7
-        id: upload
-        with:
-          archive: false
-          path: ${{ runner.temp }}/validation/*.zip
-          if-no-files-found: error
-          retention-days: 90
-  windows:
-    needs: install-and-test
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.install-and-test.outputs.filename }}
-          skip-decompress: true
-          path: dist-release
-      - name: Provide OpenGL for Blender's photo-scene render preflight on a GPU-less runner
+          blender="$mount/Blender.app/Contents/MacOS/Blender"
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          "$blender" -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
+          system_profiler SPDisplaysDataType
+          python3 run_cases.py "$blender"
+      - name: Provide OpenGL on Windows
+        if: runner.os == 'Windows'
         uses: ssciwr/setup-mesa-dist-win@2dfeaebfa514f74c2b8cd8d27108c31486d33e72
         with:
           version: '26.0.3'
           deployment-choice: '1'
-      - name: Install the same package and test crop output on Windows
+      - name: Blender 5.3.0 on Windows x64
+        if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          INSTALLER_DIGEST: ${{ needs.install-and-test.outputs.digest }}
         run: |
           $archive = "$env:RUNNER_TEMP/blender.zip"
           curl.exe --fail --silent --show-error --location --retry 3 --output $archive 'https://download.blender.org/release/Blender5.3/blender-5.3.0-windows-x64.zip'
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash -ne '3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8') { throw 'Blender download verification failed' }
           7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP" $archive
-          if ($LASTEXITCODE -ne 0) { throw 'Blender unzip failed' }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $blender = "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/blender.exe"
           $env:BLENDER_USER_RESOURCES = (New-Item -ItemType Directory "$env:RUNNER_TEMP/profile").FullName
-          $files = @(Get-ChildItem dist-release -File -Recurse)
-          if ($files.Count -ne 1) { throw 'Expected a single Blender installer' }
-          $package = $files[0].FullName
-          if ((Get-FileHash $package).Hash -ne $env:INSTALLER_DIGEST) { throw 'Installer digest mismatch' }
-          & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable $package
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/native_install_smoke.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/adjust_effect_cards.py -- --installed
+          & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/sony_arw6_synthetic.py -- --installed
+          $mesa = "$env:RUNNER_TEMP/mesa.7z"
+          curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/26.0.3/mesa3d-26.0.3-release-msvc.7z'
+          if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'de1ec45c906164de2c046288a8969e83cf2d51d031dc8dfd1f9371bb31cd6755') { throw 'Mesa verification failed' }
+          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP/mesa" $mesa 'x64/*'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_ai.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_preview.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/portrait_people.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_mask_math.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/retouch_mask.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/auto_level.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/auto_level_black_floor.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/auto_level_colorspace.py -- --installed
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/developer_meter_controls.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_user_settings.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_added_calibration.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_stock_defaults.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_processing.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($stage in 'write', 'use') {
-            & $blender -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_user_preset_flow.py -- $stage "$env:RUNNER_TEMP/film-user-presets"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $rt = "$env:RUNNER_TEMP/loader.zip"
+          curl.exe -fsSL --retry 3 -o $rt 'https://sdk.lunarg.com/sdk/download/1.4.335.0/windows/VulkanRT-X64-1.4.335.0-Components.zip'
+          if ($LASTEXITCODE -or (Get-FileHash $rt).Hash -ne '4f856da356ffb1c16fbfc792cae70f6e6873680e6b62bc132b9d7131cbc97fe2') { throw 'Vulkan loader verification failed' }
+          Expand-Archive $rt -DestinationPath "$env:RUNNER_TEMP/loader"
+          $rtDir = "$env:RUNNER_TEMP/loader/VulkanRT-X64-1.4.335.0-Components/x64"
+          Copy-Item "$rtDir/vulkan-1.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/"
+          $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json").Path
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          # Elevated Vulkan loaders ignore VK_DRIVER_FILES. Limit the registration to hosted Windows VMs.
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            reg.exe ADD 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v $env:VK_DRIVER_FILES /t REG_DWORD /d 0 /f
+            if ($LASTEXITCODE) { throw 'ICD registration failed' }
           }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/batch_export_format.py -- --installed
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/import_batch_paths.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $blender -b --factory-startup --offline-mode --python-exit-code 1 --python tests/preview_scheduling.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $blender -b --factory-startup --offline-mode --python-exit-code 1 --python tests/native_source_binding.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $blender -b --factory-startup --offline-mode --python-exit-code 1 --python tests/crop_detection_confidence.py
+          & "$rtDir/vulkaninfo.exe" --summary
+          if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
+          python run_cases.py $blender
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --offline-mode --python-exit-code 1 --python tests/crop_axis_geometry.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python tests/crop_perspective.py
-          $testExitCode = $LASTEXITCODE
-          if ($testExitCode -ne 0) {
-            Get-ChildItem $env:TEMP -Filter '*.crash.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 55 }
-          }
-          exit $testExitCode

@@ -44,9 +44,15 @@ All spectral curves, development data and print calibration ship in the offline 
 
 The film controls also include **RGB to Raw** (Hanatos 2026, Hanatos 2025 or Mallett 2019), **Film Format** (Standard 8 through IMAX 70) and **Film Push / Pull Stops** (−2 to +2). Format determines the physical scale of grain and optical effects; it keeps the image dimensions unchanged. Push/pull adjusts the film processing model. New film recommendations start at Hanatos 2026, Standard 35 and zero stops. Personal presets and old projects retain their saved choices.
 
-**Spektrafilm OFX** runs the official plugin in a separate process and requires a complete installation of that plugin. Use **Locate Spektrafilm OFX Folder** if Blender cannot find it. The **?** beside a control reads its help from the installed plugin. **Built-in Looks** opens that installation’s preset menu. [Official OFX download](https://spektrafilm.114c.de/)
+### Opening projects with Spektrafilm OFX
 
-Open **Add Scene Effect → Adjust** to add a card for **Brightness/Contrast**, **Color Balance**, **Color Correction**, **Exposure**, **Gamma**, **Hue Correct**, **Hue/Saturation/Value**, **RGB Curves** or **Tonemap**. Edit it in the effect stack. The two Spektrafilm entries form their own group in the add menu.
+The 1.3 beta runs without a system OpenFX plugin. It bypasses old Spektrafilm OFX nodes in editable compositor groups when a file opens. Previous settings and links stay in the project. An old effect card may still appear in the stack. Leave the missing node muted so its input passes through. Inspect any linked, read-only groups in their source files.
+
+**Keep a copy of the original before saving.** To reproduce its exact look, open the original in [1.2.1](https://github.com/shawnyhu/RAW-Photo-Editor/releases/tag/v1.2.1) with the same external plugin and settings. If you saved a bypassed copy, unmute the old node in 1.2.1. To move to Lite, add **Spektrafilm Lite** at the same stage, rebuild the look and compare a test export. OFX presets, plugin-specific controls and LUT export have no automatic conversion.
+
+### Other effects
+
+Open **Add Scene Effect → Adjust** to add a card for **Brightness/Contrast**, **Color Balance**, **Color Correction**, **Exposure**, **Gamma**, **Hue Correct**, **Hue/Saturation/Value**, **RGB Curves** or **Tonemap**. Edit it in the effect stack.
 
 Add **Custom Compositor** for masks, blends and additional image inputs. Effects can be reordered and enabled separately for preview and export. Each photo keeps its own display settings.
 

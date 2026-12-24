@@ -1,6 +1,10 @@
 # Third-party software and models
 
-The optional Spektrafilm OFX node uses a separately installed official plugin. Its small bundled OpenFX host, corresponding source, upstream revisions and license notices are documented in [spektrafilm_ofx/NOTICE.md](spektrafilm_ofx/NOTICE.md). The embedded Spektrafilm Lite engine retains its existing [notices](spektrafilm/NOTICE.md).
+RAW Photo Editor's own code is distributed under [GPL-3.0-or-later](../LICENSE.txt) unless a file states otherwise. Bundled components retain their respective licenses. The [source repository](https://github.com/shawnyhu/RAW-Photo-Editor) provides the build tools. When redistributing a binary, provide the corresponding source for that version and preserve the licenses, attributions and modification notices.
+
+## Spektrafilm Lite
+
+The [Lite notices and build instructions](spektrafilm/NOTICE.md) identify the GPLv3 Metal and Vulkan renderers, their source archives and patches, the CC BY-SA 4.0 stock and observer data, and supporting libraries. [Changes to stock data](spektrafilm/CHANGELOG.txt) accompany the [profile license](spektrafilm/SPEKTRAFILM_LICENSE.txt). References to the upstream OpenFX project remain in the provenance records. Lite runs without a system OpenFX installation.
 
 ## Retouch
 
@@ -34,7 +38,7 @@ User-supplied RGB camera ICC profiles are converted with Little CMS 2.20. The [I
 
 ## JPEG metadata
 
-* **pyexiv2 2.16.1** is distributed under GPLv3. Both wheels include the Python and C++ binding sources. The Windows x64 wheel is the unmodified upstream release with SHA-256 `16a3f442341bcd36f4a829a48fbc97d243376fbe2a8a682df0752c5f6b77ac6f`. The Apple Silicon wheel is a project build with SHA-256 `f031ee1c8f6431dd21adffdc991db845c3b1d2b2a6ab85da19899d288696bac1`. It uses the same binding source and a Mac loader that imports the module directly. The module finds the bundled Exiv2 library through `@loader_path`. The pybind11 license accompanies this file. [Upstream package](https://pypi.org/project/pyexiv2/2.16.1/) · [Binding source](https://github.com/LeoHsiao1/pyexiv2)
+* **pyexiv2 2.16.1** is distributed under GPLv3. Both wheels include the Python and C++ binding sources. The Windows x64 wheel is the unmodified upstream release with SHA-256 `16a3f442341bcd36f4a829a48fbc97d243376fbe2a8a682df0752c5f6b77ac6f`. The Apple Silicon wheel is a project build with SHA-256 `f031ee1c8f6431dd21adffdc991db845c3b1d2b2a6ab85da19899d288696bac1`. The project retained the binding source and changed the Mac loader on November 24, 2026 to import the module directly. The module finds the bundled Exiv2 library through `@loader_path`. The pybind11 license accompanies this file. [Upstream package](https://pypi.org/project/pyexiv2/2.16.1/) · [Binding source](https://github.com/LeoHsiao1/pyexiv2)
 * **Exiv2 0.28.9**, copyright the Exiv2 authors, is distributed under GPL-2.0-or-later. The unmodified Windows DLL matches the upstream 0.28.9 MSVC AMD64 release. Its SHA-256 is `7f79a1de4a8132de7376ccf4e38bf11acbfacf81c878da215d5bfd51bf4c0f17`. Exiv2 and its embedded Adobe XMP Toolkit notices accompany this package. [Corresponding source archive](https://github.com/Exiv2/exiv2/archive/refs/tags/v0.28.9.tar.gz) · [Build instructions and binary release](https://github.com/Exiv2/exiv2/releases/tag/v0.28.9)
 * The Mac build of Exiv2 links the **Brotli 1.2.0** decoder statically. It reads BMFF/CR3 and supports XMP. macOS supplies libexpat, zlib, libiconv, libc++ and libSystem. Brotli is distributed under the MIT license in `LICENSE.Brotli`. [Corresponding Brotli source](https://github.com/google/brotli/tree/v1.2.0)
 

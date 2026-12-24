@@ -9,18 +9,12 @@ import OpenImageIO as oiio
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
-    if engine not in {'lite', 'ofx'}:
-        raise ValueError(f"Unknown film engine: {engine}")
+    if engine != 'lite':
+        raise ValueError(f"Unsupported film engine: {engine}")
     if __package__:
-        if engine == 'ofx':
-            from . import spektrafilm_ofx_engine as spektrafilm_engine
-        else:
-            from . import spektrafilm_engine
+        from . import spektrafilm_engine
     else:
-        if engine == 'ofx':
-            import spektrafilm_ofx_engine as spektrafilm_engine
-        else:
-            import spektrafilm_engine
+        import spektrafilm_engine
 
     reader = oiio.ImageInput.open(str(source))
     if reader is None:
@@ -48,36 +42,20 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
             rgb = pixels[..., :3]
             np.divide(rgb, alpha, out=rgb, where=alpha != 0)
             rgb[alpha[..., 0] == 0] = 0
-            if engine == 'lite':
-                pixels[..., 3] = 1
+            pixels[..., 3] = 1
         pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
-        if engine == 'ofx':
-            # Lens/gate/timing controls can transform coverage as well as RGB.
-            # Preserve their native straight alpha and return premultiplied pixels.
-            pixels[..., :3] *= pixels[..., 3:4]
-        elif not opaque:
+        if not opaque:
             pixels[..., :3] *= alpha
-        if engine == 'lite':
-            pixels[..., 3:4] = 1 if opaque else alpha
+        pixels[..., 3:4] = 1 if opaque else alpha
     elif raw_exposure is not None:
         rgba = np.empty((*pixels.shape[:2], 4), dtype=np.float32)
         rgba[..., :3] = pixels
         rgba[..., 3] = 1
         del pixels
         pixels = spektrafilm_engine.render_rgba(rgba, **recipe)
-        if engine == 'ofx':
-            pixels[..., :3] *= pixels[..., 3:4]
-        else:
-            pixels[..., 3] = 1
+        pixels[..., 3] = 1
     else:
-        if engine == 'ofx':
-            # An opaque RGB source can acquire transparent borders in OFX.
-            rgba = np.ones((*pixels.shape[:2], 4), dtype=np.float32)
-            rgba[..., :3] = pixels
-            pixels = spektrafilm_engine.render_rgba(rgba, **recipe)
-            pixels[..., :3] *= pixels[..., 3:4]
-        else:
-            pixels = spektrafilm_engine.render(pixels, **recipe)
+        pixels = spektrafilm_engine.render(pixels, **recipe)
     if not np.isfinite(pixels).all():
         raise RuntimeError("Spektrafilm returned invalid pixels")
 
