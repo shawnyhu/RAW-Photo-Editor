@@ -1,5 +1,56 @@
 # RAW Photo Editor 1.3 渲染与稳定性审查
 
+## 1.3.0-beta.4 · 2026-12-24
+
+### 同包原生渲染与交互
+
+Blender 5.3.0 离线安装同一份 ZIP，SHA-256 为 `b42e19ed6690eb3fc9062ec010c61ed0b1def21f250597e4fdbd583a07a1d9b5`。验证分支 b033d25 的全部 158 个安装条目与本地包逐字节相同。托管任务使用仓库测试图和合成 DNG。
+
+| 胶片专项 | 首次高清 | 首次草稿 | 第二次草稿 | 切换配方后高清 | 15 次导出对照最大差 | 6 次高清预览对照最大差 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Windows Server 2025 x64 · Vulkan](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142/job/159561198989) | 6.004 秒 | 0.122 秒 | 0.064 秒 | 0.129 秒 | 0 | 0 |
+| [macOS 26.7.3 arm64 · Metal](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142/job/159561199136) | 9.586 秒 | 5.937 秒 | 0.258 秒 | 0.356 秒 | 0 | 0 |
+
+[预览测试](../tests/film_interactive.py)从 800×128 的 Portra 400 切换到 Portra 800，先做两次 640×102 草稿再恢复原预览尺寸。表中是单轮观测，从发布请求后计到收到结果，包含约 30 ms 的轮询粒度，不含 350 ms 的编辑停顿。草稿与高清各有独立句柄。Mac 首次创建草稿仍有明显延迟，空闲回收或尺寸变化后可能重新初始化。实测覆盖上游曝光改变、彩色转黑白、分辨率改变、损坏输入后恢复。草稿仅用于 Lite 的交互预览，不会写入最终导出。
+
+15 组原生测试与本机 1.2.1 旧库的单帧渲染对照。6 组高清预览与本机独立单帧渲染对照。两端的后台 DNG → Lite → EXR 也分别与各自直接调用原生库的结果相同。跨系统另取色卡 64 点、192 个 RGB 分量，最大绝对差约 1.12×10⁻⁶。Windows 为 Mesa 25.3.6 llvmpipe 软件 Vulkan，Mac 为托管 Apple Silicon 环境。此处未测量消费级显卡或物理机器上的拖动帧率。
+
+### 综合回归
+
+[Windows 综合任务](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142/job/159561198903)通过 22 项，另有上面的 6 项胶片专项。综合任务包括 Smart、传统测光、控制项兼容、跨进程恢复、批量压力、Retouch、Sony ARW6 和整个效果栈的渲染。低内存测试每次都重新导出，逐一核对 PNG、TIFF、浮点 EXR、JPEG 及带 Lite 的 JPEG 的像素、通道、数据类型和 ICC 数据。
+
+[macOS 15](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142/job/159569921881)、[macOS 26](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51623843361/job/159574708262) 和 [macOS 默认镜像](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51627511849/job/159578532343) 的综合任务连同重试共 5 次在启动前等待 15 分钟后被 GitHub 取消，提示 Apple Silicon 托管机容量不足。原工作流的总体状态包含这次调度失败。上表的 macOS 胶片专项由单独的任务完成。Mac 的 22 项综合测试没有执行，仍需补测 Smart 人脸推理、低内存模式和重启恢复等路径。当前未完成全套双平台验收。
+
+### 实拍测光
+
+同一张照片分别使用 As Shot、Global、Center-Weighted 和 Smart Exposure。测试使用 Linux x64 上的 Blender 5.3.0、Linux 依赖和同源 RAW 桥接库。LibRaw 自动相机输入，相机白平衡，无 Look，手动补偿 0 EV。通过导出进程实际写出全尺寸 RGB 16 位 PNG，使用 Standard / sRGB 视图。以下百分比直接统计 PNG 中达到 65535 的像素。任一通道到顶可能丢失颜色细节，三通道到顶才是纯白。灯具和反光可能在 As Shot 下就已饱和。
+
+| 3840×2160 线性 DNG | 预览测光 | 全尺寸测光 | 任一通道到顶 | 三通道全白 |
+| --- | ---: | ---: | ---: | ---: |
+| As Shot | 0 EV | 0 EV | 0.69% | 0.56% |
+| Global | +1.76 EV | +1.78 EV | 19.79% | 1.79% |
+| Center-Weighted | +1.74 EV | +1.76 EV | 19.53% | 1.74% |
+| Smart Exposure | +0.63 EV | +0.54 EV | 1.45% | 0.64% |
+
+该文件为 S-Gamut3.Cine 线性视频帧，DNG BaselineExposure 为 +5 EV。表中读数是显影后测得的额外补偿。两种传统模式都会使部分亮墙和浅色衣服失去细节。Smart 的 1600×900 预览有 8 个有效人脸区域，全尺寸有 7 个，读数相差 0.09 EV。另一张 7008×4672 Sony ARW6 HQ 合照中，三种自动测光分别为 +2.55、+2.22 和 +1.18 EV，任一通道到顶的比例分别为 11.16%、8.64% 和 2.05%。Smart 在该图预览与全尺寸之间相差 0.006 EV。两张实拍原图和成片只在本地测试，均未纳入仓库。
+
+逆光人像可能需要增加曝光。[合成逆光测试](../tests/smart_exposure.py)中，Global 和 Center-Weighted 分别为 −0.62 和 −0.35 EV，Smart 为 +0.73 EV。测试还覆盖高调、暗场、小亮点、细条纹、轻微面积变化、透明与非有限像素、模型加载失败、异步队列切换和手动补偿。以上结果只代表这些场景。Smart 输出一个全图 EV，不做局部色调映射。测光不保证高光零裁切，也无法恢复拍摄时已丢失的细节。
+
+作为稳定性诊断，将同一张 DNG 的全尺寸分析网格 RGB 乘以 2 的不同次幂。输入曝光依次为 −2、−1.5、−1、−0.5、−0.25、0、+0.25、+0.5、+1、+1.5、+2 EV。每次重新执行人脸检测和测光，输入变化量与自动补偿之和落在 +0.416 至 +0.749 EV 之间。该模拟没有引入传感器噪声或新的高光截断，不能替代相机包围曝光测试。
+
+### 内存和恢复
+
+使用相同 Linux 测试环境和 Sony 原图，按常规、低内存、低内存、常规的顺序做四次 Natural Retouch 全尺寸 RGB32 EXR 导出，每 80 ms 采样导出子进程 RSS。低内存模式限制 Blender 线程数，在可独立提供像素的 Reader 场景中跳过无用的三维渲染。涉及渲染层、Cryptomatte 或动画的图保留原渲染流程。
+
+| 模式 | 两次峰值 RSS | 平均峰值 | 两次墙钟时间 |
+| --- | ---: | ---: | ---: |
+| 常规 | 7030、6952 MiB | 6991 MiB | 41.30、48.89 秒 |
+| Low Memory Export | 6136、6143 MiB | 6139.5 MiB | 48.19、52.40 秒 |
+
+平均峰值减少 851.5 MiB，约 12.2%。平均用时从 45.1 秒增加到 50.3 秒。此模式默认关闭。四次解码后浮点像素的 SHA-256 与 beta.3 一致，均为 `56806e49e87c15a83df8ecf4913e5d32eb3a35ab401ea2d1b4906f3093ad8649`。数据只涵盖导出子进程的常驻内存，未测量整机内存或独立显存。
+
+在上述 DNG 上同时开启 Smart、低内存和恢复快照。显影时终止子进程，随后修改当前工程的测光和补偿，再从快照恢复。恢复结果与常规 Smart 导出的全部 RGB16 像素一致。[独立重启测试](../tests/export_resume.py)另外检查文件名、已保存文件、同名冲突、损坏的计划、进程锁、输入变化和失败重试。恢复依据本地版本、文件大小与时间戳检查链接输入，无法识别大小和时间戳都未改变的替换。硬中断可能在临时目录留有未发布文件。
+
 ## 1.3.0-beta.3 · 2026-12-24
 
 ### 同一安装包的原生渲染
@@ -50,7 +101,7 @@ Windows 和 Mac 分别通过 5 项胶片专项及 17 项综合测试。后者含
 - [失败项选择](../tests/export_failed_selection.py) 使用当前项目上次批次中明确失败的照片 UID，尊重搜索过滤。取消时的未处理项和已写入照片的元数据警告不会被选中。切换工程后继续显示旧批次的进度并注明来源。用户可撤销选择，需自行确认覆盖设置再导出。
 - [32 项混合测试](../tests/batch_export_stress.py) 有意损坏 4 个输入，28 份有效图像全部写出，像素一致且无残留。另用[故障注入](../tests/export_buffer_cleanup.py)验证解码器在等待终止超时后仍能回收，并继续清理其他任务。
 
-### 后续验证优先级
+### beta.3 时的后续验证优先级
 
 1. 在有独立显存的 Windows 显卡和不同统一内存容量的 Mac 上，记录连续 32 MP RAW 加 Retouch、颗粒及光晕时的峰值与空闲回落。优先检查小内存机器上的连续导出。
 2. 将部分失败的批次另存为可检查的清单，按原始目标名预览重试时的冲突。目前选择只保留到下次导出或切换项目。
@@ -122,7 +173,7 @@ Windows 的 Blender 主进程使用 OpenGL，Lite 通过自己的 Vulkan 接口�
 
 ## 复测方式
 
-在干净 Blender 5.3 配置中启用安装包，记录其 SHA-256 和实际图形设备。进入源码包根目录，按平台使用 Blender 可执行文件的完整路径。前五项需要可用的原生 Lite 设备。第一项可在末尾追加 `-- --reference "/path/to/previous/vendor/spektrafilm"` 对照旧版原生库，目录内须保留查找表和着色器。最后一项仅在本地使用可读取的 RAW，临时拷贝在结束后清除。
+在干净 Blender 5.3 配置中启用安装包，记录其 SHA-256 和实际图形设备。进入源码包根目录，按平台使用 Blender 可执行文件的完整路径。前五项和带 `--real-film` 的项目需要可用的原生 Lite 设备。第一项可在末尾追加 `-- --reference "/path/to/previous/vendor/spektrafilm"` 对照旧版原生库，目录内须保留查找表和着色器。最后三项仅在本地使用可读取的 RAW，临时拷贝在结束后清除。
 
 ```sh
 blender -b --offline-mode --python-exit-code 1 -P tests/film_export_session.py
@@ -136,7 +187,14 @@ blender -b --offline-mode --python-exit-code 1 -P tests/export_failed_selection.
 blender -b --offline-mode --python-exit-code 1 -P tests/raw_preview_resize.py
 blender -b --offline-mode --python-exit-code 1 -P tests/batch_export_format.py -- --installed
 blender -b --offline-mode --python-exit-code 1 -P tests/batch_export_stress.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_interactive.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/low_memory_export.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/export_resume.py
+blender -b --offline-mode --python-exit-code 1 -P tests/developer_meter_controls.py
+blender -b --offline-mode --python-exit-code 1 -P tests/smart_exposure.py
+blender -b --offline-mode --python-exit-code 1 -P tests/smart_exposure_raw.py -- "/path/to/photo.dng" --check-resume
 blender -b --offline-mode --python-exit-code 1 -P tests/retouch_raw_export.py -- "/path/to/photo.ARW"
+blender -b --offline-mode --python-exit-code 1 -P tests/retouch_raw_export.py -- "/path/to/photo.ARW" --low-memory
 ```
 
 原生实验的头文件来自 `blender_raw/vendor/spektrafilm/core-source.tar.gz` 中的 `src/SpektraAppBridge.h`。使用 C++17 编译 [renderer_lifetime.cpp](../tests/renderer_lifetime.cpp) 并链接同目录下该平台的随包库。默认测试改变输入亮度、分辨率与胶片，追加 `--legacy-ev` 可单独检查旧接口的曝光参数。

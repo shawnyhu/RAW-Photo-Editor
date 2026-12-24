@@ -14,6 +14,14 @@ In the Photo Workspace image viewer, press **N**, open **Editor**, and choose **
 
 New Photo Workspaces start with **Overlays → Guides → Grid** off. Turn it on there to save a different choice with the project.
 
+### Smart Exposure
+
+In **Raw Developer → Auto Exposure**, click **Smart Exposure** directly, even with **As Shot** on. The meter shows the reason for its decision and the exposure offset. **Exposure** remains a separate adjustment. Set it to 0 EV to see the meter alone. Choose a different meter or turn **As Shot** back on to leave Smart mode.
+
+Smart measures up to 96 regions of the developed RAW. Detail, local contrast and color help identify important areas, including subjects away from the center. The offline portrait models give more weight to confirmed faces. Groups are metered together. A bright area in any color channel can reduce the lift, while tiny reflections have little effect. The meter also accounts for bright, low-contrast scenes and dark scenes with a few lights. If face detection is unavailable, the matrix meter still works.
+
+The result is one exposure adjustment in stops across the frame. It cannot restore detail lost in the original capture. A backlit face can still require a tradeoff with bright surroundings. Film, grading and display settings downstream can also change the final brightness. Analysis runs in the background while editing. The full-resolution export measures the developed original again, so small faces and highlights can change the reading slightly. For a closer check, select **Full**.
+
 ## Crop and perspective
 
 Add **Crop & Perspective** near the end of the effect stack to frame the finished image.
@@ -32,6 +40,8 @@ Press **Enter** to apply or **Esc** to discard the current drag session. Each ap
 
 **Spektrafilm Lite** uses the bundled film engine. Choose a film and print stock, adjust the look, then open **Presets → Save Current as Preset** and give it a name. On any Lite node, click the name in **Presets** to apply the look. The pencil renames an entry and the × deletes it from the library. Applying a look keeps the destination node's Live Preview setting. Projects retain the applied settings even if you later delete the preset.
 
+With **Live Preview** on, Lite can keep its renderer ready for the next change. Rapid adjustments can temporarily use a 640 px long edge. About 350 ms after edits stop, Lite queues a fresh render at your selected preview resolution. Rendering time depends on the device and effect stack. Saving and exporting exclude temporary drafts. The preview worker closes after about 25 seconds of inactivity.
+
 Presets are shared across projects and Blender versions for the current OS user. For backup or transfer to another computer, copy the **Spektrafilm Lite** folder. On macOS it is in `~/Library/Application Support/Blender/RAW Photo Editor/`. On Windows it is in `%APPDATA%\Blender Foundation\Blender\RAW Photo Editor\`.
 
 **Presets** stores your own complete looks. Adjust a node and choose **Save Current as Preset**; apply, rename or delete saved looks in this menu. The four creative looks bundled in beta.5 have been removed. Personal copies with the same names remain in your library, and older projects retain their saved settings.
@@ -46,7 +56,7 @@ The film controls also include **RGB to Raw** (Hanatos 2026, Hanatos 2025 or Mal
 
 ### Opening projects with Spektrafilm OFX
 
-The 1.3 beta runs without a system OpenFX plugin. It bypasses old Spektrafilm OFX nodes in editable compositor groups when a file opens. Previous settings and links stay in the project. An old effect card may still appear in the stack. Leave the missing node muted so its input passes through. Inspect any linked, read-only groups in their source files.
+Version 1.3 runs without a system OpenFX plugin. It bypasses old Spektrafilm OFX nodes in editable compositor groups when a file opens. Previous settings and links stay in the project. An old effect card may still appear in the stack. Leave the missing node muted so its input passes through. Inspect any linked, read-only groups in their source files.
 
 **Keep a copy of the original before saving.** To reproduce its exact look, open the original in [1.2.1](https://github.com/shawnyhu/RAW-Photo-Editor/releases/tag/v1.2.1) with the same external plugin and settings. If you saved a bypassed copy, unmute the old node in 1.2.1. To move to Lite, add **Spektrafilm Lite** at the same stage, rebuild the look and compare a test export. OFX presets, plugin-specific controls and LUT export have no automatic conversion.
 
@@ -61,6 +71,14 @@ Add **Custom Compositor** for masks, blends and additional image inputs. Effects
 Right-click a source thumbnail and choose **Copy Adjustments**. Select the destination photos and choose **Paste Adjustments**. Each destination keeps its original. One Undo restores the batch.
 
 The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers decode full-resolution originals independently of preview caches.
+
+**Low Memory Export** limits Blender worker threads to two. In compatible scenes that use an independent RAW Reader, it also skips the unused 3D pass. Other scenes keep their normal rendering path. It preserves dimensions, precision, effects and encoding settings. Allow extra time for large batches.
+
+To protect a long batch, enable **Keep Recovery Snapshot** when starting the export. This saves a local project copy under `RawPhotoEditorExports` in Blender's user data directory. It can contain embedded originals and other private data. Allow space for the copy. Projects with active custom **File Output** nodes need a normal export because those nodes write separate files outside the batch.
+
+After an interruption or failure, open **Photo Gallery → Resume Export** in the same Blender and extension versions. The worker uses the original settings and folder. Keep linked originals, profiles and LUTs available and unchanged. The worker skips completed entries and protects any existing destination, even if the first run allowed overwriting. Check the saved files if a name was already occupied. To use edited settings, start a new export.
+
+Successful completion removes the snapshot. **Discard Snapshot** removes the recovery copy and its progress records without deleting the original photos or exported files.
 
 After a partial export, use **Select Failed Exports** below the Gallery status to replace the current selection with visible photos that reported errors. Clear filters first if you want every failed photo. This button only changes the selection. Fix missing originals or output settings, check **Overwrite Existing Files**, then use **Export** again. Undo restores the previous selection. A metadata warning on a saved photo, an unfinished item at cancellation and photos from a different project are excluded.
 

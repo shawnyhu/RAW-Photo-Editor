@@ -1,19 +1,28 @@
 # Changelog
 
-## 1.3.0-beta.3 — Unreleased
+## 1.3.0 — 2026-12-24
+
+### Smart Exposure, interactive previews and export options
+
+- Click **Smart Exposure** in Raw Developer to meter the scene with up to 96 zones, offline face detection and highlight protection. Manual exposure compensation and existing metering choices are preserved.
+- Spektrafilm Lite keeps a preview worker ready between edits. During repeated adjustments it can show a temporary 640 px preview, then automatically refresh at the selected preview resolution.
+- Enable **Low Memory Export** for large photos. It limits worker threads and skips unused 3D rendering in compatible scenes. Full pixel dimensions, color settings and file quality are preserved. Exports can take longer.
+- Enable **Keep Recovery Snapshot** to resume cancelled, interrupted or failed exports from the Photo Gallery after restarting Blender. Recovery preserves existing files. The local snapshot can contain embedded originals. It stays on disk until completion or explicit removal.
+
+### Batch rendering and Retouch
 
 - Reuse the native Lite renderer during batch exports with matching dimensions, settings and frame. Release temporary GPU buffers after each image. Opening the node menu now checks Metal or Vulkan support without compiling all rendering pipelines.
 - Reduce full-resolution Retouch memory use when whitening is off and the internal graph is unchanged. Reuse the white balance preview for automatic and sampled RAW development when the crop matches.
 - Use **Select Failed Exports** in the Gallery to select visible photos that failed in the last batch. Review filenames and overwrite settings before exporting again.
 - Label exports that finish after switching projects and clean up stalled preview decoders when closing a file.
 
-## 1.3.0-beta.2 — Unreleased
+### RAW processing and reliability
 
 - Accelerated RAW highlight recovery and reduced temporary memory used to pass large images to Spektrafilm Lite. Unsupported image dimensions are checked before reading the full frame.
 - Fixed stale Film previews after removing a cached image. Live previews regenerate the image and paused previews show their input.
 - Cancelling a preview or batch export now cleans up intermediate renders. The export worker releases decoded image buffers after failed items as well as successful ones.
 
-## 1.3.0-beta.1 — Unreleased
+### Migration from Spektrafilm OFX
 
 - Removed the Spektrafilm OFX node, OpenFX host, plugin folder preferences and external renderer. **Spektrafilm Lite** retains its bundled renderer, film stocks and personal presets.
 - Older editable projects open with OFX nodes bypassed. Their saved settings and connections remain available. Keep the original project and use [1.2.1](https://github.com/shawnyhu/RAW-Photo-Editor/releases/tag/v1.2.1) with the original plugin to reproduce its appearance.

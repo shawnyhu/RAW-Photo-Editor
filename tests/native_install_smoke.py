@@ -1,4 +1,5 @@
 """Smoke test the installed ZIP, never the checkout on sys.path."""
+import os, tomllib
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +15,10 @@ from bl_ext.user_default.raw_photo_editor import catalog, compositor, native_eff
 
 assert 'bl_ext.user_default.raw_photo_editor' in bpy.context.preferences.addons
 runtime = Path(spektrafilm_engine.__file__).parent / 'vendor' / 'spektrafilm'
+manifest = runtime.parents[1] / 'blender_manifest.toml'
+version = tomllib.loads(manifest.read_text(encoding='utf8'))['version']
+print('INSTALLED_EXTENSION', version, manifest, flush=True)
+assert version == os.environ.get('EXPECT_VERSION', '1.3.0')
 library = runtime / ('photo_film.dll' if sys.platform == 'win32' else 'libphoto_film.dylib')
 assert library.is_file() and library.stat().st_size > 0, library
 # Hosted CI can verify the installer and CPU compositor without a graphics device.

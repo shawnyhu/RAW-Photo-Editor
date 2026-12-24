@@ -305,3 +305,19 @@ macOS 15 的 SDK 首次编译失败，原生 GPU 诊断在运行时检查了系�
 [实际渲染验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51614466321)从 d4fed76 还原与本地构建相同的 `c7b3fe14a958cf2f3045a9d7539616caa45f72b9810fa24b0e842ab3dd112b58` 安装包，在 Blender 5.3.0、Windows Server 2025 x64 软件 Vulkan 和 macOS 26.7.3 arm64 Metal 上通过原生胶片验证。两端分别检查尺寸切换、不同输入、黑白、反转、颗粒、光晕、错误恢复以及后台 DNG 经 Lite 到 EXR 的完整路径。15 组原生对照相对各自的旧版没有像素差异。未实测用户的消费级独显，也未在托管机使用私人照片。
 
 同包的 Windows 和 Mac 各通过 5 项胶片专项及 17 项综合测试。因托管机排队超时，[Mac 综合回归](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51617187273/job/159543936173)改用 macOS 15.8.3 的 Apple Silicon 机器，成功后取消了仍在排队的 macOS 26 重试。验收以[详细报告](render-audit.md)中的四个独立任务和相同 SHA-256 为准。未发布此测试版本。
+
+## 1.3.0-beta.4 · 2026-12-24 · 智能测光、胶片交互、低内存和恢复
+
+[Smart Exposure](../blender_raw/smart_exposure.py) 解决暗背景与大面积亮墙同框时传统模式过度提亮的问题。从线性显影结果分块读取，按面积平均到最长边 1024 的分析图，最多分 96 区。单点抽样会随细条纹相位改变，硬百分位会在亮区面积跨过阈值时跳变，故对亮度排名区间取平均。高光保护按最亮通道和实际可用提亮上限计算。低照度、明亮低反差画面和逆光人物分开处理。沿用已有 YuNet 和人脸网格模型，按有效面积平滑调整群体影响力，不保存人脸几何，不增加网络请求或模型依赖。
+
+[交互测光](../blender_raw/smart_preview.py) 串行异步运行。写入前确认节点、输入与当前模式，损坏的输入或删除私有组不会阻断任务定时器。失败时清零旧自动偏移，保留手动补偿。SMART 使用新枚举值 8，旧选项编号与默认 As Shot 不变。导出按全尺寸重新测光，仅更新 Meter Offset。原始 DNG 的 Global、Center-Weighted、Smart 读数依次为 +1.78、+1.76、+0.54 EV，对应成片任一通道饱和占比为 19.79%、19.53%、1.45%。详见[实拍审查](render-audit.md#实拍测光)。
+
+[Lite 交互预览](../blender_raw/film_preview.py) 使用独立短时 Blender 子进程。稳定输入可复用抓取，连续编辑最多使用 640 像素长边草稿，停止约 350 ms 后排入原预览尺寸渲染。保存、撤销及停用时撤回草稿。单独的原生预览接口允许同一帧与尺寸下更新配方，批量导出仍要求配方匹配。上游变动、重新抓取、黑白切换和损坏输入的测试见 [film_interactive.py](../tests/film_interactive.py)。[Mac 原生构建](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51619432795)校验了 arm64 架构和签名。dylib 和 DLL 的 SHA-256 分别是 `219a75209c678aadc475874f7db051d0fa5ba6f569e5cac5ea5f27fbe82d8821` 和 `94705c56339ec6eb557de235f757e7b9a8089a85ca9240c8c408baf73d9998f6`。原生源码、变更说明与入口声明随包保留。
+
+[低内存选项](../blender_raw/export_memory.py) 限制导出线程，检查独立 Reader 和渲染层依赖后省略无用三维渲染。7008×4672 Natural Retouch 实测平均峰值 RSS 减少 851.5 MiB，耗时增加约 5.2 秒，四次完整 RGB32 像素摘要相同。此项默认关闭。
+
+[恢复快照](../blender_raw/export_recovery.py) 由用户逐批开启，使用 Blender 用户数据目录、系统文件锁、版本检查、链接输入签名和逐次追加的日志。显式恢复只补缺失项，已有目标受保护。写出全部失败时也保留快照。主动启用 File Output 的自定义图须先停用这些额外输出或使用普通导出，防止恢复时绕开主文件的覆盖保护。工程副本可能含私人素材，完成或丢弃时清理。Linux 测试副本通过 23 项回归，另用实拍 DNG 中断低内存导出、修改当前曝光并恢复，全部 RGB16 像素与常规 Smart 导出相同。
+
+[同包验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51622300142)使用验证提交 b033d25，安装包 SHA-256 为 `b42e19ed6690eb3fc9062ec010c61ed0b1def21f250597e4fdbd583a07a1d9b5`。Windows Server 2025 x64 软件 Vulkan 和 macOS 26.7.3 Apple Silicon Metal 在 Blender 5.3.0 分别通过 6 项胶片专项。两端各自与旧库 15 次对照、高清预览与独立单帧 6 次对照的最大差均为 0。冷启动成本仍高，Mac 首次草稿用时 5.94 秒，复用后为 0.26 秒。Windows 另通过 22 项综合测试，详见[渲染与稳定性审查](render-audit.md#综合回归)。此测试版本未发布。
+
+Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未获分配机器，GitHub 报告 arm64 托管机容量不足。已通过的 6 项 Mac 原生渲染与该队列分开记录。仍须使用相同 SHA-256 补测 Mac 综合路径，具体项目见[验证脚本](https://github.com/shawnyhu/RAW-Photo-Editor/blob/b033d25/run_cases.py)。

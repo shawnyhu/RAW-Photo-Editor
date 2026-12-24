@@ -4,8 +4,11 @@
 blender -b --offline-mode --python-exit-code 1 -P tests/smart_exposure_raw.py -- photo.dng [--export]
 SMART_RAW counts excursions above linear 1 before the display transform. With
 --export, SMART_PNG counts saturated pixels in actual temporary 16-bit exports.
+Use --check-resume with a full-size RAW in a disposable Blender profile to
+also interrupt a low-memory export and compare every recovered RGB value.
 """
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -40,7 +43,7 @@ def compare(source, path, preview):
               flush=True)
 
 
-def render(source, directory):
+def render(source, directory, check_resume):
     import bpy
     from bl_ext.user_default.raw_photo_editor import catalog, compositor, jobs, scene_pipeline
 
@@ -55,40 +58,69 @@ def render(source, directory):
     settings = scene.render.image_settings
     settings.file_format, settings.color_depth, settings.color_mode = 'PNG', '16', 'RGB'
     settings.compression = 5
-    for mode in ('AS_SHOT', 'GLOBAL', 'CENTER', 'SMART'):
-        node.auto_exposure = mode
+    modes = ['AS_SHOT', 'GLOBAL', 'CENTER', 'SMART']
+    if check_resume:
+        modes.append('RECOVERED')
+    for mode in modes:
+        recovering = mode == 'RECOVERED'
+        node.auto_exposure = 'SMART' if recovering else mode
         out = directory / mode
         deadline = time.monotonic() + 600
+        snapshot = None
         try:
-            jobs.start_export(bpy.context, [photo], out)
+            jobs.start_export(bpy.context, [photo], out, low_memory=recovering, keep_recovery=recovering)
+            if recovering:
+                job = jobs._export
+                snapshot = job.checkpoint
+                while not job.activity and job.process.poll() is None:
+                    assert time.monotonic() < deadline
+                    jobs._poll_export()
+                    time.sleep(.01)
+                assert job.activity, 'Choose a larger RAW so development can be interrupted'
+                job.process.kill()
+                job.process.wait(timeout=30)
+                jobs._poll_export()
+                assert snapshot.exists() and not (out/'photo.png').exists()
+                node.auto_exposure, node.exposure = 'GLOBAL', 2.
+                jobs.resume_export(snapshot.name)
             while jobs.export_running():
                 assert time.monotonic() < deadline, jobs.export_status()
                 jobs._poll_export()
                 time.sleep(.05)
             assert not jobs.export_details(), jobs.export_details()
+            assert not snapshot or not snapshot.exists()
         finally:
             jobs.cancel_export()
+            if snapshot and snapshot.exists():
+                jobs.discard_export(snapshot.name)
         with closing(oiio.ImageInput.open(str(out/'photo.png'))) as reader:
             spec = reader.spec()
             assert spec.nchannels == 3 and str(spec.format) == 'uint16'
             any_clip = white = 0
+            digest = hashlib.sha256()
             for y in range(0, spec.height, 64):
                 rows = reader.read_scanlines(0, 0, y, min(y+64, spec.height), 0, 0, 3, oiio.UINT16)
+                digest.update(memoryview(rows))
                 full = rows == 65535
                 any_clip += int(np.count_nonzero(full.any(axis=-1)))
                 white += int(np.count_nonzero(full.all(axis=-1)))
             scale = 100./(spec.height*spec.width)
+            if mode == 'SMART':
+                reference = (spec.width, spec.height, digest.hexdigest())
+            if recovering:
+                assert reference == (spec.width, spec.height, digest.hexdigest())
+                print('PASS recovered low-memory Smart RGB16', digest.hexdigest(), flush=True)
             print('SMART_PNG', json.dumps(dict(mode=mode, size=[spec.width, spec.height],
                   view=scene.view_settings.view_transform, display=scene.display_settings.display_device,
                   any_channel_percent=any_clip*scale, white_percent=white*scale)), flush=True)
 
 
 args = sys.argv[sys.argv.index('--')+1:]
-for filename in (arg for arg in args if arg != '--export'):
+for filename in (arg for arg in args if arg not in ('--export', '--check-resume')):
     with TemporaryDirectory() as directory:
         for preview in (True, False):
             path = Path(directory) / f'{int(preview)}.exr'
             compare(Path(filename).resolve(), path, preview)
             path.unlink()
-        if '--export' in args:
-            render(Path(filename).resolve(), Path(directory))
+        if '--export' in args or '--check-resume' in args:
+            render(Path(filename).resolve(), Path(directory), '--check-resume' in args)

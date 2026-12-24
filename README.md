@@ -11,10 +11,11 @@ For development on a new machine, start with the [developer handoff / 开发交�
 ## Workflow
 
 - **Develop RAW files.** Set white balance and exposure, or load a camera profile. Work with smaller previews and export from the full-resolution original. For Sony α7 V Compressed (HQ) ARW files, choose **LibRaw**.
+- **Meter the scene.** [Smart Exposure](docs/workflow.md#smart-exposure) considers local contrast, faces and bright areas in a single click. Analysis runs offline.
 - **Crop and correct perspective.** Straighten to a fixed aspect ratio, place guides along architectural edges, or use automatic line detection.
 - **Retouch portraits.** [Select face and body skin](docs/workflow.md#retouch), choose individual faces and [paint mask corrections](docs/workflow.md#edit-skin-mask). Soften blemishes and under-eye shadows, control texture and balance skin tones.
 - **Build a look.** Pair film and print stocks in Spektrafilm Lite, then use Blender’s compositor for masks and blends. Lite runs entirely from the installed extension.
-- **Edit a series.** Copy adjustments between selected photos and batch-export the results.
+- **Edit a series.** Copy adjustments between selected photos and batch-export the results. Optionally [limit memory use or save a recovery snapshot](docs/workflow.md#copy-save-and-export).
 
 ## Installation
 
@@ -22,7 +23,7 @@ Requires **Blender 5.3 or later** on **Windows x64** or **macOS 14 or later on A
 
 If you used the earlier `blender_raw` extension, disable it in **Preferences → Add-ons** before enabling `raw_photo_editor`. Set any custom add-on preferences again in the new entry.
 
-**Opening an older project?** The 1.3 beta bypasses retired Spektrafilm OFX nodes in editable groups. Keep a copy of the original project. [Read the migration notes](docs/workflow.md#opening-projects-with-spektrafilm-ofx) before saving or exporting.
+**Opening an older project?** Version 1.3 bypasses retired Spektrafilm OFX nodes in editable groups. Keep a copy of the original project. [Read the migration notes](docs/workflow.md#opening-projects-with-spektrafilm-ofx) before saving or exporting.
 
 ## Build from source
 
