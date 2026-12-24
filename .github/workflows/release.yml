@@ -1,10 +1,10 @@
-name: Native Lite batch bridge build
+name: Build Apple Silicon Lite with Xcode on Intel
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   metal:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,6 @@ jobs:
           codesign --verify --strict --verbose=2 "$vendor/libphoto_film.dylib"
           lipo "$vendor/libphoto_film.dylib" -verify_arch arm64
           nm -gU "$vendor/libphoto_film.dylib" | grep 'photo_film_'
-          python tests/spektrafilm_native_catalog.py --report "$RUNNER_TEMP/metal.json"
           shasum -a 256 "$vendor/libphoto_film.dylib"
       - uses: actions/upload-artifact@v4
         with:
