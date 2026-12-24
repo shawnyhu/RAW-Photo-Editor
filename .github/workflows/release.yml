@@ -1,9 +1,9 @@
-name: RAW Photo Editor 1.3.0-beta.3 installed render validation
+name: RAW Photo Editor 1.3.0-beta.4 installed render validation
 on: workflow_dispatch
 permissions:
   contents: read
 env:
-  INSTALLER_SHA256: c7b3fe14a958cf2f3045a9d7539616caa45f72b9810fa24b0e842ab3dd112b58
+  INSTALLER_SHA256: c216ef325a7cc7066e148978c96fa062b832d510073b93f1085e5346383de0ad
 jobs:
   recover:
     runs-on: ubuntu-24.04
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2025]
+        os: [macos-15, windows-2025]
         suite: [film, pipeline]
     env:
       SUITE: ${{ matrix.suite }}

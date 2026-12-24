@@ -13,7 +13,7 @@ import time
 
 import bpy
 from bpy.app.handlers import persistent
-from . import catalog
+from . import catalog, export_recovery
 
 
 _pending = OrderedDict()
@@ -37,6 +37,8 @@ class _ExportJob:
     results: list = field(default_factory=list)
     activity: str = ""
     same_project: bool = True
+    checkpoint: Path | None = None
+    protected: int = 0
 
     def read_updates(self):
         # A worker appends newline-terminated events. Retry an incomplete line
@@ -85,6 +87,8 @@ def _start(req, blender=False):
         if blender:
             args = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec",
                     "--python-exit-code", "11", "--python", _worker, "--", str(request_file)]
+            if req.get("low_memory"):
+                args[4:4] = ["--threads", "2"]
         else:
             # Blender exposes its bundled interpreter, including its versioned
             # filename under Blender.app/Contents/Resources on macOS.
@@ -256,6 +260,7 @@ def _schedule_previews():
 
 
 def tick():
+    from . import smart_preview
     _poll_export()
     for key, (process, scratch, req) in list(_active.items()):
         if process.poll() is None:
@@ -280,7 +285,8 @@ def tick():
             scratch.cleanup()
         redraw()
     _schedule_previews()
-    return 0.12 if _pending or _thumbnails or _active or _export else 0.5
+    analyzing = smart_preview.tick()
+    return 0.12 if analyzing or _pending or _thumbnails or _active or _export else 0.5
 
 
 def export_status():
@@ -353,8 +359,8 @@ def _export_bindings(photos, library):
     return bindings
 
 
-def start_export(context, photos, directory, fmt="", *, output_settings_scene=None):
-    global _export, _summary
+def start_export(context, photos, directory, fmt="", *, output_settings_scene=None, low_memory=False,
+                 keep_recovery=False):
     from . import compositor, naming
     if _export:
         raise RuntimeError("An export is already running")
@@ -389,24 +395,67 @@ def start_export(context, photos, directory, fmt="", *, output_settings_scene=No
     if not items:
         raise ValueError("Select at least one photo to export")
     bindings = _export_bindings(photos, library)
-    with ExitStack() as cleanup:
-        folder = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-export-")))
-        snapshot = str(folder / "gallery.blend")
+    request = dict(format_override=fmt, low_memory=low_memory, items=items, bindings=bindings,
+                   output_settings_scene=output_settings_scene.name if output_settings_scene else "")
+    checkpoint = None
+    try:
+        with ExitStack() as cleanup:
+            if keep_recovery:
+                checkpoint = export_recovery.create(cleanup)
+            _launch_export(cleanup, directory, request, overwrite, checkpoint)
+    except Exception:
+        if checkpoint:
+            export_recovery.clear(checkpoint)
+        raise
+    redraw()
+
+
+def _launch_export(cleanup, directory, request, overwrite, checkpoint, *, resume=False,
+                   same_project=True, protected=0):
+    global _export, _summary
+    scratch = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-export-")))
+    folder = checkpoint or scratch
+    snapshot = str(folder / "gallery.blend")
+    if not resume:
         if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
             raise RuntimeError("Could not save an export snapshot")
-        report = folder / "report.jsonl"
-        # Only the parent can clean up after a killed worker. Keep partial outputs
-        # on the destination volume for atomic publication, away from saved files.
-        staging = cleanup.enter_context(tempfile.TemporaryDirectory(dir=directory, prefix=".photo-editor-"))
-        req = dict(mode="export", package=__package__, format_override=fmt,
-                   output_settings_scene=output_settings_scene.name if output_settings_scene else "",
-                   items=items, bindings=bindings, overwrite=overwrite,
-                   snapshot=snapshot, report=str(report), staging=staging)
-        proc, proc_dir = _start(req, blender=True)
-        cleanup.callback(proc_dir.cleanup)
-        _export = _ExportJob(proc, proc_dir, cleanup.pop_all(), report, len(items))
+        if checkpoint:
+            export_recovery.save(checkpoint, directory, request)
+    report = export_recovery.new_report(checkpoint) if checkpoint else folder / "report.jsonl"
+    # Only the parent can clean up after a killed worker. Keep partial outputs
+    # on the destination volume for atomic publication, away from saved files.
+    staging = cleanup.enter_context(tempfile.TemporaryDirectory(dir=directory, prefix=".photo-editor-"))
+    req = dict(request, mode="export", package=__package__, overwrite=overwrite,
+               snapshot=snapshot, report=str(report), staging=staging, scratch=str(scratch),
+               keep_recovery=bool(checkpoint))
+    proc, proc_dir = _start(req, blender=True)
+    cleanup.callback(proc_dir.cleanup)
+    total = len(request["items"])
+    _export = _ExportJob(proc, proc_dir, cleanup.pop_all(), report, total,
+                         checkpoint=checkpoint, same_project=same_project, protected=protected)
     _clear_export_report()
-    _summary = f"Exporting 0 / {len(items)}"
+    _summary = f"Exporting 0 / {total}"
+
+
+def resume_export(key):
+    if _export:
+        raise RuntimeError("An export is already running")
+    with ExitStack() as cleanup:
+        folder = export_recovery.claim(cleanup, key)
+        request, directory, same_project, protected = export_recovery.remaining(folder)
+        _launch_export(cleanup, directory, request, False, folder, resume=True,
+                       same_project=same_project, protected=protected)
+    redraw()
+    return len(request["items"]), protected
+
+
+def discard_export(key):
+    if _export:
+        raise RuntimeError("An export is already running")
+    with ExitStack() as cleanup:
+        folder = export_recovery.claim(cleanup, key)
+        export_recovery.retire(folder)
+    export_recovery.clear(folder)
     redraw()
 
 
@@ -430,7 +479,17 @@ def _poll_export(cancel=False):
         _terminate_worker(proc)
     # Check exit first. Once the worker has exited its final report is complete.
     running = proc.poll() is None
-    job.read_updates()
+    try:
+        job.read_updates()
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        if running:
+            _terminate_worker(proc)
+        _summary = "Export stopped. Cannot read the progress report."
+        _details = [str(error)]
+        _export = None
+        job.cleanup.close()
+        redraw()
+        return
     records = job.results
     prefix = "" if job.same_project else "Previous project · "
     if running:
@@ -456,9 +515,20 @@ def _poll_export(cancel=False):
         _summary = f"Export complete. {success} saved, {len(failed)} failed."
         if len(_details) > len(failed):
             _summary += f" {len(_details) - len(failed)} metadata warnings."
+    if job.protected:
+        _summary += f" Existing files kept ({job.protected})."
     _summary = prefix + _summary
     _export = None
-    job.cleanup.close()
+    complete = job.checkpoint and len(records) == total
+    try:
+        with job.cleanup:
+            if complete:
+                export_recovery.retire(job.checkpoint)
+        if complete:
+            export_recovery.clear(job.checkpoint)
+    except (OSError, ValueError) as error:
+        # A missing checkpoint or locked staging file must not stop the UI timer.
+        _details.append(f"Could not clear export files: {error}")
     redraw()
 
 
@@ -469,6 +539,8 @@ def cancel_export():
 def stop_previews(photo_uids=None):
     """Stop thumbnail/develop work for removed photos, or all previews on file load."""
     if photo_uids is None:
+        from . import smart_preview
+        smart_preview.stop()
         _thumbnails.clear()
     else:
         for uid in photo_uids:
@@ -492,6 +564,7 @@ def _after_load(_):
     if _export is not None:
         _export.same_project = False
     _clear_export_report()
+    export_recovery.entries.cache_clear()
     _initialize_catalog()
 
 
@@ -529,4 +602,5 @@ def unregister():
         bpy.app.handlers.load_post.remove(_after_load)
     stop_previews()
     cancel_export()
+    export_recovery.entries.cache_clear()
     _clear_export_report()

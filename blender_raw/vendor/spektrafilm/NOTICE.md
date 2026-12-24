@@ -45,6 +45,11 @@ The updated `windows.patch` validates the Vulkan device, tables and SPIR-V
 headers. Both defer pipeline creation to the render worker. The upstream source archives,
 shaders, data sets and their licenses are unchanged.
 
+On December 24, 2026, RAW Photo Editor added the separate
+`photo_film_render_preview` entry point in `photo_bridge.mm` and `photo_film.def`.
+An isolated preview worker may reuse compiled pipelines between recipes for the
+same size and frame. Export sessions retain their original recipe checks.
+
 Additional colour film and motion-picture print stocks come from
 [Negs by Noah Haasis](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551/data).
 Their profiles and calibration data are CC BY-SA 4.0. They include work by Noah

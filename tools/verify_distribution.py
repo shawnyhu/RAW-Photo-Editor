@@ -125,7 +125,7 @@ def verify_lite(package):
     for name in ("photo_film.dll", "libphoto_film.dylib"):
         library = package.read(root + name)
         for symbol in ("photo_film_probe", "photo_film_render_parameters",
-                       "photo_film_render_batch", "photo_film_batch_end"):
+                       "photo_film_render_batch", "photo_film_render_preview", "photo_film_batch_end"):
             assert symbol.encode() + b"\0" in library, f"{name} missing {symbol}"
     archives = {
         "core-source.tar.gz": {"LICENSE.txt", "Legal/THIRD_PARTY_NOTICES.txt",

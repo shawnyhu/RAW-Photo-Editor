@@ -78,6 +78,7 @@ def _library():
         lib.photo_film_probe.argtypes = [ct.c_char_p, ct.c_size_t]
         lib.photo_film_probe.restype = ct.c_int
         render_batch = lib.photo_film_render_batch
+        render_preview = lib.photo_film_render_preview
         end_batch = lib.photo_film_batch_end
     except OSError as error:
         raise RuntimeError(f"Cannot load Spektrafilm: {error}") from error
@@ -94,8 +95,9 @@ def _library():
     render_params.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int, ct.c_int,
                               ct.POINTER(_Parameter), ct.c_size_t, ct.c_double, ct.c_char_p, ct.c_size_t]
     render_params.restype = ct.c_int
-    render_batch.argtypes = [ct.POINTER(ct.c_void_p), *render_params.argtypes]
-    render_batch.restype = ct.c_int
+    for fn in (render_batch, render_preview):
+        fn.argtypes = [ct.POINTER(ct.c_void_p), *render_params.argtypes]
+        fn.restype = ct.c_int
     end_batch.argtypes, end_batch.restype = [ct.c_void_p], None
     return lib
 
@@ -130,16 +132,19 @@ def backend_error():
     return ""
 
 
-_batch = ContextVar("film_export_batch", default=None)
+_batch = ContextVar("film_render_batch", default=None)
 
 
 class _Batch:
-    """One lazily allocated native renderer in a serial export worker."""
+    """A lazy renderer, optionally paired with a separate interactive draft."""
     def __init__(self):
         self.handle = ct.c_void_p()
         self.created = self.reused = 0
+        self.draft = None
 
     def reset(self):
+        if self.draft is not None:
+            self.draft.reset()
         if self.handle.value:
             _library().photo_film_batch_end(self.handle)
             self.handle.value = None
@@ -155,6 +160,14 @@ def export_session():
     finally:
         _batch.reset(token)
         batch.reset()
+
+
+@contextmanager
+def preview_session():
+    """Isolated worker only. Keep separate renderers for draft and settled sizes."""
+    with export_session() as batch:
+        batch.draft = _Batch()
+        yield batch
 
 
 @lru_cache(maxsize=1)
@@ -340,7 +353,8 @@ def render(rgb, **recipe):
 
 
 def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
-                grain=False, grain_model=None, halation=False, frame=0.0, effects=None, parameters=None):
+                grain=False, grain_model=None, halation=False, frame=0.0, effects=None, parameters=None,
+                _draft=False):
     """Native buffers contain contiguous float32, straight RGB and an opaque fourth channel."""
     height, width = _frame_size(rgba, 4)
     if rgba.dtype != np.float32 or not rgba.flags.c_contiguous:
@@ -390,7 +404,13 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
     if batch is None:
         status = _library().photo_film_render_parameters(*args)
     else:
-        status = _library().photo_film_render_batch(ct.byref(batch.handle), *args)
+        if batch.draft is not None:
+            fn = _library().photo_film_render_preview
+            if _draft:
+                batch = batch.draft
+        else:
+            fn = _library().photo_film_render_batch
+        status = fn(ct.byref(batch.handle), *args)
         batch.created += status == 1
         batch.reused += status == 2
     if not status:

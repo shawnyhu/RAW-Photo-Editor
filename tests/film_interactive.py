@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the installed extension's disposable draft and persistent Lite worker.
+
+Add -- --real-film to render using native Metal/Vulkan and compare to single frames.
+"""
+from contextlib import closing, nullcontext
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import bpy
+import numpy as np
+import OpenImageIO as oiio
+from bl_ext.user_default.raw_photo_editor import (
+    film_backend, film_node, film_preview as preview, spektrafilm_engine as engine)
+
+
+def add_effect(scene, name, kind, has_input=True):
+    tree = bpy.data.node_groups.new(name, 'CompositorNodeTree')
+    if has_input:
+        tree.interface.new_socket(name='Image', in_out='INPUT', socket_type='NodeSocketColor')
+    tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+    node = tree.nodes.new(kind)
+    if has_input:
+        tree.links.new(tree.nodes.new('NodeGroupInput').outputs[0], node.inputs['Image'])
+    tree.links.new(node.outputs['Image'], tree.nodes.new('NodeGroupOutput').inputs[0])
+    scene.compositor_effects.new(name).node_group = tree
+    return node
+
+
+def read(path):
+    with closing(oiio.ImageInput.open(str(path))) as reader:
+        return reader.read_image(format=oiio.FLOAT)
+
+
+def draft_check(folder, source, scene, film):
+    key = preview._key(film)
+    with patch.object(engine, 'render_rgba', side_effect=lambda pixels, **kw: pixels):
+        size = film_backend.process(source, folder/'result.exr', {}, draft=True)
+    assert size == (800, 128)
+    assert read(folder/'result.exr').shape == (102, 640, 4)
+    previous = bpy.data.images.new('Settled', width=800, height=128, float_buffer=True)
+    film_node.apply_result(film, previous)
+    node_key = preview._stamp_key(film)
+    film[node_key] = 'settled'
+    job = preview.PreviewJob(key, None, None, SimpleNamespace(name=str(folder)))
+    preview._show_draft(film, job, size)
+    draft = preview._result_image(film)
+    assert draft != previous and tuple(draft.size) == size
+    assert 'photo_editor_decode_cache' not in draft and film[node_key] == 'settled'
+    preview._restore_drafts()
+    assert preview._result_image(film) == previous
+    preview._show_draft(film, job, size)
+    film.live_preview = False
+    assert preview._result_image(film) == previous
+    film.live_preview = True
+    assert preview._input_key(scene, film)
+    preview._stop()
+    print('PASS 640px draft, original canvas, save and pause restore settled cache', flush=True)
+
+
+def scheduler_check(scene, film, exposure):
+    key = preview._key(film)
+    active = {key: (scene, film, ())}
+    preview._seen[key] = preview._signature(film, scene)[0]
+    # Developer EV and ordinary upstream compositor adjustments notify Film
+    # through the input signature, with no call to Film's request callback.
+    with (patch.object(preview, '_active_nodes', return_value=active),
+          patch.object(preview, '_start', return_value=None) as start,
+          patch.object(preview, 'time') as clock):
+        clock.monotonic.return_value = 20.
+        exposure.inputs['Exposure'].default_value = .1
+        preview._tick()
+        assert not start.called and key in preview._pending
+        clock.monotonic.return_value = 20.12
+        exposure.inputs['Exposure'].default_value = .2
+        preview._tick()
+        assert start.call_args.kwargs.get('draft') and key in preview._pending
+        clock.monotonic.return_value = 20.5
+        preview._tick()
+        assert start.call_count == 2 and not start.call_args.kwargs and key not in preview._pending
+    preview._stop()
+    exposure.inputs['Exposure'].default_value = 0.
+    print('PASS moving upstream exposure uses a draft and settles at full preview quality', flush=True)
+
+
+def worker_check(folder, source, scene, film, exposure):
+    key = preview._key(film)
+    active = {key: (scene, film, ())}
+
+    def scan(*, direct=None, draft=False, fail=False):
+        preview._pending.clear()
+        signature, missing = preview._signature(film, scene)
+        assert signature[1] and not missing
+        preview._seen[key] = signature
+        if draft:
+            preview._pending[key] = time.monotonic() + .35
+        job = preview._interactive(key, scene, film, TemporaryDirectory(), direct,
+                                   preview._input_key(scene, film), draft)
+        try:
+            start = time.monotonic()
+            while not job.done.is_file():
+                assert time.monotonic() - start < 180 and job.process.poll() is None, (
+                    Path(job.worker_dir.name)/'worker.log').read_text(errors='replace')[-1600:]
+                time.sleep(.03)
+            info = json.loads(job.done.read_text())
+            print('LIVE', 'draft' if draft else 'settled', info, round(time.monotonic()-start, 4), flush=True)
+            if fail:
+                assert 'error' in info
+                with np.testing.assert_raises(RuntimeError):
+                    preview._complete(job, active)
+            else:
+                preview._complete(job, active)
+                assert preview._result_image(film)
+            return info
+        finally:
+            job.cleanup()
+
+    def compare(path, ev=None):
+        reference = folder / 'reference.exr'
+        recipe = {**film_node.recipe(film), 'frame': scene.frame_current + scene.frame_subframe}
+        film_backend.process(path, reference, recipe, raw_exposure=ev)
+        actual = read(preview._result_image(film).filepath)
+        expected = read(reference)
+        assert np.isfinite(actual).all() and np.ptp(actual[..., :3]) > .01
+        delta = np.max(np.abs(actual - expected))
+        assert delta < 1e-5, delta
+        print('LIVE_DIFF', film.film, float(delta), flush=True)
+
+    film_node.apply_stock_defaults(film, 'kodak_portra_400')
+    assert scan()['created'] == 1
+    session = preview._session
+    captured = session.folder / 'input.exr'
+    compare(captured)
+    with patch.object(preview, '_snapshot', side_effect=AssertionError('Re-captured unchanged input')):
+        film_node.apply_stock_defaults(film, 'kodak_portra_800')
+        assert scan(draft=True)['draft_created'] == 1
+        assert scan(draft=True)['draft_reused'] == 1
+        assert scan()['reused'] == 1
+        compare(captured)
+    before = read(captured)
+    exposure.inputs['Exposure'].default_value = 1.
+    assert scan()['reused'] == 2
+    np.testing.assert_allclose(read(captured)[..., :3], before[..., :3] * 2, atol=1e-5)
+    compare(captured)
+    film_node.apply_stock_defaults(film, 'ilford_hp5_plus')
+    assert scan(direct=(source, 1.))['reused'] == 3
+    compare(source, 1.)
+    small = folder / 'small.exr'
+    with closing(oiio.ImageOutput.create(str(small))) as out:
+        assert out.open(str(small), oiio.ImageSpec(128, 96, 4, oiio.FLOAT))
+        assert out.write_image(read(source)[:96, :128].copy())
+    assert scan(direct=(small, .125))['created'] == 2
+    compare(small, .125)
+    assert preview._session is session
+    scan(direct=(folder / 'missing.exr', 0.), fail=True)
+    assert scan(direct=(source, .25))['created'] == 3
+    compare(source, .25)
+    assert preview._session is session
+    preview._stop()
+    assert session.process.poll() is not None and not session.folder.exists()
+    print('PASS native preview process reuse, separate draft, new recipe, EV and error recovery', flush=True)
+
+
+def run(folder, real):
+    scene = bpy.context.scene
+    scene.render.resolution_x, scene.render.resolution_y = 800, 128
+    scene.render.resolution_percentage = 100
+    source = folder / 'source.exr'
+    pixels = np.full((128, 800, 4), (.12, .25, .4, 1.), dtype=np.float32)
+    pixels[..., 0] = np.linspace(.01, .9, 800)
+    with closing(oiio.ImageOutput.create(str(source))) as out:
+        spec = oiio.ImageSpec(800, 128, 4, oiio.FLOAT)
+        spec.attribute('oiio:ColorSpace', 'Linear Rec.709')
+        assert out.open(str(source), spec) and out.write_image(pixels)
+    image = bpy.data.images.load(str(source))
+    image.colorspace_settings.name = 'Linear Rec.709'
+    add_effect(scene, 'Source', 'CompositorNodeImage', False).image = image
+    exposure = add_effect(scene, 'Exposure', 'CompositorNodeExposure')
+    film = add_effect(scene, 'Film', film_node.FILM_TYPE)
+    film.live_preview = True
+    draft_check(folder, source, scene, film)
+    scheduler_check(scene, film, exposure)
+    if real:
+        worker_check(folder, source, scene, film, exposure)
+
+
+real = '--real-film' in sys.argv
+try:
+    with (TemporaryDirectory() as tmp, nullcontext() if real else
+          patch.multiple(engine, backend_error=lambda: '', default_film=lambda: 'kodak_portra_400',
+                         validate_parameter=lambda *args: None)):
+        run(Path(tmp), real)
+finally:
+    preview._stop()

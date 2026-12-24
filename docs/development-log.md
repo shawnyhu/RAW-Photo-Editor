@@ -299,3 +299,9 @@ Windows 使用 LLVM-MinGW UCRT 20261117、Clang 23.1.6 和 Vulkan 1.4.341.0 头�
 [retouch_node.py](../blender_raw/retouch_node.py) 仅在后台合成且满足接线、单用户、无动画等条件时，临时旁路零美白分支，离开作用域恢复接线。[raw_backend.py](../blender_raw/raw_backend.py) 对自动和取样白平衡复用相同取样范围的预览基图。实拍 Sony ARW6 的四轮 Natural Retouch 全尺寸导出和六组预览对照中，新旧像素摘要逐组相同。美肤导出进程平均峰值从 7777 降至 7013 MiB。Linux 测试副本新装、从 beta.2 升级后各通过 18 项回归。详见[测量条件和局限](render-audit.md)。
 
 [图库](../blender_raw/gallery.py) 提供 Select Failed Exports。[后台任务](../blender_raw/jobs.py) 按当前项目的明确失败记录保存 UID，排除元数据警告、取消时未完成项和其他工程。用户可撤销选择并自行检查目标文件名和覆盖设置。测试覆盖同名照片、筛选、撤销、删除、打开同源工程和手动重试，另验证解码器超时后仍能回收其他后台任务。
+
+macOS 15 的 SDK 首次编译失败，原生 GPU 诊断在运行时检查了系统版本，但编译器仍需识别 macOS 26 新增的 queryTimestampFrequency。[extension.patch](../blender_raw/vendor/spektrafilm/extension.patch) 增加 SDK 版本判断，早期版本沿用上游的计时回退。已在 [Intel Mac 上用 Xcode 构建 arm64 Metal 库](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51613145090)，通过签名和架构校验，着色器与两张色彩表未变。DLL 的 SHA-256 为 `1477a7a53ee9d725ec6821291963f223520e650306345d00d7430c1c6f879d66`，dylib 为 `06e4e26faac8a3a74072554300daf8858aa39a851dbade95a9ba917af24e9aba`。
+
+[实际渲染验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51614466321)从 d4fed76 还原与本地构建相同的 `c7b3fe14a958cf2f3045a9d7539616caa45f72b9810fa24b0e842ab3dd112b58` 安装包，在 Blender 5.3.0、Windows Server 2025 x64 软件 Vulkan 和 macOS 26.7.3 arm64 Metal 上通过原生胶片验证。两端分别检查尺寸切换、不同输入、黑白、反转、颗粒、光晕、错误恢复以及后台 DNG 经 Lite 到 EXR 的完整路径。15 组原生对照相对各自的旧版没有像素差异。未实测用户的消费级独显，也未在托管机使用私人照片。
+
+同包的 Windows 和 Mac 各通过 5 项胶片专项及 17 项综合测试。因托管机排队超时，[Mac 综合回归](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51617187273/job/159543936173)改用 macOS 15.8.3 的 Apple Silicon 机器，成功后取消了仍在排队的 macOS 26 重试。验收以[详细报告](render-audit.md)中的四个独立任务和相同 SHA-256 为准。未发布此测试版本。

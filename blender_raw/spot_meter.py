@@ -37,12 +37,20 @@ def draw_controls(layout, node, photo, *, effect=None):
 
     column = layout.column(align=True)
     column.enabled = bool(photo)
-    column.prop(node, 'as_shot')
+    controls = column.row(align=True)
+    controls.prop(node, 'as_shot')
+    smart = controls.operator('blender_raw.smart_exposure', text='Smart Exposure',
+                              depress=node.auto_exposure == 'SMART')
+    smart.tree_name, smart.node_name = node.id_data.name, node.name
     meter = column.row()
     meter.enabled = not node.as_shot
     meter.prop(node, 'meter_mode')
     if node.as_shot:
         return
+    if node.auto_exposure == 'SMART' and node.smart_status:
+        column.label(text=node.smart_status)
+        if node.smart_status.startswith(('Analyzing', 'Analysis failed')):
+            return
     column.label(text=_exposure_readout(node, photo))
     if node.auto_exposure == 'SPOT':
         row = column.row(align=True)
@@ -106,6 +114,25 @@ def _draw_circle():
         shader.uniform_float('lineWidth', line_width)
         shader.uniform_float('color', color)
         batch.draw(shader)
+
+
+class BR_OT_smart_exposure(bpy.types.Operator):
+    bl_idname = 'blender_raw.smart_exposure'
+    bl_label = 'Smart Exposure'
+    bl_description = 'Meter the scene and faces offline, keeping your Exposure compensation'
+    bl_options = {'UNDO'}
+    tree_name: StringProperty(options={'HIDDEN'})
+    node_name: StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        from . import compositor
+        tree = bpy.data.node_groups.get(self.tree_name)
+        node = tree.nodes.get(self.node_name) if tree else None
+        if (not node or node.bl_idname != compositor.NODE_TYPE or not tree.is_editable
+                or not (compositor.developer_source(node) or compositor.developer_source(node, mode='RENDER'))):
+            return {'CANCELLED'}
+        node.auto_exposure = 'SMART'
+        return {'FINISHED'}
 
 
 class BR_OT_pick_meter(bpy.types.Operator):
@@ -224,6 +251,7 @@ _handlers = ('load_pre', 'undo_pre', 'redo_pre')
 
 
 def register():
+    bpy.utils.register_class(BR_OT_smart_exposure)
     bpy.utils.register_class(BR_OT_pick_meter)
     for name in _handlers:
         getattr(bpy.app.handlers, name).append(_cancel_picker)
@@ -241,5 +269,6 @@ def unregister():
         if _cancel_picker in handlers:
             handlers.remove(_cancel_picker)
     bpy.utils.unregister_class(BR_OT_pick_meter)
+    bpy.utils.unregister_class(BR_OT_smart_exposure)
     from . import metering
     metering._packed_meter_file.cache_clear()

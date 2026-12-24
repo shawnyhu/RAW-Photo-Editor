@@ -68,7 +68,7 @@ def draw(node, effect=None):
 
 headings = ['Camera & Look', 'White Balance', 'Auto Exposure']
 mode_numbers = {'AS_SHOT': 0, 'GLOBAL': 1, 'CENTER': 2, 'HIGHLIGHTS': 3, 'SHADOWS': 4,
-                'FILM_CENTER': 5, 'FILM_MEDIAN': 6, 'SPOT': 7}
+                'FILM_CENTER': 5, 'FILM_MEDIAN': 6, 'SPOT': 7, 'SMART': 8}
 assert dict((i[0], i[3]) for i in metering.STORED_MODES) == mode_numbers
 scene = bpy.context.scene
 photo = catalog.library(bpy.context).photos.add()
@@ -95,8 +95,9 @@ assert controls.items[group + 1:group + 4] == ['value', 'as_shot', 'meter_mode']
 assert (native_value, 'value', True) in controls.props
 assert 'blender_raw.pick_meter' in controls.ops and (node, 'spot_radius', True) in controls.props
 assert [x[0] for x in metering.mode_items(node, None)] == [
-    'SPOT', 'GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS']
-for mode in ('GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS'):
+    'SPOT', 'SMART', 'GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS']
+assert 'blender_raw.smart_exposure' in controls.ops
+for mode in ('SMART', 'GLOBAL', 'CENTER', 'HIGHLIGHTS', 'SHADOWS'):
     node.meter_mode = mode
     assert node.auto_exposure == mode and not node.as_shot
     assert 'blender_raw.pick_meter' not in draw(node, effect).ops
@@ -169,4 +170,4 @@ with tempfile.TemporaryDirectory(prefix='raw-developer-controls-') as folder:
         assert native_value.value == node.exposure == ev, (frame, ev, native_value.value, node.exposure)
     assert node.auto_exposure == 'FILM_MEDIAN' and not node.as_shot
 
-print('DEVELOPER_METER_CONTROLS_PASS: node/card layout, Spot, all eight stored modes, native keys, copies, save/reopen')
+print('DEVELOPER_METER_CONTROLS_PASS: node/card layout, Spot, Smart, nine stored modes, native keys, copies, save/reopen')

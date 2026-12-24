@@ -384,7 +384,7 @@ def _scene_film_passes(instances):
     return passes
 
 
-def preview(scene, tree, node, output):
+def preview(scene, tree, node, output, *, capture_only=False):
     """Render a node in the snapshot, honoring paused previews on its inputs."""
     if not _needs_bake(node):
         raise ValueError('The selected effect no longer needs a preview')
@@ -399,4 +399,7 @@ def preview(scene, tree, node, output):
     with TemporaryDirectory(dir=Path(output).parent, prefix='spektrafilm-preview-') as tmp:
         folder = Path(tmp)
         with _materialize(scene, nodes, folder, 'PREVIEW'):
-            _process(scene, root, node, path, folder, Path(output), mode='PREVIEW')
+            if capture_only:
+                _capture(scene, root, node, path, folder, 'PREVIEW').replace(output)
+            else:
+                _process(scene, root, node, path, folder, Path(output), mode='PREVIEW')

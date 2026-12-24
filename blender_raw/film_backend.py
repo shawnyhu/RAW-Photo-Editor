@@ -6,7 +6,7 @@ import numpy as np
 import OpenImageIO as oiio
 
 
-def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
+def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False):
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
     if engine != 'lite':
@@ -33,6 +33,19 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
     finally:
         reader.close()
 
+    if draft and max(spec.width, spec.height) > 640:
+        # Downsample associated colors and coverage together before unpremultiplying.
+        # The preview worker sends the original domain alongside this temporary file.
+        scale = 640 / max(spec.width, spec.height)
+        w, h = (max(1, round(x * scale)) for x in (spec.width, spec.height))
+        result = oiio.ImageBufAlgo.resize(oiio.ImageBuf(pixels), filtername='triangle',
+                                          roi=oiio.ROI(0, w, 0, h))
+        if result.has_error:
+            raise RuntimeError(result.geterror())
+        pixels = result.get_pixels(oiio.FLOAT)
+        del result
+        recipe['_draft'] = True
+    domain = spec.width, spec.height
     if raw_exposure:
         # Match the compositor Exposure node in the working space. Alpha is unchanged.
         pixels[..., :3] *= np.float32(2.0 ** raw_exposure)
@@ -80,3 +93,4 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None):
     finally:
         if not writer.close():
             raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
+    return domain

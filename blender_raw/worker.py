@@ -78,6 +78,8 @@ def _load_snapshot(req):
     # Register the same extension before loading the snapshot so custom nodes
     # and property groups are available during Blender's file versioning.
     package = sys.modules.get(req["package"])
+    if package is None:
+        package = sys.modules.get("blenderraw_worker")
     if not hasattr(bpy.types.Scene, "blender_raw"):
         root = Path(__file__).resolve().parent
         spec = importlib.util.spec_from_file_location("blenderraw_worker", root / "__init__.py",
@@ -106,8 +108,15 @@ def _release_pixels(image):
 
 
 def export_batch(req):
-    package = _load_snapshot(req)
-    with package.spektrafilm_engine.export_session() as batch:
+    with ExitStack() as stack:
+        if req.get("keep_recovery"):
+            if __package__:
+                from . import export_recovery
+            else:
+                import export_recovery
+            stack.enter_context(export_recovery.worker_lock(Path(req["snapshot"]).parent))
+        package = _load_snapshot(req)
+        batch = stack.enter_context(package.spektrafilm_engine.export_session())
         _export_items(req, package, batch)
 
 
@@ -126,7 +135,8 @@ def _export_items(req, package, batch):
             if not photo:
                 raise RuntimeError("The photo is missing from the snapshot")
             source_scene = package.compositor.ensure_photo_scene(bpy.context, photo)
-            with tempfile.TemporaryDirectory(dir=log.parent, prefix="pixels-") as scratch, ExitStack() as buffers:
+            with tempfile.TemporaryDirectory(dir=req.get("scratch", log.parent), prefix="pixels-") as scratch, \
+                    ExitStack() as buffers:
                 sources, developers, needs_film = _render_inputs(package, photo, source_scene)
                 if not needs_film:
                     # Release the previous photo's GPU buffers before decoding a
@@ -155,7 +165,8 @@ def _export_items(req, package, batch):
                 export_scene = package.compositor.export_scene(
                     source_scene, req["format_override"],
                     output_settings=output_scene.render.image_settings if output_scene else None)
-                package.compositor.export_photo(bpy.context, photo, str(temp), export_scene)
+                package.compositor.export_photo(bpy.context, photo, str(temp), export_scene,
+                                                low_memory=req.get("low_memory", False))
                 if export_scene.render.image_settings.file_format == "JPEG":
                     _report_event(log, {"name": item["name"], "stage": "Copying metadata for"})
                     metadata = import_module(package.__name__ + ".metadata")
@@ -205,6 +216,13 @@ if __name__ == "__main__":
     try:
         if data["mode"] == "export":
             export_batch(data)
+        elif data["mode"] == "smart_exposure":
+            import smart_exposure
+            reading = smart_exposure.read(*data['key'])
+            (reqfile.parent / 'reading.json').write_text(json.dumps(reading, allow_nan=False), encoding='utf-8')
+        elif data["mode"] == "film_session":
+            import film_session
+            film_session.serve(reqfile.parent, _load_snapshot)
         elif data["mode"] == "film_preview":
             film_preview(data)
         elif data["mode"] == "film_raw_preview":

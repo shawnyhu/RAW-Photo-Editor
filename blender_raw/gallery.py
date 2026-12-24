@@ -1077,6 +1077,16 @@ def _export_ui(layout):
         layout.operator("blender_raw.select_failed_exports", icon='RESTRICT_SELECT_OFF')
     for item in jobs.export_details():
         layout.label(text=item)
+    for key, label, destination in jobs.export_recovery.entries():
+        box = layout.box()
+        box.label(text=label, icon='FILE_BLEND')
+        if destination:
+            box.label(text=destination, icon='FILE_FOLDER')
+        actions = box.row(align=True)
+        actions.operator_context = 'INVOKE_DEFAULT'
+        if destination:
+            actions.operator("blender_raw.resume_export", icon='PLAY').key = key
+        actions.operator("blender_raw.discard_export", icon='TRASH').key = key
 
 
 class BR_OT_gallery_filter(bpy.types.Operator):
