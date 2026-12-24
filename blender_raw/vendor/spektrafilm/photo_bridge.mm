@@ -80,10 +80,11 @@ extern "C" const char *photo_film_stock_calibration(int32_t index, PhotoFilmStoc
   return film->type;
 }
 
-// One session per serial export worker. No source or destination pointers survive a call.
+// One session per isolated serial worker. No pixel pointers survive a call.
 // In particular, Metal scratch textures allocated for a larger image cannot be reused
 // for a smaller blur. Compare the complete native recipe after host overrides.
 struct PhotoFilmSession {
+  bool preview = false;
   std::unique_ptr<SpektraRendererHandle, decltype(&SpektraRendererDestroy)> renderer{
       nullptr, SpektraRendererDestroy};
   int width = 0, height = 0;
@@ -127,7 +128,8 @@ static int render_frame(float *source, float *result, int width, int height,
       auto &state = session ? *session : local;
       auto &renderer = state.renderer;
       const bool reuse = renderer && state.width == width && state.height == height &&
-                         state.frame == frame && std::memcmp(&state.recipe, &recipe, sizeof(recipe)) == 0;
+                         state.frame == frame &&
+                         (state.preview || std::memcmp(&state.recipe, &recipe, sizeof(recipe)) == 0);
       if (!reuse) {
         renderer.reset();
         renderer.reset(SpektraRendererCreate());
@@ -196,20 +198,36 @@ extern "C" int photo_film_render_parameters(float *source, float *result, int wi
 }
 
 // Status 1 creates a renderer, 2 reuses it. An error always invalidates the session.
-extern "C" int photo_film_render_batch(PhotoFilmSession **slot, float *source, float *result,
-                                      int width, int height, const PhotoFilmParameter *parameters,
-                                      size_t count, double frame, char *error, size_t error_size) {
+static int render_session(bool preview, PhotoFilmSession **slot, float *source, float *result,
+                          int width, int height, const PhotoFilmParameter *parameters,
+                          size_t count, double frame, char *error, size_t error_size) {
   if (!slot) return 0;
   std::unique_ptr<PhotoFilmSession> state(*slot ? *slot : new (std::nothrow) PhotoFilmSession);
   *slot = nullptr;
   if (!state) {
-    std::snprintf(error, error_size, "Cannot allocate film export session");
+    std::snprintf(error, error_size, "Cannot allocate film session");
     return 0;
   }
+  if (state->preview != preview) state->renderer.reset();
+  state->preview = preview;
   int status = render_parameters(state.get(), source, result, width, height, parameters, count, frame,
                                  error, error_size);
   if (status) *slot = state.release();
   return status;
+}
+
+extern "C" int photo_film_render_batch(PhotoFilmSession **slot, float *source, float *result,
+                                      int width, int height, const PhotoFilmParameter *parameters,
+                                      size_t count, double frame, char *error, size_t error_size) {
+  return render_session(false, slot, source, result, width, height, parameters, count, frame, error, error_size);
+}
+
+// Preview workers rebuild the complete parameter block on every edit. The
+// shared bridge clears all per-frame scratch before returning from a render.
+extern "C" int photo_film_render_preview(PhotoFilmSession **slot, float *source, float *result,
+                                        int width, int height, const PhotoFilmParameter *parameters,
+                                        size_t count, double frame, char *error, size_t error_size) {
+  return render_session(true, slot, source, result, width, height, parameters, count, frame, error, error_size);
 }
 
 // Preserve the scalar C entry points used by earlier versions of the node.
