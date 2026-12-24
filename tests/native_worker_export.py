@@ -43,7 +43,7 @@ def samples(path):
 def run(source, folder):
     if not installed:
         addon.register()
-    photos = []
+    photo_ids = []
     for name, fmt, ev in (('Native A', 'OPEN_EXR', .75), ('Native B', 'TIFF', -.5)):
         original = folder / (name + source.suffix)
         shutil.copyfile(source, original)
@@ -58,7 +58,9 @@ def run(source, folder):
         developer.camera_input, developer.look = 'AUTO', 'NONE'
         developer.white_balance, developer.auto_exposure, developer.exposure = 'CAMERA', 'AS_SHOT', ev
         photo.selected = True
-        photos.append(photo)
+        photo_ids.append(photo.uid)
+    # Growing Blender's collection can invalidate previously returned RNA wrappers.
+    photos = [catalog.lookup_photo(bpy.context.scene, uid) for uid in photo_ids]
     # Preview toggles must not hide a source from the full-resolution worker.
     photos[0].scene.compositor_effects[0].enable_for_preview = False
     assert photos[0].scene != photos[1].scene

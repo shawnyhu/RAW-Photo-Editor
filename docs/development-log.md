@@ -279,3 +279,23 @@ Windows x64 DLL 在 Wine 10 下读取中文路径，半尺寸与全尺寸 RGB16 
 [第三方声明](../blender_raw/vendor/THIRD_PARTY.md) 和 [Lite 说明](../blender_raw/vendor/spektrafilm/NOTICE.md) 区分了 GPL 程序和 CC BY-SA 数据，保留来源、原始许可与修改记录。补充了 MediaPipe 轮廓改动署名和 LibRaw 补丁的日期说明。LibRaw 补丁在固定版本源码上通过 git apply --check。Exiv2 0.28.9 和 Brotli 1.2.0 源码下载哈希匹配构建脚本。[发行检查](../tools/verify_distribution.py) 检查声明、构建输入、模型、着色器和两套平台绑定的源码，并拒绝旧 OFX 文件。更新第三方材料仍需人工复核授权和再分发条件。
 
 Blender 5.3.0 Linux x64 在新配置以及 1.2.1 测试配置上安装了临时平台副本，使用 Linux wheel 和同源 RAW 桥接库。通过菜单、窗口面板、透明度、双节点、保存重开、预览缓存、旧图恢复、批量导出、合成 Sony ARW6 与 Retouch 预览及遮罩测试。升级目录无旧宿主或模块。1.2.1 生成的改名卡片、嵌套节点和缺失内部组工程均能旁路渲染，回存后用 1.2.1 读回原参数。Wine 读取 Windows DLL 的 140 个参数描述符、64 款胶片与 14 款相纸，临时适配到 Blender 测试，验证了默认值、切换和跨进程个人预设。Linux 节点图测试使用模拟胶片渲染，未进行原生 Metal 或 Vulkan 像素验收。正式发布前仍需按双平台流程验证。候选安装包 SHA-256 为 `ef5c82da2f6350fd180ba2299f9401b05afea6197b77092d7d978c364fd07ecf`。
+
+## 1.3.0-beta.2 · 2026-12-24 · 双平台实渲染与后台任务稳定性
+
+使用同一份安装包 `2744af8aab88ef8e8fba82e30ca8618a55c2abcd5477dffae13c91b38517ab3e` 在 Blender 5.3 干净配置上通过 [Windows Vulkan](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51583098150) 和 [Mac Metal](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51582877715) 各 16 项验证。包括原生重复帧、合成 DNG 的批量胶片 EXR、快照预览、原生合成栈、RGB 转 RAW、推拉冲洗、颗粒和光晕、Retouch、合成 ARW6 及旧项目旁路。Windows 使用软件 Vulkan，Mac 使用托管 Apple Silicon 环境。[详细报告](render-audit.md)记录了失败的驱动组合、实验分支和测量边界。
+
+[raw_backend.py](../blender_raw/raw_backend.py) 改用两个向量化最大值运算，实拍 7008×4672 的高光恢复阶段均值从 1.254 秒降到 0.228 秒。Linux 测试副本上对照了全图、1600 预览及完整 Natural Retouch 导出，像素摘要均与 beta.1 一致。全尺寸美肤的子进程峰值仍约 7.6 GiB。[film_backend.py](../blender_raw/film_backend.py) 和 [spektrafilm_engine.py](../blender_raw/spektrafilm_engine.py) 将原生尺寸校验移到读取前，及时释放输入并分块检查无效输出。透明度及 RGB/RGBA 回归通过。
+
+删除 Film 缓存后曾留下空输出和“就绪”提示。[film_preview.py](../blender_raw/film_preview.py) 恢复输入并仅在实时模式重新排队。取消时子进程可能来不及运行清理代码。[film_bake.py](../blender_raw/film_bake.py)、[jobs.py](../blender_raw/jobs.py) 和 [worker.py](../blender_raw/worker.py) 改由父进程回收快照、目标卷临时目录及部分写入的 EXR。已解码的原图和变体在失败时也释放干净缓冲。真实中止、覆盖与重名保护、失败注入和 32 项混合批次均通过。测试脚本改为图库增删后重新获取 RNA 引用。
+
+原生引擎复用在独立实验中显著降低了重复初始化开销。Metal 的旧标量 EV 路径出现像素差异，当前保留每帧创建与销毁的实现，不改随附的原生二进制。尚未测量消费级实体显卡、显存压力和长时间交互。测试驱动与原片均不进入发行包。
+
+## 1.3.0-beta.3 · 2026-12-24 · 胶片批量渲染、实拍内存与失败恢复
+
+早期实验在 Metal 复用渲染器并缩小尺寸时出现约 0.016 的最大像素偏差。[photo_bridge.mm](../blender_raw/vendor/spektrafilm/photo_bridge.mm) 保留旧单帧接口，并为后台串行导出增加作用域受限的批次接口。[worker.py](../blender_raw/worker.py) 和 [spektrafilm_engine.py](../blender_raw/spektrafilm_engine.py) 在尺寸、原生配方与帧号一致时复用同一个引擎，失败、无胶片照片和批次结束时释放。每帧完成同步回读后，[共享补丁](../blender_raw/vendor/spektrafilm/frame-resources.patch) 调用上游 Metal 和 Vulkan 的临时资源回收入口。两端在首次实际渲染时创建管线，节点菜单检查设备和资源，编译错误会在渲染时报告。
+
+Windows 使用 LLVM-MinGW UCRT 20261117、Clang 23.1.6 和 Vulkan 1.4.341.0 头文件重编。干净提取源码、打补丁、生成数据表并重编后 DLL 逐字节一致。沿用现有着色器及光谱与色域表。[第三方修改记录](../blender_raw/vendor/spektrafilm/NOTICE.md) 补充两端探测和内存释放改动。[发行检查](../tools/verify_distribution.py) 增加补丁、入口名和两张浮点表的校验，成功拦截配有旧 Metal 库的测试包。导出入口名检查仅作初筛，仍需通过实际加载和渲染验证。
+
+[retouch_node.py](../blender_raw/retouch_node.py) 仅在后台合成且满足接线、单用户、无动画等条件时，临时旁路零美白分支，离开作用域恢复接线。[raw_backend.py](../blender_raw/raw_backend.py) 对自动和取样白平衡复用相同取样范围的预览基图。实拍 Sony ARW6 的四轮 Natural Retouch 全尺寸导出和六组预览对照中，新旧像素摘要逐组相同。美肤导出进程平均峰值从 7777 降至 7013 MiB。Linux 测试副本新装、从 beta.2 升级后各通过 18 项回归。详见[测量条件和局限](render-audit.md)。
+
+[图库](../blender_raw/gallery.py) 提供 Select Failed Exports。[后台任务](../blender_raw/jobs.py) 按当前项目的明确失败记录保存 UID，排除元数据警告、取消时未完成项和其他工程。用户可撤销选择并自行检查目标文件名和覆盖设置。测试覆盖同名照片、筛选、撤销、删除、打开同源工程和手动重试，另验证解码器超时后仍能回收其他后台任务。

@@ -62,6 +62,10 @@ Right-click a source thumbnail and choose **Copy Adjustments**. Select the desti
 
 The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers decode full-resolution originals independently of preview caches.
 
+After a partial export, use **Select Failed Exports** below the Gallery status to replace the current selection with visible photos that reported errors. Clear filters first if you want every failed photo. This button only changes the selection. Fix missing originals or output settings, check **Overwrite Existing Files**, then use **Export** again. Undo restores the previous selection. A metadata warning on a saved photo, an unfinished item at cancellation and photos from a different project are excluded.
+
+For a series with the same frame, resolution and Lite recipe, the background export worker can reuse a renderer. Changing any of those settings starts a fresh renderer. Every photo is developed independently and temporary GPU buffers are released after each render. A photo without an active Lite effect or a failed export ends reuse.
+
 Keep linked originals available or enable **Embed Originals** when portability matters. **Pack Cache Images** controls whether decoded previews travel inside the project. To revisit the previous single-tree format used in 0.18.x and earlier, use its matching historical release.
 
 ## Auto Level

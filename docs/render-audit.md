@@ -1,0 +1,127 @@
+# RAW Photo Editor 1.3 渲染与稳定性审查
+
+## 1.3.0-beta.3 · 2026-12-24
+
+### 本地实拍对照
+
+在 Linux x64 的 Blender 5.3.0 上安装测试副本，使用 Linux wheel 和同源 RAW 桥接库。实拍输入是 Sony α7 V 的 14 位 ARW6 Compressed (HQ)，未打包或上传。下表中两版各测两次，顺序为旧、新、新、旧。Retouch 采用两份安装副本，白平衡测试仅替换显影模块。时间均为墙钟时间。
+
+| 测项 | beta.2 | beta.3 | 核验 |
+| --- | ---: | ---: | --- |
+| Natural Retouch，全尺寸导出子进程峰值 RSS 均值 | 7777 MiB | 7013 MiB | 约减少 9.8%，每 80 ms 采样一次 |
+| 同一批次对照中的两次独立导出 | 42.52、36.40 秒 | 42.82、34.54 秒 | 耗时区间重叠，未确认导出提速 |
+| 自动白平衡预览，解码至写出 EXR | 6.51 秒 | 4.95 秒 | 1600×1067，平均值 |
+| 取样白平衡预览，解码至写出 EXR | 4.43 秒 | 3.29 秒 | 1600×1067，平均值 |
+
+全尺寸测试使用三线程 Blender、7008×4672、32 位浮点 RGB EXR。四次导出的解码像素 SHA-256 均为 `56806e49e87c15a83df8ecf4913e5d32eb3a35ab401ea2d1b4906f3093ad8649`。再次安装后结果相同。独立测量曝光调整，+0.75 EV 的 EXR 和 −0.50 EV 的 16 位 TIFF 采样最大绝对差分别为 0 和 1.71×10⁻⁵。
+
+白平衡测试使用 OIIO 两线程、AUTO 相机输入。六组新旧预览的像素摘要逐组一致，覆盖相机、自动、取样、旧取样裁切和两种 50% 输出。[显影代码](../blender_raw/raw_backend.py)在取样区域一致时，复用 3504×2336 基图生成的 16 位预览，省掉一次相同缩放。仍单独缩放浮点高光差值。旧 Sony 工程可能从未裁切图取样，因此保留其原路径。样本量小，无法将计时比例推广到其他相机和系统。
+
+### 胶片批处理
+
+[早期不限制尺寸的实验](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51584384252/job/159434053523)在 Metal 从大图切回小图后，最大绝对差约为 0.016，即使上游已完成曝光补偿也能复现。尚未确定是哪个着色步骤引起差异。因此 [原生桥接](../blender_raw/vendor/spektrafilm/photo_bridge.mm) 只在单个导出进程中为相同尺寸、完整原生参数和帧号保留一个渲染器。每次都提交新像素，参数改变时销毁原实例。遇到无胶片照片、单项失败或导出结束时释放实例。实时预览仍使用独立进程。
+
+一张 7008×4672 的 RGBA32F 缓冲约占 500 MiB。为防止多张同尺寸临时纹理与后续合成和下一张 RAW 的解码重叠，[共享桥补丁](../blender_raw/vendor/spektrafilm/frame-resources.patch)在同步渲染成功后调用两个后端已有的 `releaseTransientResources()`。编译后的管线可以继续使用。实际显存是否立即归还操作系统还取决于驱动。
+
+在独立的 Linux 测试副本中，为 Vulkan 的分配和释放加入计数，使用 Mesa 25.0.7 llvmpipe、LLVM 19.1.7。960×640 浮点色卡以 1 倍和 1.5 倍两种亮度交替输入，关闭颗粒和光晕。连续 20 帧中仅首次创建渲染器。每帧跟踪到的 14 个临时缓冲合计 98,307,692 字节，回读后计数及缓存字节数均归零，输出与各自单帧参考完全相同。第 2 至 20 帧回收后 RSS 为 163,508 KiB。该短测没有覆盖长期运行或物理显卡的内存行为。
+
+同一台测试机的 7 轮独立进程对照中，Vulkan 设备探测耗时中位数从 807 ms 降至 50 ms。调用计数表明旧探测编译了 10 条计算管线，新探测只检查资源和设备，10 条管线推迟到真正的渲染初始化。删除任一着色器、损坏 SPIR-V 文件头、截断浮点查找表以及驱动不可用均得到错误。Metal 也将编译推迟到实际渲染。如果驱动拒绝编译，要到这一步才能看到错误。
+
+[Windows 预检](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51610991465)使用 Blender 5.3.0、Windows Server 2025 x64 与 Mesa 25.3.6 llvmpipe（LLVM 21.1.8，软件 Vulkan）。DLL 与旧版的 15 组浮点参考输出逐组相同，覆盖尺寸增减、颗粒与光晕、帧号、Portra 400/800、HP5 Plus 和 Ektachrome 100。故障注入后可重新建实例。原生设备探测单次对照为 601→46 ms。960×640 和 2049×1024 的第二幅不同亮度色卡，独立创建与复用分别耗时 4.64→0.23 秒、8.96→4.59 秒。后者触发分块。测试不包含 Blender 启动和图像读写。该预检的 Windows DLL 与最终版一致，预检 ZIP 仅用于 Windows。
+
+### 失败恢复和限制
+
+- [Retouch](../blender_raw/retouch_node.py) 仅在后台全尺寸合成、自动或人脸选区、美白为零且内部接线通过检查时旁路相关计算。共享、带动画以及不符合检查的旧组保持原样。恢复操作随渲染作用域结束执行，异常退出也恢复原接线。
+- [失败项选择](../tests/export_failed_selection.py) 使用当前项目上次批次中明确失败的照片 UID，尊重搜索过滤。取消时的未处理项和已写入照片的元数据警告不会被选中。切换工程后继续显示旧批次的进度并注明来源。用户可撤销选择，需自行确认覆盖设置再导出。
+- [32 项混合测试](../tests/batch_export_stress.py) 有意损坏 4 个输入，28 份有效图像全部写出，像素一致且无残留。另用[故障注入](../tests/export_buffer_cleanup.py)验证解码器在等待终止超时后仍能回收，并继续清理其他任务。
+
+### 后续验证优先级
+
+1. 在有独立显存的 Windows 显卡和不同统一内存容量的 Mac 上，记录连续 32 MP RAW 加 Retouch、颗粒及光晕时的峰值与空闲回落。优先检查小内存机器上的连续导出。
+2. 将部分失败的批次另存为可检查的清单，按原始目标名预览重试时的冲突。目前选择只保留到下次导出或切换项目。
+3. 对多机型、不同白平衡和高光场景扩展预览对照。实时胶片预览的首次初始化仍较重，若采用常驻进程，需先验证取消、设备丢失与崩溃恢复。
+
+## 1.3.0-beta.2 · 历史基线
+
+2026-12-24 · Blender 5.3.0 · Windows x64 / macOS arm64
+
+**结论**　同一安装包在两端都能从 RAW 生成带有内置 Lite 胶片效果的 EXR。后台结果与本机直接调用原生库的参考图一致。主要性能风险是胶片渲染器的重复初始化，以及大图 Retouch 合成的常驻内存。当前测试包已优化 RAW 高光恢复与胶片图像交换，修复缓存解绑、取消任务和失败任务的清理问题。
+
+[Windows 测试记录](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51583098150) · [macOS 测试记录](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51582877715)
+
+两端从干净配置安装，经 SHA-256 校验的 ZIP 为 `2744af8aab88ef8e8fba82e30ca8618a55c2abcd5477dffae13c91b38517ab3e`。云端只使用仓库夹具和合成图。实拍原片留在本地测试环境。
+
+### 两端实际渲染
+
+[基准脚本](../tests/render_benchmark.py)在安装的扩展中创建 Kodak Portra 400 和 Portra Endura 配方，关闭颗粒和光晕，渲染线性 Rec.709 渐变图。计时从调用原生渲染接口到取得浮点结果，不含安装、Blender 启动、设备探测和生成色卡。128×96 共 5 帧，960×640 共 4 帧。下表给出每个尺寸的第一帧及后续帧的中位数。
+
+| 托管环境 | Lite 实际路径 | 128×96 首帧 / 后续 | 960×640 首帧 / 后续 | 重复帧最大绝对差 |
+| --- | --- | ---: | ---: | ---: |
+| Windows Server 2025 x64 | photo_film.dll，Vulkan，Mesa 25.3.6 llvmpipe，LLVM 21.1.8，CPU 软件执行 | 3.94 / 3.62 秒 | 4.04 / 4.06 秒 | 0 |
+| macOS 15 arm64 | libphoto_film.dylib，Metal，Apple 托管虚拟机 | 6.72 / 6.42 秒 | 7.32 / 6.50 秒 | 0 |
+
+Windows 的 Blender 主进程使用 OpenGL，Lite 通过自己的 Vulkan 接口运行。Mac 在同类机器的独立实验中报告 Apple Paravirtual device。上述数字反映托管环境，不支持判断实体显卡快慢、显存上限或交互帧率。没有覆盖 NVIDIA、AMD、Intel 的实际驱动，也没有在实体 Apple Silicon 桌面上做长时间操作测试。
+
+- 比较两个日志中 `CHART` 的同位置 8×8 个像素，共 192 个通道值，最大绝对差约 1.12×10⁻⁶，平均绝对差约 1.96×10⁻⁷。跨平台抽样只覆盖该配方和色卡。
+- [后台导出](../tests/film_worker_render.py)从同一个 3456×96 合成 DNG 每批导出一张参考图和两张胶片图，预览暂停。Windows 9.90 秒，Mac 23.22 秒，含快照、子进程启动、RAW 解码、合成和三份 EXR 写入。两端的第一张胶片图相对各自原生参考图逐像素最大误差均为 0，第二张通过重复性校验。
+- [原生效果栈](../tests/native_scene_pipeline.py)和[胶片图](../tests/spektrafilm_graph.py)分别覆盖直通 RAW、插入 Exposure 后的合成器输入、嵌套组、多层胶片、暂停预览、实际导出和快照进程。另检查了合成 ARW6、Retouch 识别与手工遮罩、预览取消、批量编码和旧 OFX 旁路。
+- [Mac 的完整胶片库对照](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51581882397/job/159425895841)使用 beta.1 安装包，通过 64 款胶片推荐配方、15 条黑白路径和 24 组黑白颗粒渲染。逐项核对两个安装包，原生库、着色器与配方均未变。两版基准色卡的 Mac 采样值完全相同。beta.2 另测了三种 RGB 转换、推拉冲洗和三种胶片画幅，未在 beta.2 完整重跑所有胶片组合。
+- [第一轮](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51581882397)在 Windows 的 Mesa 26.0.3 软件 Vulkan 驱动上遇到 LLVM 22.1.1 指令选择错误。[限制指令集](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51582206979)后仍在 vulkan_lvp.dll 内出现访问异常，部分 Blender 子进程同样受影响。[对照试验](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51582602820)用 beta.1 分别在 Mesa 25.3.6 和 Microsoft WARP 上完成了原生测试。beta.2 的 Windows 测试用 Mesa 25.3.6。软件驱动只安装在一次性测试机上，扩展不安装驱动，也不会更改用户系统的驱动设置。
+
+### 实拍 RAW 与 Retouch
+
+使用 Blender 5.3.0 的 Linux x64 隔离配置、Linux wheel 和同源 RAW 桥接库，分别安装 beta.1 与 beta.2 的测试副本。原片为 Sony ARW6 Compressed (HQ)，有效尺寸 7008×4672。该测试不调用 Lite。没有将实拍测试与两端的合成 DNG 计时混用。
+
+| 项目 | beta.1 | beta.2 | 检查 |
+| --- | ---: | ---: | --- |
+| 全尺寸高光计算 | 1.254 秒 | 0.228 秒 | 输出浮点像素逐字节相同 |
+| 1600×1067 预览高光计算 | 0.303 秒 | 0.044 秒 | 输出浮点像素逐字节相同 |
+| Natural Retouch 全尺寸 EXR 导出 | 39.66、48.35 秒 | 39.86、40.19 秒 | 四次 RGB32 像素摘要相同 |
+| 单个导出子进程的峰值 RSS | 7789、7773 MiB | 7754、7776 MiB | 每 80 毫秒采样，不含主进程 |
+
+交错顺序为旧版、新版、新版、旧版。高光用时为每版两次均值。[高光恢复](../blender_raw/raw_backend.py)只改变了取 RGB 最大分量的方式。全图该阶段耗时约下降 82%。全链路样本较少且共享 CPU 有波动，不能据此承诺整次导出的固定提速比例。Retouch 子进程峰值仍接近 7.6 GiB，大图合成需要优先关注内存。原片另经[独立导出测试](../tests/native_worker_export.py)检查，32 位 EXR 采样最大误差为 0，16 位 TIFF 约 1.71×10⁻⁵。
+
+### 已处理的内存和稳定性问题
+
+| 问题 | 改动和验证 |
+| --- | --- |
+| 无效大图先分配再报错 | [胶片交换](../blender_raw/film_backend.py)先校验 EXR 维度、通道和深度。[回归测试](../tests/film_exchange.py)确认超限、深度和体积图在读取像素前拒绝，末尾不足一块的无效像素仍能检出。 |
+| 交换层持有输入整帧和全图布尔掩码 | 尽早释放 RGB 及透明度视图，按 64 行检查有限值。4096×3072、固定随机输入、以独立 NumPy 输出模拟原生返回的隔离测试中，RGB 路径峰值约 594→450 MiB，直通及不透明路径约 498→450 MiB，透明路径约 558→510 MiB。四组像素摘要均相同。测量限于主机端，不包含 GPU 内存。 |
+| 取消时临时 EXR 泄漏 | [预览](../blender_raw/film_bake.py)与[导出](../blender_raw/jobs.py)把临时文件放到父进程管理的目录中。实际中止 512×512 快照不再遗留约 4.2 MB 的 input.exr。写入期间取消导出后目录清空，已保存文件保留，同卷原子提交、重名保护和失败后继续均已复测。 |
+| 删除预览缓存后仍显示就绪 | [Film 预览](../blender_raw/film_preview.py)恢复输入连接，开启实时预览时重新排队。测试覆盖暂停、实时、删除和重开。300 张缩略图排队时，当前 Reader 和 Developer 的调度及并发限制通过模拟测试。 |
+| 批量任务失败时未释放源图 | [后台进程](../blender_raw/worker.py)在每个已成功解码的缓冲区上登记清理动作。[失败注入测试](../tests/export_buffer_cleanup.py)检查中途解码失败、渲染准备失败以及保留未保存修改。 |
+
+### 混合批次
+
+在 Linux 测试副本中连续处理 32 个合成 DNG，启用 Exposure 与 Retouch，其中 4 份输入被故意损坏。后台进程用时 28.39 秒，采样峰值约 878 MiB。4 个失败项没有阻断后续 28 份有效文件。导出目录只有预期文件，所有有效输出的浮点像素摘要一致。该批次是小图稳定性检查，不能代替大图长时间压力测试。
+
+第一次压力测试脚本跨越多次 `lib.photos.add()` 保存 Blender RNA 对象，集合扩容后访问失效引用触发崩溃。插件的导出操作从当前图库重新读取选择。按同样方式编写的[批量回归](../tests/batch_export_stress.py)通过。外部脚本应保存照片 UID，在图库增删完成后重新查询照片。
+
+### beta.2 的初步实验和待办
+
+1. **胶片批处理的初始化。** [原生桥接代码](../blender_raw/vendor/spektrafilm/photo_bridge.mm)每次调用都会创建并销毁渲染器。Metal 后端在初始化期间加载着色器源码并创建计算管线。[独立 C++ 实验](../tests/renderer_lifetime.cpp)直接链接随包库，以默认参数分别调用单帧入口和持有同一渲染器的接口。[第一次测量](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51583548403)中，Apple 虚拟设备创建渲染器耗时 8.57 秒，960×640 单帧入口约 6.74 秒，同尺寸复用后第二、三帧约 0.020、0.019 秒。Windows 软件 Vulkan 对应约 0.644 秒和 0.502、0.517 秒。此实验不经过 Blender，不计入快照、RAW 和 EXR 成本，不能推算插件整体加速倍数。
+2. **守住调色一致性。** 第一次实验在 Metal 上用旧标量接口传入 +0.5 EV 时，两条路径最大绝对差约 0.0151，超过 0.00001 阈值。此案例不能单独证明是缓存失效问题。当前插件把曝光施加到上游 RGB，发送零胶片 EV。beta.2 继续使用每帧独立的引擎。优先考虑在同一导出进程内按配方限定复用范围，遇到错误或设备切换销毁实例。合入前还需验证逐款胶片、黑白和反转、颗粒、空间效果、显存回收及长批次。实时预览由独立进程执行，跨进程复用需要另行评估取消和崩溃隔离。
+3. **Retouch 大图内存。** 检测模型已有缩图和会话缓存。全尺寸遮罩、多个模糊尺度、图像合成和输出缓冲会同时占用内存。下一轮应分开测量遮罩生成、合成和 EXR 写入，优先检查关闭的分支是否能在保持 Skin Mask 和边缘一致的前提下跳过。当前保留原有图像算法及串行导出。
+
+[第二次原生对照](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51583836615)按现行曝光方式将输入 RGB 放大 1.5 倍，并切换分辨率、Portra 800 和默认配方。Windows 软件 Vulkan 的 15 次复用结果与单帧参考完全一致。960×640 单帧入口约 0.333 秒，复用的三次中位数约 0.271 秒。Mac 的扩展实验见同一记录和 [macOS 26 记录](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51584384252)，不计入已验证的安装包功能。
+
+## 复测方式
+
+在干净 Blender 5.3 配置中启用安装包，记录其 SHA-256 和实际图形设备。进入源码包根目录，按平台使用 Blender 可执行文件的完整路径。前五项需要可用的原生 Lite 设备。第一项可在末尾追加 `-- --reference "/path/to/previous/vendor/spektrafilm"` 对照旧版原生库，目录内须保留查找表和着色器。最后一项仅在本地使用可读取的 RAW，临时拷贝在结束后清除。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_export_session.py
+blender -b --offline-mode --python-exit-code 1 -P tests/render_benchmark.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_worker_render.py
+blender -b --offline-mode --python-exit-code 1 -P tests/native_scene_pipeline.py -- --installed --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/spektrafilm_graph.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/film_exchange.py
+blender -b --offline-mode --python-exit-code 1 -P tests/export_buffer_cleanup.py
+blender -b --offline-mode --python-exit-code 1 -P tests/export_failed_selection.py
+blender -b --offline-mode --python-exit-code 1 -P tests/raw_preview_resize.py
+blender -b --offline-mode --python-exit-code 1 -P tests/batch_export_format.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/batch_export_stress.py
+blender -b --offline-mode --python-exit-code 1 -P tests/retouch_raw_export.py -- "/path/to/photo.ARW"
+```
+
+原生实验的头文件来自 `blender_raw/vendor/spektrafilm/core-source.tar.gz` 中的 `src/SpektraAppBridge.h`。使用 C++17 编译 [renderer_lifetime.cpp](../tests/renderer_lifetime.cpp) 并链接同目录下该平台的随包库。默认测试改变输入亮度、分辨率与胶片，追加 `--legacy-ev` 可单独检查旧接口的曝光参数。

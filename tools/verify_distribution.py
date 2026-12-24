@@ -16,7 +16,7 @@ if not __debug__:
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {
     "README.md", "CHANGELOG.md", "LICENSE", ".gitignore", ".gitattributes", "AGENTS.md",
-    "docs/workflow.md", "docs/development.md", "docs/development-log.md",
+    "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
     "docs/spektrafilm-beta5-mac-handoff.md",
     "docs/spektrafilm-beta6-mac-handoff.md",
     "docs/auto-level-beta7-mac-handoff.md",
@@ -46,7 +46,7 @@ LITE_FILES = {
     "extension.patch", "windows.patch", "photo_bridge.mm", "photo_film.def",
     "additional-stock-data.tar.gz", "pack_stock_data.py", "pack_stock_grain.py",
     "stock_grain.toml", "stock_grain_areas.json", "stock-tables.patch",
-    "stock_defaults.json", "bw-stock-model.patch",
+    "stock_defaults.json", "bw-stock-model.patch", "frame-resources.patch",
     "dyeworks-eterna-print-filters.json", "NOTICE.md", "CHANGELOG.txt",
 }
 RETIRED_OFX_FILES = {
@@ -115,6 +115,18 @@ def verify_lite(package):
         assert package.getinfo(root + name).file_size, "Empty Spektrafilm Lite file: " + name
         if "LICENSE" in name or "NOTICES" in name:
             assert package.read(root + name).strip(), "Empty Spektrafilm Lite notice: " + name
+    for name, digest in {
+        "SpektraHanatos2025Spectra.f32": "d615aaedaf269d07b14a351c0c9d54dc7c1df55e9da5f96246e4a737e0fe320f",
+        "SpektraOutputGamutCompression.f32": "d633700344a0e47f6729e14d20418b7048695ea22fecc59dc30f23f66f3956f6",
+    }.items():
+        assert hashlib.sha256(package.read(root + name)).hexdigest() == digest, name
+    # Catch a stale library on either platform before shipping Python bindings
+    # that require the new API. Actual symbol lookup is tested inside Blender.
+    for name in ("photo_film.dll", "libphoto_film.dylib"):
+        library = package.read(root + name)
+        for symbol in ("photo_film_probe", "photo_film_render_parameters",
+                       "photo_film_render_batch", "photo_film_batch_end"):
+            assert symbol.encode() + b"\0" in library, f"{name} missing {symbol}"
     archives = {
         "core-source.tar.gz": {"LICENSE.txt", "Legal/THIRD_PARTY_NOTICES.txt",
                                "src/SpektraAppBridge.mm", "src/SpektraMetalRenderer.mm",

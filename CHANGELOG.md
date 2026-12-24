@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0-beta.3 — Unreleased
+
+- Reuse the native Lite renderer during batch exports with matching dimensions, settings and frame. Release temporary GPU buffers after each image. Opening the node menu now checks Metal or Vulkan support without compiling all rendering pipelines.
+- Reduce full-resolution Retouch memory use when whitening is off and the internal graph is unchanged. Reuse the white balance preview for automatic and sampled RAW development when the crop matches.
+- Use **Select Failed Exports** in the Gallery to select visible photos that failed in the last batch. Review filenames and overwrite settings before exporting again.
+- Label exports that finish after switching projects and clean up stalled preview decoders when closing a file.
+
 ## 1.3.0-beta.2 — Unreleased
 
 - Accelerated RAW highlight recovery and reduced temporary memory used to pass large images to Spektrafilm Lite. Unsupported image dimensions are checked before reading the full frame.

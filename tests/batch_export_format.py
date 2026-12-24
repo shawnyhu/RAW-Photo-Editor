@@ -55,7 +55,7 @@ def state(scene):
 
 def run(folder):
     data = gzip.decompress((ROOT / 'tests/fixtures/highlight-chart.dng.gz').read_bytes())
-    photos = []
+    photo_ids = []
     for index in range(3):
         original = folder / f'Photo-{index + 1}.dng'
         original.write_bytes(data)
@@ -69,7 +69,9 @@ def run(folder):
         dev.camera_input, dev.look = 'AUTO', 'NONE'
         dev.auto_exposure, dev.white_balance = 'AS_SHOT', 'CAMERA'
         photo.selected = True
-        photos.append(photo)
+        photo_ids.append(photo.uid)
+    # Growing Blender's collection can invalidate previously returned RNA wrappers.
+    photos = [catalog.lookup_photo(bpy.context.scene, uid) for uid in photo_ids]
     selected = photos[0].scene
     options = selected.render.image_settings
     options.file_format, options.color_mode, options.quality = 'JPEG', 'BW', 87
