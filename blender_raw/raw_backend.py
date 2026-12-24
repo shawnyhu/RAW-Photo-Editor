@@ -521,7 +521,9 @@ class _CameraHighlights:
         self.common_white = 65535 * self.gains.min()
 
     def _correction(self, tile):
-        peak = tile.max(axis=-1)
+        # Two channel-wise passes avoid a separate three-value reduction per pixel.
+        peak = np.maximum(tile[..., 0], tile[..., 1])
+        np.maximum(peak, tile[..., 2], out=peak)
         near_white = peak > _HIGHLIGHT_START
         if not near_white.any():
             return near_white, None

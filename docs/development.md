@@ -77,7 +77,7 @@ macOS 将命令开头的 `& $blender` 换成 `"$blender"`。这条命令使用�
 从同一份工作树生成安装包和源码包。打包后在仓库根目录运行以下命令，替换示例版本号。将源码包与二进制安装包放在同一下载位置并标明对应版本。
 
 ```sh
-python3 tools/verify_distribution.py dist/raw_photo_editor-1.3.0-beta.1.zip dist/raw_photo_editor-source-1.3.0-beta.1.zip
+python3 tools/verify_distribution.py dist/raw_photo_editor-1.3.0-beta.2.zip dist/raw_photo_editor-source-1.3.0-beta.2.zip
 ```
 
 检查项包括项目及依赖的许可文件、源码归档、构建脚本、胶片数据署名、着色器、模型与运行时哈希，以及两个 ZIP 中扩展文件的逐字节一致性。检查拒绝旧 OFX 宿主和插件文件。保留 Lite 代码中的上游项目名、原始许可及 [胶片修改记录](../blender_raw/vendor/spektrafilm/CHANGELOG.txt)。更换依赖时需人工复核授权范围、来源、版本、修改日期及再分发要求，更新 [第三方声明](../blender_raw/vendor/THIRD_PARTY.md)。发布时核实外部对应源码（包括 [Exiv2](https://github.com/Exiv2/exiv2/archive/refs/tags/v0.28.9.tar.gz)）仍可下载，并在下载页提供源码指引。

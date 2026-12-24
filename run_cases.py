@@ -1,4 +1,4 @@
-import subprocess,sys,time,tempfile
+import os, subprocess,sys,time,tempfile
 from pathlib import Path
 failed = []
 cases = [
@@ -6,8 +6,17 @@ cases = [
     'spektrafilm_graph --installed', 'retired_film --installed',
     'sony_arw6_synthetic --installed', 'retouch_preview --installed',
     'retouch_ai --installed', 'retouch_mask --installed', 'batch_export_format --installed',
-    'native_install_smoke'
+    'native_install_smoke', 'raw_highlights --installed', 'film_exchange --installed',
+    'film_worker_render --installed', 'spektrafilm_processing --installed --pixels',
+    'spektrafilm_recovery --installed', 'adjust_effect_cards --installed'
 ]
+suite = os.environ.get('SUITE')
+if suite == 'benchmark':
+    cases = [cases[0], 'film_exchange --installed', 'film_worker_render --installed']
+elif suite == 'pipeline':
+    cases = [case for case in cases[1:] if not case.startswith(('film_worker_render','film_exchange'))]
+elif suite == 'stocks':
+    cases = ['spektrafilm_stock_defaults --pixels']
 for case in cases:
     script,*args=case.split()
     print(f'RUN {script}',flush=True)

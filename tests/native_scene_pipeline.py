@@ -82,6 +82,30 @@ def alpha_exchange(folder):
     print('PASS Lite preserves transparency and premultiplied colour', flush=True)
 
 
+def detached_scan(scene, film):
+    key = film_preview._key(film)
+    output = film.node_tree.nodes['Film Output'].inputs['Image']
+    with patch.object(film_preview, '_active_nodes', return_value={key: (scene, film, ())}):
+        for live in (True, False):
+            film.live_preview = live
+            image = bpy.data.images.new('Held scan', width=64, height=48, float_buffer=True)
+            film_node.apply_result(film, image)
+            film.status = 'Ready'
+            film_preview._pending.pop(key, None)
+            film_preview._seen[key] = film_preview._signature(film, scene)[0]
+            film_preview._tick()
+            assert film_preview._result_image(film) == image and key not in film_preview._pending
+            assert output.links[0].from_node.name == 'Film Position'
+
+            bpy.data.images.remove(image, do_unlink=True)
+            assert film_preview.preview_status(film)[0] == 'IDLE'
+            film_preview._tick()
+            assert output.links[0].from_node.name == 'Film Input'
+            assert (key in film_preview._pending) == live
+            assert film_preview.preview_status(film)[0] == ('QUEUED' if live else 'IDLE')
+    print('PASS detached Film images restore the input and only live previews queue a replacement', flush=True)
+
+
 def run(folder):
     scene = bpy.data.scenes.new('Native pipeline pixels')
     scene.render.resolution_x, scene.render.resolution_y = 64, 48
@@ -130,6 +154,8 @@ def run(folder):
     calls = []
 
     def half(source, output, recipe, **kwargs):
+        # All intermediate captures must be owned by the parent job on cancellation.
+        assert folder.resolve() in Path(source).resolve().parents, source
         pixels = read(source)
         calls.append(pixels.copy())
         pixels[:, :, :3] *= .5
@@ -156,6 +182,7 @@ def run(folder):
     getattr(exposure_effect.properties.inputs, parameter.identifier).value = 3.0
     assert scene_pipeline.stack_signature(scene) != before
     print('PASS thumbnail signature and temporary film result restoration', flush=True)
+    detached_scan(scene, film)
 
 
 def real_film(folder):

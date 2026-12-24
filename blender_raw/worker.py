@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Entry point for isolated decoding and for Blender's background export process."""
 import importlib.util
+from contextlib import ExitStack
 from importlib import import_module
 import json
 import os
@@ -96,14 +97,19 @@ def film_preview(req):
     film_bake.preview(bpy.data.scenes[req['scene']], tree, tree.nodes[req['node']], req['output'])
 
 
+def _release_pixels(image):
+    if image and not image.is_dirty:
+        image.buffers_free()
+
+
 def export_batch(req):
     import bpy
     package = _load_snapshot(req)
     log = Path(req["report"])
-    for item in req["items"]:
+    for index, item in enumerate(req["items"]):
         result = {"name": item["name"], "path": item["path"]}
         dest = Path(item["path"])
-        temp = dest.with_name(f".photo-editor-{uuid.uuid4().hex}{dest.suffix}")
+        temp = Path(req["staging"]) / f"{index}{dest.suffix}"
         photo = None
         export_scene = None
         try:
@@ -112,14 +118,14 @@ def export_batch(req):
             if not photo:
                 raise RuntimeError("The photo is missing from the snapshot")
             source_scene = package.compositor.ensure_photo_scene(bpy.context, photo)
-            with tempfile.TemporaryDirectory(dir=log.parent, prefix="pixels-") as scratch:
+            with tempfile.TemporaryDirectory(dir=log.parent, prefix="pixels-") as scratch, ExitStack() as buffers:
                 sources, developers = _render_inputs(package, photo, source_scene)
                 for source in sources:
                     binding = req["bindings"].get(source.uid, {})
                     if binding.get("source"):
                         source.filepath = binding["source"]
-                    package.catalog.ensure_full(bpy.context, source, scratch=scratch)
-                variants = []
+                    image = package.catalog.ensure_full(bpy.context, source, scratch=scratch)
+                    buffers.callback(_release_pixels, image)
                 for source, node in developers:
                     binding = req["bindings"].get(source.uid, {})
                     profile = binding.get("profiles", {}).get(node.instance_uid)
@@ -128,7 +134,8 @@ def export_batch(req):
                     lut = binding.get("luts", {}).get(node.instance_uid)
                     if lut:
                         node.lut_path = lut
-                    variants.append(package.catalog.ensure_developer_full(bpy.context, source, node, scratch=scratch))
+                    image = package.catalog.ensure_developer_full(bpy.context, source, node, scratch=scratch)
+                    buffers.callback(_release_pixels, image)
                 _report_event(log, {"name": item["name"], "stage": "Rendering"})
                 output_scene = bpy.data.scenes.get(req.get("output_settings_scene", ""))
                 if req.get("output_settings_scene") and output_scene is None:
@@ -143,12 +150,6 @@ def export_batch(req):
                     warning = metadata.copy_to_jpeg(package.catalog.source_file(photo), temp)
                     if warning:
                         result["warning"] = warning
-                for source in sources:
-                    if source.image and not source.image.is_dirty:
-                        source.image.buffers_free()
-                for image in variants:
-                    if not image.is_dirty:
-                        image.buffers_free()
             # Publish only once the render and metadata work have finished.
             try:
                 if req.get("overwrite", False):

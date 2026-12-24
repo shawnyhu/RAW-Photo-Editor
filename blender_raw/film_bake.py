@@ -392,7 +392,9 @@ def preview(scene, tree, node, output):
     root = effect.node_group
     nodes = _scene_film_passes(scene_pipeline.upstream(scene, [node.inputs['Image']], effect=effect,
                                                       parents=path, mode='PREVIEW'))
-    with TemporaryDirectory(prefix='spektrafilm-preview-') as tmp:
+    # A superseded worker can be killed before it runs cleanup. Keep captures
+    # under the snapshot directory the parent removes once the worker exits.
+    with TemporaryDirectory(dir=Path(output).parent, prefix='spektrafilm-preview-') as tmp:
         folder = Path(tmp)
         with _materialize(scene, nodes, folder, 'PREVIEW'):
             _process(scene, root, node, path, folder, Path(output), mode='PREVIEW')

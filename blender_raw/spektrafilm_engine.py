@@ -279,12 +279,17 @@ def validate_parameter(name, value, section=None):
     return kind
 
 
+def validate_dimensions(width, height):
+    """Check the native RGBA row stride and buffer size before allocating pixels."""
+    if min(height, width) <= 0 or width * 16 >= 2**31 or width * height > (2**32 - 1) // 16:
+        raise ValueError("Image dimensions exceed the film renderer's supported buffer range")
+
+
 def _frame_size(pixels, channels):
     if pixels.ndim != 3 or pixels.shape[2] != channels:
         raise ValueError(f"Spektrafilm expects an H × W × {channels} image")
     height, width = pixels.shape[:2]
-    if min(height, width) <= 0 or width * 16 >= 2**31 or width * height > (2**32 - 1) // 16:
-        raise ValueError("Image dimensions exceed the film renderer's supported buffer range")
+    validate_dimensions(width, height)
     return height, width
 
 

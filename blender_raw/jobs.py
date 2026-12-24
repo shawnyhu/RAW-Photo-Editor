@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Bounded background jobs. Only timer callbacks touch Blender data."""
 from collections import OrderedDict
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 import json
 import os
@@ -28,7 +29,7 @@ _worker = str(Path(__file__).with_name("worker.py"))
 class _ExportJob:
     process: subprocess.Popen
     worker_dir: tempfile.TemporaryDirectory
-    snapshot_dir: tempfile.TemporaryDirectory
+    cleanup: ExitStack
     report: Path
     total: int
     offset: int = 0
@@ -376,24 +377,24 @@ def start_export(context, photos, directory, fmt="", *, output_settings_scene=No
     if not items:
         raise ValueError("Select at least one photo to export")
     bindings = _export_bindings(photos, library)
-    snapshot_dir = tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-export-")
-    try:
-        folder = Path(snapshot_dir.name)
+    with ExitStack() as cleanup:
+        folder = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-export-")))
         snapshot = str(folder / "gallery.blend")
         if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
             raise RuntimeError("Could not save an export snapshot")
         report = folder / "report.jsonl"
+        # Only the parent can clean up after a killed worker. Keep partial outputs
+        # on the destination volume for atomic publication, away from saved files.
+        staging = cleanup.enter_context(tempfile.TemporaryDirectory(dir=directory, prefix=".photo-editor-"))
         req = dict(mode="export", package=__package__, format_override=fmt,
                    output_settings_scene=output_settings_scene.name if output_settings_scene else "",
                    items=items, bindings=bindings, overwrite=overwrite,
-                   snapshot=snapshot, report=str(report))
+                   snapshot=snapshot, report=str(report), staging=staging)
         proc, proc_dir = _start(req, blender=True)
-        _export = _ExportJob(proc, proc_dir, snapshot_dir, report, len(items))
-        _details, _summary = [], f"Exporting 0 / {len(items)}"
-        redraw()
-    except Exception:
-        snapshot_dir.cleanup()
-        raise
+        cleanup.callback(proc_dir.cleanup)
+        _export = _ExportJob(proc, proc_dir, cleanup.pop_all(), report, len(items))
+    _details, _summary = [], f"Exporting 0 / {len(items)}"
+    redraw()
 
 
 def _poll_export(cancel=False):
@@ -405,7 +406,11 @@ def _poll_export(cancel=False):
     cancelled = cancel and proc.poll() is None
     if cancelled:
         proc.terminate()
-        proc.wait(timeout=15)
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
     # Check exit first. Once the worker has exited its final report is complete.
     running = proc.poll() is None
     job.read_updates()
@@ -432,8 +437,7 @@ def _poll_export(cancel=False):
         if len(_details) > len(failed):
             _summary += f" {len(_details) - len(failed)} metadata warnings."
     _export = None
-    job.worker_dir.cleanup()
-    job.snapshot_dir.cleanup()
+    job.cleanup.close()
     redraw()
 
 

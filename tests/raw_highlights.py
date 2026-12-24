@@ -71,6 +71,21 @@ def check(source, folder, name, settings, size):
     print(f"PASS {name}, {size}, scene-linear lamp core {core.round(5)}", flush=True)
 
 
+# Exercise the threshold in each channel on a cropped, strided frame. The
+# fourth channel is padding and the decoder's input must stay unchanged.
+threshold = int(raw_backend._HIGHLIGHT_START)
+frame = np.full((2, 8, 4), 65535, dtype=np.uint16)
+tile = frame[:, 1::2, :3]
+tile[:] = threshold
+for channel in range(3):
+    tile[1, channel, channel] += 1
+original = frame.copy()
+highlights = raw_backend._CameraHighlights(frame[:, 1::2], (.5, 1., .625))
+mask, _ = highlights._correction(highlights.pixels)
+np.testing.assert_array_equal(mask, tile.max(axis=-1) > raw_backend._HIGHLIGHT_START)
+np.testing.assert_array_equal(frame, original)
+
+
 with TemporaryDirectory(prefix="bpe-raw-highlights-") as temporary:
     source = Path(temporary) / "highlight-chart.dng"
     source.write_bytes(gzip.decompress(Path(__file__).with_name("fixtures")

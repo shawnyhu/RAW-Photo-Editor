@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0-beta.2 — Unreleased
+
+- Accelerated RAW highlight recovery and reduced temporary memory used to pass large images to Spektrafilm Lite. Unsupported image dimensions are checked before reading the full frame.
+- Fixed stale Film previews after removing a cached image. Live previews regenerate the image and paused previews show their input.
+- Cancelling a preview or batch export now cleans up intermediate renders. The export worker releases decoded image buffers after failed items as well as successful ones.
+
 ## 1.3.0-beta.1 — Unreleased
 
 - Removed the Spektrafilm OFX node, OpenFX host, plugin folder preferences and external renderer. **Spektrafilm Lite** retains its bundled renderer, film stocks and personal presets.

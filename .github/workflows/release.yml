@@ -1,9 +1,9 @@
-name: RAW Photo Editor 1.3.0-beta.1 installed render validation
+name: RAW Photo Editor 1.3.0-beta.2 installed render validation
 on: workflow_dispatch
 permissions:
   contents: read
 env:
-  INSTALLER_SHA256: ef5c82da2f6350fd180ba2299f9401b05afea6197b77092d7d978c364fd07ecf
+  INSTALLER_SHA256: 2744af8aab88ef8e8fba82e30ca8618a55c2abcd5477dffae13c91b38517ab3e
 jobs:
   recover:
     runs-on: ubuntu-24.04
@@ -24,8 +24,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
-        driver: [mesa25, warp]
+        os: [macos-15]
+        suite: [benchmark, pipeline]
+    env:
+      SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -77,13 +79,8 @@ jobs:
           & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $mesa = "$env:RUNNER_TEMP/mesa.7z"
-          if ('${{ matrix.driver }}' -eq 'mesa25') {
-            curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
-            if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5') { throw 'Mesa 25 verification failed' }
-          } else {
-          curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/26.0.3/mesa3d-26.0.3-release-msvc.7z'
-          if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'de1ec45c906164de2c046288a8969e83cf2d51d031dc8dfd1f9371bb31cd6755') { throw 'Mesa verification failed' }
-          }
+          curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
+          if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5') { throw 'Mesa verification failed' }
           7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP/mesa" $mesa 'x64/*'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $rt = "$env:RUNNER_TEMP/loader.zip"
@@ -93,12 +90,6 @@ jobs:
           $rtDir = "$env:RUNNER_TEMP/loader/VulkanRT-X64-1.4.335.0-Components/x64"
           Copy-Item "$rtDir/vulkan-1.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/"
           $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json").Path
-          if ('${{ matrix.driver }}' -eq 'warp') {
-            $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/dzn_icd.x86_64.json").Path
-            $env:DZN_DEBUG = 'warp'
-            Copy-Item "$env:RUNNER_TEMP/mesa/x64/dxil.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/" -Force
-            Copy-Item "$env:RUNNER_TEMP/mesa/x64/dxil.dll" $rtDir -Force
-          }
           $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
           # Elevated Vulkan loaders ignore VK_DRIVER_FILES. Limit the registration to hosted Windows VMs.
           if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {

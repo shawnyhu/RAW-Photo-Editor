@@ -134,6 +134,25 @@ def run(folder):
     assert [state(p.scene) for p in photos[1:]] == original_states[1:]
     print('PASS programmatic per-photo formats, quality and custom output curve settings', flush=True)
 
+    # A cancelled child cannot run its own finally blocks. Put a stand-in
+    # partial EXR alongside its real render sandbox before terminating it.
+    destination = folder / 'cancelled'
+    destination.mkdir()
+    saved = destination / 'keep.exr'
+    saved.write_bytes(b'previously saved')
+    try:
+        jobs.start_export(bpy.context, photos, destination)
+        staging, = destination.glob('.photo-editor-*')
+        intermediate = staging / 'film' / 'input.exr'
+        intermediate.parent.mkdir()
+        intermediate.write_bytes(b'incomplete')
+    finally:
+        jobs.cancel_export()
+    assert not staging.exists() and not jobs.export_running()
+    assert saved.read_bytes() == b'previously saved'
+    assert list(destination.iterdir()) == [saved]
+    print('PASS cancelled export cleans its partial files and preserves earlier output', flush=True)
+
 
 if not INSTALLED:
     addon.register()

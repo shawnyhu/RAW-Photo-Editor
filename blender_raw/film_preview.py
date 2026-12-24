@@ -56,6 +56,18 @@ def _result_image(node):
     return cached.image if cached else None
 
 
+def _detached_scan(node):
+    """An unlinked Image datablock can leave the group routed to the empty scan."""
+    tree = node.node_tree
+    if not tree or not tree.is_editable:
+        return False
+    source = tree.nodes.get("Film Input")
+    output = tree.nodes.get("Film Output")
+    target = output.inputs.get("Image") if output else None
+    return bool(source and source.outputs.get("Image") and tree.nodes.get("Film Result") and
+                target and target.links and target.links[0].from_node.name in {"Film Position", "Film Result"})
+
+
 def _worker_phase(node):
     """A replacement may already be queued while the previous job is cancelling."""
     key = _key(node)
@@ -112,7 +124,7 @@ def preview_status(node):
     if phase == 'PROCESSING':
         return "PROCESSING", "Live preview · Rendering"
     if node.status == "Ready":
-        return "READY", "Live preview · Ready"
+        return ("READY", "Live preview · Ready") if _result_image(node) else ("IDLE", "Live preview · Waiting")
     if node.status == _WAITING_RAW:
         return "IDLE", "Live preview · " + _WAITING_RAW
     if node.status and node.status != "Rendering film preview":
@@ -513,6 +525,15 @@ def _tick():
         del _pending[key]
     for key, (scene, node, parents) in active.items():
         portrait = node.bl_idname == retouch_node.TYPE
+        cached = _result_image(node)
+        if not portrait and not cached and _detached_scan(node):
+            film_node.invalidate(node)
+            redraw = True
+        if not cached and node.status == "Ready":
+            # Undo or deleting an image can detach a result without changing its inputs.
+            node.status = ""
+            _seen.pop(key, None)
+            redraw = True
         if not portrait and (error := spektrafilm_engine.backend_error()):
             _pending.pop(key, None)
             _seen.pop(key, None)
@@ -520,7 +541,6 @@ def _tick():
                 node.status = error
                 redraw = True
             continue
-        cached = _result_image(node)
         images = [cached]
         if portrait and cached and node.mask_edits:
             images.append(retouch_node.edited_image(node))
@@ -566,8 +586,7 @@ def _tick():
                 node.status = _WAITING_RAW
                 redraw = True
             continue
-        if portrait and not cached and node.status in {'', 'Ready'}:
-            # Undo or deleting an image can detach a map without changing the source.
+        if portrait and not cached and not node.status:
             _seen.pop(key, None)
         changed = signature != _seen.get(key)
         if changed or key in _pending:
