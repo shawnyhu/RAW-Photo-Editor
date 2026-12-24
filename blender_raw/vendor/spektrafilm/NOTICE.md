@@ -39,6 +39,8 @@ The session owns a single native renderer and recreates it on a size, recipe
 or frame change. Both builds apply `frame-resources.patch` to the shared app
 bridge to release transient GPU buffers after each successful render.
 The Mac device probe checks Metal and command queue availability.
+In `extension.patch`, older SDKs retain the existing fallback for GPU timer
+diagnostics when the macOS 26 timestamp frequency API is unavailable.
 The updated `windows.patch` validates the Vulkan device, tables and SPIR-V
 headers. Both defer pipeline creation to the render worker. The upstream source archives,
 shaders, data sets and their licenses are unchanged.
