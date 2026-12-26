@@ -136,13 +136,13 @@ index abb86b3..e95e97a 100644
    if (!ok) {
      renderer->lastError = renderer->renderer->lastError();
 diff --git a/src/SpektraVulkanRenderer.cpp b/src/SpektraVulkanRenderer.cpp
-index 1a0091a..1ca6662 100644
+index 1a0091a..df5af5d 100644
 --- a/src/SpektraVulkanRenderer.cpp
 +++ b/src/SpektraVulkanRenderer.cpp
 @@ -105,11 +105,6 @@ std::string envStringAny(
    return std::string(defaultValue);
  }
- 
+
 -std::filesystem::path envPath(const char *name) {
 -  const char *value = std::getenv(name);
 -  return value && value[0] ? std::filesystem::path(value) : std::filesystem::path();
@@ -153,7 +153,7 @@ index 1a0091a..1ca6662 100644
    HMODULE module = nullptr;
 @@ -144,30 +139,11 @@ std::filesystem::path modulePath() {
  }
- 
+
  std::filesystem::path findResourcePath(const std::filesystem::path &relativePath) {
 -  std::vector<std::filesystem::path> directories;
 -  if (std::filesystem::path resourceDir = envPath("SPEKTRAFILM_RESOURCE_DIR"); !resourceDir.empty()) {
@@ -189,7 +189,7 @@ index 1a0091a..1ca6662 100644
 @@ -356,6 +332,10 @@ bool copyMappedBytesRegionToWindow(
      return false;
    }
- 
+
 +  if (sourceX == 0 && sourceY == 0 && sourceWidth == width) {
 +    return copyMappedBytesToWindow(sourceBytes, sourceByteCount, destination, window, width, height);
 +  }
@@ -200,7 +200,7 @@ index 1a0091a..1ca6662 100644
 @@ -1311,7 +1291,7 @@ struct VulkanDiffusionComponent {
  static_assert(sizeof(VulkanDiffusionInfo) == 16u);
  static_assert(sizeof(VulkanDiffusionComponent) == 16u);
- 
+
 -constexpr uint32_t kCoreFrameFloatCount = 105u;
 +constexpr uint32_t kCoreFrameFloatCount = 107u;
  constexpr uint32_t kCoreFrameIntCount = 29u;
@@ -262,7 +262,7 @@ index 1a0091a..1ca6662 100644
 @@ -1586,6 +1583,14 @@ private:
      available = true;
    }
- 
+
 +  static bool supportsFilmCompute(const VkPhysicalDeviceProperties &props) {
 +    const auto &limits = props.limits;
 +    return limits.maxPerStageDescriptorStorageBuffers >= 31 &&
@@ -284,9 +284,9 @@ index 1a0091a..1ca6662 100644
 +      }
        return true;
      }
- 
+
 @@ -1633,6 +1642,7 @@ private:
- 
+
        VkPhysicalDeviceProperties properties{};
        vkGetPhysicalDeviceProperties(candidate, &properties);
 +      if (!supportsFilmCompute(properties)) continue;
@@ -295,7 +295,7 @@ index 1a0091a..1ca6662 100644
          bestScore = score;
 @@ -1643,7 +1653,7 @@ private:
      }
- 
+
      if (physicalDevice == VK_NULL_HANDLE) {
 -      lastError = "No Vulkan compute-capable queue family is available.";
 +      lastError = "No Vulkan compute device supports 31 storage buffers and 256-thread workgroups.";
@@ -319,7 +319,7 @@ index 1a0091a..1ca6662 100644
      vkCmdPushConstants(commandBuffer, copyPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(formatPushConstants), formatPushConstants);
      vkCmdDispatch(commandBuffer, formatGroups, 1, 1);
 +  }
- 
+
 -    VkMemoryBarrier readbackBarrier{};
 -    readbackBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 -    readbackBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -373,7 +373,7 @@ index 1a0091a..1ca6662 100644
 +    0,
 +    nullptr
 +  );
- 
+
 -    VkBufferCopy destinationDownloadRegion{};
 -    destinationDownloadRegion.size = pixelStorageByteCount;
 -    vkCmdCopyBuffer(
@@ -395,12 +395,12 @@ index 1a0091a..1ca6662 100644
 +  vkCmdCopyBuffer(commandBuffer,
 +    destinationFormatConvert ? coreFrame.destinationHalf.buffer : coreFrame.destination.buffer,
 +    readbackStaging.buffer, 1, &download);
- 
+
    VkMemoryBarrier hostBarrier{};
    hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 @@ -6739,23 +6735,21 @@ bool VulkanRenderer::Impl::renderCoreBootstrap(
    diagnostics.commandBufferMs = elapsedMilliseconds(commandStart, commandEnd);
- 
+
    const PerfClock::time_point outputCopyStart = PerfClock::now();
 -  ScratchBuffer &readbackStaging = destinationIsHalf ? coreFrame.destinationHalfStaging : coreFrame.destinationStaging;
 -  const VkDeviceSize readbackByteCount = destinationIsHalf ? halfByteCount : byteCount;
@@ -431,18 +431,148 @@ index 1a0091a..1ca6662 100644
      lastError = "The requested render window does not fit inside the Vulkan destination image view.";
      return false;
    }
-@@ -7575,7 +7569,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7498,6 +7492,37 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+   };
+   centerTileWidth = growTileForOverlap(centerTileWidth, static_cast<uint32_t>(fullWidth));
+   centerTileHeight = growTileForOverlap(centerTileHeight, static_cast<uint32_t>(fullHeight));
++  // Preserve the complete blur and grain neighborhood. Only shrink the tile
++  // center when a working image would overflow a single storage descriptor.
++  const uint32_t grainPlanes = params.grainEnabled && params.grainModel == GrainModel::Production ? 3u : 1u;
++  const uint32_t diffusionPlanes = params.cameraDiffusionEnabled || params.printDiffusionEnabled
++    ? diffusionGroupSize : 1u;
++  const uint64_t pixelsPerBuffer = physicalDeviceProperties.limits.maxStorageBufferRange /
++    (4u * sizeof(float) * std::max(grainPlanes, diffusionPlanes));
++  const uint32_t workingWidthLimit = std::min<uint32_t>(fullWidth, centerTileWidth + 2u * overlap);
++  const uint32_t workingHeightLimit = std::min<uint32_t>(fullHeight, centerTileHeight + 2u * overlap);
++  if (static_cast<uint64_t>(workingWidthLimit) * workingHeightLimit > pixelsPerBuffer) {
++    const uint32_t square = static_cast<uint32_t>(std::sqrt(static_cast<double>(pixelsPerBuffer)));
++    const uint32_t widthBudget = static_cast<uint32_t>(pixelsPerBuffer / std::min(square, workingHeightLimit));
++    const uint32_t heightBudget = static_cast<uint32_t>(pixelsPerBuffer / std::min(square, workingWidthLimit));
++    // Avoid tiny centers that would re-render the same neighborhood thousands
++    // of times. Unsupported combinations must fail rather than truncate a halo.
++    auto fitCenter = [&](uint32_t &center, uint32_t extent, uint32_t budget) {
++      if (extent <= budget) {
++        return true;
++      }
++      if (budget < 2u * overlap + 64u) {
++        return false;
++      }
++      center = std::min(center, (budget - 2u * overlap) & ~15u);
++      return true;
++    };
++    if (!fitCenter(centerTileWidth, workingWidthLimit, widthBudget) ||
++        !fitCenter(centerTileHeight, workingHeightLimit, heightBudget)) {
++      lastError = "The combined film effects exceed this Vulkan device's tile buffer range.";
++      return false;
++    }
++  }
+   const uint32_t tileColumns =
+     (static_cast<uint32_t>(fullWidth) + centerTileWidth - 1u) / centerTileWidth;
+   const uint32_t tileRows =
+@@ -7526,44 +7551,50 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+     return false;
+   }
+   const VkDeviceSize fullSourceByteCount = static_cast<VkDeviceSize>(fullSourceByteCount64);
+-  if (!ensureCoreFrameResources() ||
+-      !ensureUploadScratchBuffer(
+-        coreFrame.sourceStaging,
+-        fullSourceByteCount,
+-        "core tiled full-frame source staging",
+-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+-      ) ||
+-      !ensurePrivateScratchBuffer(coreFrame.source, fullSourceByteCount, "core tiled full-frame source")) {
+-    updateSharedDiagnostics();
+-    return false;
+-  }
+-  if (!coreFrame.sourceStaging.mapped) {
+-    lastError = "Vulkan tiled full-frame source staging buffer is not mapped.";
+-    updateSharedDiagnostics();
+-    return false;
+-  }
+-  if (!fullSourcePixels.empty()) {
+-    std::memcpy(coreFrame.sourceStaging.mapped, fullSourcePixels.data(), static_cast<size_t>(fullSourceByteCount));
+-  } else if (!copySourceToFloatStaging(
+-               source,
+-               window,
+-               fullWidth,
+-               fullHeight,
+-               static_cast<float *>(coreFrame.sourceStaging.mapped)
+-             )) {
+-    lastError = "The requested tiled full-frame source upload does not fit inside the Vulkan source image view.";
+-    updateSharedDiagnostics();
+-    return false;
+-  }
+-  if (!flushMappedScratchBuffer(coreFrame.sourceStaging, fullSourceByteCount, "core tiled full-frame source staging") ||
+-      !copyBufferImmediate(
+-        coreFrame.sourceStaging.buffer,
+-        coreFrame.source.buffer,
+-        fullSourceByteCount,
+-        "vkQueueSubmit(tiled full-frame source upload)"
+-      )) {
+-    updateSharedDiagnostics();
+-    return false;
++  // The exposure shader accepts either absolute or tile-local input. Print-only
++  // bypasses exposure and always indexes its source relative to the working tile.
++  const bool useFullFrameSource = fullSourceByteCount <= physicalDeviceProperties.limits.maxStorageBufferRange &&
++                                  params.process != ProcessMode::ProcessNegative;
++  if (useFullFrameSource) {
++    if (!ensureCoreFrameResources() ||
++        !ensureUploadScratchBuffer(
++          coreFrame.sourceStaging,
++          fullSourceByteCount,
++          "core tiled full-frame source staging",
++          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
++        ) ||
++        !ensurePrivateScratchBuffer(coreFrame.source, fullSourceByteCount, "core tiled full-frame source")) {
++      updateSharedDiagnostics();
++      return false;
++    }
++    if (!coreFrame.sourceStaging.mapped) {
++      lastError = "Vulkan tiled full-frame source staging buffer is not mapped.";
++      updateSharedDiagnostics();
++      return false;
++    }
++    if (!fullSourcePixels.empty()) {
++      std::memcpy(coreFrame.sourceStaging.mapped, fullSourcePixels.data(), static_cast<size_t>(fullSourceByteCount));
++    } else if (!copySourceToFloatStaging(
++                 source,
++                 window,
++                 fullWidth,
++                 fullHeight,
++                 static_cast<float *>(coreFrame.sourceStaging.mapped)
++               )) {
++      lastError = "The requested tiled full-frame source upload does not fit inside the Vulkan source image view.";
++      updateSharedDiagnostics();
++      return false;
++    }
++    if (!flushMappedScratchBuffer(coreFrame.sourceStaging, fullSourceByteCount, "core tiled full-frame source staging") ||
++        !copyBufferImmediate(
++          coreFrame.sourceStaging.buffer,
++          coreFrame.source.buffer,
++          fullSourceByteCount,
++          "vkQueueSubmit(tiled full-frame source upload)"
++        )) {
++      updateSharedDiagnostics();
++      return false;
++    }
+   }
+
+   RendererDiagnostics aggregate{};
+@@ -7573,9 +7604,8 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+   aggregate.tileWidth = centerTileWidth;
+   aggregate.tileHeight = centerTileHeight;
    aggregate.tileOverlap = overlap;
-   aggregate.uploadBytes = static_cast<uint64_t>(fullSourceByteCount);
- 
+-  aggregate.uploadBytes = static_cast<uint64_t>(fullSourceByteCount);
++  aggregate.uploadBytes = useFullFrameSource ? fullSourceByteCount : 0u;
+
 -  const int32_t pixelBytes = destination.components * destination.bytesPerComponent;
    bool capturedPassList = false;
    uint32_t tileIndex = 0u;
    for (uint32_t tileY = 0u; tileY < tileRows; ++tileY) {
-@@ -7607,28 +7600,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7607,28 +7637,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
          return false;
        }
- 
+
 -      const uint64_t tileByteCount =
 -        static_cast<uint64_t>(workingWidth) *
 -        static_cast<uint64_t>(workingHeight) *
@@ -468,16 +598,28 @@ index 1a0091a..1ca6662 100644
        activeTileContext.enabled = true;
        activeTileContext.fullWidth = static_cast<uint32_t>(fullWidth);
        activeTileContext.fullHeight = static_cast<uint32_t>(fullHeight);
-@@ -7641,7 +7612,7 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7639,9 +7647,9 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+       activeTileContext.centerWidth = static_cast<uint32_t>(centerWidth);
+       activeTileContext.centerHeight = static_cast<uint32_t>(centerHeight);
        activeTileContext.halationBoostMilestoneEnabled = halationBoostMilestoneEnabled;
-       activeTileContext.fullFrameSource = true;
+-      activeTileContext.fullFrameSource = true;
++      activeTileContext.fullFrameSource = useFullFrameSource;
        const RenderWindow workingWindow{workingX0, workingY0, workingX1, workingY1};
 -      const bool tileOk = renderCoreBootstrap(source, tileDestination, workingWindow, tileParams, time);
 +      const bool tileOk = renderCoreBootstrap(source, destination, workingWindow, tileParams, time);
        activeTileContext = {};
- 
+
        const RendererDiagnostics tileDiagnostics = diagnostics;
-@@ -7729,25 +7700,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+@@ -7661,7 +7669,7 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
+         std::max(aggregate.privateScratchAllocationBytes, tileDiagnostics.privateScratchAllocationBytes);
+       aggregate.privateScratchAllocationCount =
+         std::max(aggregate.privateScratchAllocationCount, tileDiagnostics.privateScratchAllocationCount);
+-      aggregate.uploadBytes = std::max(aggregate.uploadBytes, tileDiagnostics.uploadBytes);
++      aggregate.uploadBytes += tileDiagnostics.uploadBytes;
+       aggregate.sharedBackend = tileDiagnostics.sharedBackend;
+       aggregate.sharedBackendGeneration = tileDiagnostics.sharedBackendGeneration;
+       aggregate.sharedQueueCount = tileDiagnostics.sharedQueueCount;
+@@ -7729,25 +7737,6 @@ bool VulkanRenderer::Impl::renderTiledBootstrap(
          updateSharedDiagnostics();
          return false;
        }
@@ -502,11 +644,11 @@ index 1a0091a..1ca6662 100644
 -      }
      }
    }
- 
-@@ -7853,6 +7805,42 @@ bool VulkanRenderer::render(
+
+@@ -7853,6 +7842,42 @@ bool VulkanRenderer::render(
    return false;
  }
- 
+
 +bool probeVulkanRenderer(std::string &message) {
 +  const auto checkTable = [&](const char *name, size_t elements) {
 +    std::error_code ec;

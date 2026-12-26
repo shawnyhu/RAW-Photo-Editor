@@ -152,8 +152,14 @@ Its print/scan shader computes black and white reference luminances for the
 active film and paper and interprets the scanner levels in sRGB, as Metal does.
 Images over 2,097,152 pixels use upstream overlapping tiles. Vulkan downloads only
 the required rows from each tile and copies its center directly into the final image.
-Grain Synthesis uses
-the upstream full-frame path and its memory requirements depend on image size.
+When the full FP32 source exceeds the device storage buffer range, the renderer
+uploads the original pixels for each working tile. Print-only processing always
+uses tile-local input in this path. The tile planner bounds the center based on
+the storage range for the working buffers while retaining the complete overlap.
+On devices with small limits, very wide combinations of spatial effects can
+still exceed the available range. The renderer reports that limitation without
+silently clipping the overlap or reducing the image resolution.
+Grain Synthesis uses the upstream full-frame path and its memory requirements depend on image size.
 
 Use 64-bit Python 3.13, Git, [LLVM-MinGW UCRT x86_64](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117),
 and the Vulkan SDK. Set `VULKAN_SDK` to the SDK root, put the compiler and SDK
