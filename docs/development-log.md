@@ -401,3 +401,9 @@ Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未
 - 20:29:57 的合成线程在 `image_acquire_ibuf` 访问无效地址 0x28。调用栈经过 ImageOperation 和场景合成。替换或释放正在使用的图像是一种可能的触发条件，无法定位到具体图片或节点。[预览保护](../blender_raw/preview_guard.py) 配合[任务队列](../blender_raw/jobs.py)和[预览调度](../blender_raw/film_preview.py)在合成或渲染期间推迟重新绑定和回收。空闲后按会话标识和引用计数复核，撤销、重做和读档之前清理待回收记录。
 - 20:33:20 的主线程从 Python 计时器进入 `wm_save_as_mainfile_exec`，在 `ZstdWriteWrap::close` 等待压缩任务时收到 SIGSEGV。该路径与旧胶片及 Retouch 后台预览保存整个工程副本的逻辑吻合。报告没有保留最初非法访问的指令，无法确认 Zstd 或某个 Python 函数为根因。后台预览现只用 `bpy.data.libraries.write` 写入当前照片场景及其依赖，不压缩，不调用全工程另存。显式导出保留工程副本并禁用该临时副本的压缩。用户手动保存设置不变。
 - Linux Blender 5.3.0 独立安装配置使用 Linux 测试依赖和软件 Vulkan。已通过[预览保护与场景隔离](../tests/preview_guard.py)、[优先级与延后绑定](../tests/preview_scheduling.py)、[后台快照、主线程绑定与完整导出](../tests/native_scene_pipeline.py)、[交互缓存](../tests/film_interactive.py)以及预览暂停和恢复的窗口测试。两份报告都不足以认定颗粒算法造成崩溃。未在原 Mac 上复现，Windows x64 和 Apple Silicon 的实际渲染与崩溃回归仍需用目标平台安装包验证。
+
+## 2026-12-26 · 1.4.0 · 双平台大图导出与实机预览验收
+
+用户要求复核 Mac 崩溃、富士颗粒和六节点 JPG 导出，通过后发布。首个候选包在 Windows 机上无法为 1200 万像素图分配整帧存储缓冲区。分块计算前仍然上传整帧，单独减小分块没有效果。更新 [windows.patch](../blender_raw/vendor/spektrafilm/windows.patch) 并重新构建 DLL，超限时逐块上传完整精度的原图像素，保留颗粒坐标与效果重叠区。再按设备容量限制中心块，避免多个效果叠加后中间缓冲过大。更新随包源码和第三方修改记录。
+
+[预览压力测试](../tests/preview_crash_stress.py) 在真实窗口切换两张不同尺寸的临时 JPEG，检查合成忙时图像回收和 Film、Retouch 快照。两轮没有复现用户报告中的崩溃，原 macOS 版本和原工程未直接复现。[六节点测速](../tests/jpeg_workflow_render.py) 同时检查实际处理分支、灰块、翻转、画幅和输出哈希。Mac 另在 [ICC 测试](../tests/raster_pixels.py) 中单独测量批次形状引起的浮点舍入，保留原始码值和相同输入的严格校验。详见[双平台验收和限制](render-audit.md)。插件代码提交 aa4d508，安装包 SHA-256 为 `1c646eb13e92d18deb028333d3d958f3e21184d9370ab6272ed3ed87250da2ec`。补充测试与文档后安装包未重新构建。

@@ -1,11 +1,10 @@
 # Changelog
 
-## 1.4.0
+## 1.4.0 — 2026-12-26
 
 ### Film Simulation, previews and stability
 
 - Windows can now render large photos on Vulkan devices whose storage buffer limit is smaller than the full image. The renderer uploads overlapping tiles at full resolution and preserves the original grain coordinates.
-
 - Large JPEG previews convert overlapping image strips in parallel. Large RGB JPEGs with embedded profiles reuse exact color conversions when many pixels share the same value. Full-resolution development writes float EXR scanlines in batches. The preview worker can use more memory.
 - **Film Simulation** replaces the Spektrafilm Lite label. **Camera Diffusion** is now **Diffusion**. Grain uses Production for both previews and exports. The node no longer applies Scanner adjustments. Existing projects and presets still open, but these changes can affect their appearance.
 - Corrected the color channel and emulsion layer order for 23 films including Fujifilm Eterna 250. Recalibrated the recommended grain particle sizes for those films. Saved explicit particle sizes are preserved.

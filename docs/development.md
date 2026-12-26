@@ -4,7 +4,7 @@
 
 ## 第一次构建和离线安装
 
-需要 Git 和 Blender 5.3。发布测试使用 Blender 5.3.0。支持 Windows x64 和 macOS 14 及以上的 Apple Silicon。以下命令从同一个终端执行，先克隆仓库：
+需要 Git 和 Blender 5.3。1.4.0 的 Windows 测试使用 Blender 5.3.0，Mac 测试使用 Blender 5.3.1。支持 Windows x64 和 macOS 14 及以上的 Apple Silicon。以下命令从同一个终端执行，先克隆仓库：
 
 ```sh
 git clone https://github.com/shawnyhu/RAW-Photo-Editor.git

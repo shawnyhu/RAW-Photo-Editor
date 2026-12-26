@@ -101,6 +101,35 @@ def check_profiles(folder):
             np.testing.assert_allclose(pixels, np.broadcast_to(expected, pixels.shape), rtol=0, atol=.0006)
 
 
+def compare_profiled(actual, reference, label):
+    # The PCS to RGB float32 matrix can round differently for a whole row,
+    # a strided sample and the unique-code palette on arm64. Bound absolute
+    # error even near zero. No relative tolerance or non-finite values.
+    assert actual.dtype == reference.dtype == np.float32
+    error = float(np.max(np.abs(actual - reference)))
+    assert error <= 4 * np.finfo(np.float32).eps, (label, error)
+    return error
+
+
+def check_profile_codes(path, encoded):
+    # Check *every* native JPEG code and orientation independently of ICC
+    # conversion. Both fixtures are tagged with orientation 6.
+    source = oiio.ImageInput.open(str(path))
+    try:
+        spec = source.spec()
+        assert spec.get_int_attribute('Orientation', 1) == 6
+        codes = source.read_scanlines(0, 0, 0, spec.height, 0, 0, 3, oiio.UINT8)
+        np.testing.assert_array_equal(encoded.pixels, np.rot90(codes, -1))
+        whole = source.read_scanlines(0, 0, 0, spec.height, 0, 0, 3, oiio.FLOAT)
+        np.testing.assert_array_equal(np.rint(whole * 255).astype(np.uint8), codes)
+        normalized = raster._normalized(codes)
+        error = float(np.max(np.abs(whole - normalized)))
+        assert error <= np.finfo(np.float32).eps, error
+        print('PASS exact oriented JPEG codes', path.name, 'normalization max_abs', error)
+    finally:
+        source.close()
+
+
 def check_preview_strips(folder):
     # Non-integer resize ratios and noise expose even one incorrect boundary
     # row. A >4MP JPEG also exercises the isolated worker's parallel ICC path.
@@ -114,8 +143,23 @@ def check_preview_strips(folder):
         full, name = raster.read(src)
         deferred, preview_name = raster.read(src, for_resize=True)
         assert name == preview_name and deferred.shape == full.shape
-        np.testing.assert_array_equal(deferred[::31, ::29], full[::31, ::29])
-        np.testing.assert_array_equal(deferred[28:43, 600:618], full[28:43, 600:618])
+        if profile:
+            check_profile_codes(src, deferred)
+            sample = compare_profiled(deferred[::31, ::29], full[::31, ::29], 'strided ICC')
+            crop = compare_profiled(deferred[28:43, 600:618], full[28:43, 600:618], 'cropped ICC')
+            print('PASS ICC sparse and cropped max_abs', sample, crop)
+            # Isolate the effect of batch shape using the same input and CMS.
+            # A direct transform of the same strided samples must match exactly.
+            codes = np.rot90(deferred.pixels, 1)
+            with input_icc._open_profile(profile) as convert:
+                dense = np.rot90(convert(raster._normalized(codes)), -1)
+                sparse = convert(raster._normalized(deferred.pixels[::31, ::29]))
+                np.testing.assert_array_equal(sparse, deferred[::31, ::29])
+                delta = compare_profiled(sparse, dense[::31, ::29], 'ICC batch shape')
+                print('PASS direct ICC batch shape max_abs', delta)
+        else:
+            np.testing.assert_array_equal(deferred[::31, ::29], full[::31, ::29])
+            np.testing.assert_array_equal(deferred[28:43, 600:618], full[28:43, 600:618])
         image = oiio.ImageBuf(full)
         if shape[-1] == 4:
             assert oiio.ImageBufAlgo.premult(image, image)
@@ -123,7 +167,14 @@ def check_preview_strips(folder):
         image = oiio.ImageBufAlgo.resize(image, filtername='triangle', roi=roi)
         if shape[-1] == 4:
             assert oiio.ImageBufAlgo.unpremult(image, image)
-        np.testing.assert_array_equal(raster.resize(deferred, 763), image.get_pixels(oiio.FLOAT))
+        reference = image.get_pixels(oiio.FLOAT)
+        if profile:
+            # With identical float input the strip geometry must be bit exact.
+            np.testing.assert_array_equal(raster.resize(full, 763), reference)
+            error = compare_profiled(raster.resize(deferred, 763), reference, 'ICC resize')
+            print('PASS ICC strip resize max_abs', error)
+        else:
+            np.testing.assert_array_equal(raster.resize(deferred, 763), reference)
     tiny = write(folder / 'small.jpg', rng.integers(0, 256, (16, 20, 3), dtype=np.uint8))
     deferred, _ = raster.read(tiny, for_resize=True)
     np.testing.assert_array_equal(raster.resize(deferred, 1600), raster.read(tiny)[0])
@@ -139,9 +190,13 @@ def check_jpeg_palette(folder):
     encoded, label = raster.read(src, for_resize=True)
     assert name == label and 'ICC' in name and encoded.lookup is not None
     assert encoded.shape == reference.shape == (2561, 2400, 3)
+    check_profile_codes(src, encoded)
+    largest = 0.
     for y in range(0, len(reference), 128):
-        np.testing.assert_array_equal(encoded[y:y+128, :, :3], reference[y:y+128])
-    np.testing.assert_array_equal(encoded[::7, ::5], reference[::7, ::5])
+        error = compare_profiled(encoded[y:y+128, :, :3], reference[y:y+128], 'palette rows')
+        largest = max(largest, error)
+    sparse = compare_profiled(encoded[::7, ::5], reference[::7, ::5], 'palette stride')
+    print('PASS ICC palette rows and stride max_abs', largest, sparse)
     # A high-entropy source should skip the index and keep the direct transform.
     noise = rng.integers(0, 256, (2400, 2561, 3), dtype=np.uint8)
     assert raster._icc_palette(noise, None) is None
