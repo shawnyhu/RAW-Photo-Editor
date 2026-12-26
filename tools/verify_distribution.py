@@ -46,7 +46,7 @@ LITE_FILES = {
     "extension.patch", "windows.patch", "photo_bridge.mm", "photo_film.def",
     "additional-stock-data.tar.gz", "pack_stock_data.py", "pack_stock_grain.py",
     "stock_grain.toml", "stock_grain_areas.json", "stock-tables.patch",
-    "grain-layout.patch", "grain_layout.py",
+    "grain-layout.patch", "grain_layout.py", "metal_pipelines.py",
     "stock_defaults.json", "bw-stock-model.patch", "frame-resources.patch",
     "dyeworks-eterna-print-filters.json", "NOTICE.md", "CHANGELOG.txt",
 }

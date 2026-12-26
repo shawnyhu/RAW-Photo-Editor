@@ -10,6 +10,7 @@ from numbers import Integral, Real
 from pathlib import Path
 import platform
 import sys
+from threading import Thread
 import tomllib
 from typing import NamedTuple
 
@@ -99,6 +100,8 @@ def _library():
         fn.argtypes = [ct.POINTER(ct.c_void_p), *render_params.argtypes]
         fn.restype = ct.c_int
     end_batch.argtypes, end_batch.restype = [ct.c_void_p], None
+    if prepare := getattr(lib, "photo_film_batch_prepare", None):
+        prepare.argtypes, prepare.restype = [ct.c_int], ct.c_void_p
     return lib
 
 
@@ -141,8 +144,34 @@ class _Batch:
         self.handle = ct.c_void_p()
         self.created = self.reused = 0
         self.draft = None
+        self._preparing = None
+
+    def prepare(self, *, preview=False):
+        """Isolated serial workers only. Overlap native startup with input capture."""
+        if self._preparing is not None or self.handle.value:
+            return
+        prepare = getattr(_library(), "photo_film_batch_prepare", None)
+        if prepare is None:
+            return
+
+        def initialize():
+            # No bpy or image access. A null handle falls back to normal setup.
+            self.handle.value = prepare(preview)
+
+        thread = Thread(target=initialize, name="Film device setup")
+        try:
+            thread.start()
+        except RuntimeError:
+            return  # No thread available. Render synchronously as usual.
+        self._preparing = thread
+
+    def finish_prepare(self):
+        if self._preparing is not None:
+            self._preparing.join()
+            self._preparing = None
 
     def reset(self):
+        self.finish_prepare()
         if self.draft is not None:
             self.draft.reset()
         if self.handle.value:
@@ -410,6 +439,7 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
                 batch = batch.draft
         else:
             fn = _library().photo_film_render_batch
+        batch.finish_prepare()
         status = fn(ct.byref(batch.handle), *args)
         batch.created += status == 1
         batch.reused += status == 2

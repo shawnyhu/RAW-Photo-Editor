@@ -60,6 +60,14 @@ The source profile JSON, compiled library tables and stock indices are unchanged
 The shipped Vulkan grain shader was rebuilt with glslangValidator 15.2.0
 using `glslangValidator -V shaders/vulkan/SpektraGrain.comp -o shaders/SpektraGrain.comp.spv`.
 
+On December 26, 2026, RAW Photo Editor added optional renderer preparation
+to `photo_bridge.mm` and `photo_film.def`. The Metal build now runs
+`metal_pipelines.py` to prepare common states and create the remaining
+states on demand within the renderer lock. Both backends skip unused padding
+in Production grain dispatches. In `windows.patch`, bounded DIR dispatches
+keep the full sampled neighborhood and original tile positions. The shader
+sources, calibration tables, stock data and licenses remain unchanged.
+
 Additional colour film and motion-picture print stocks come from
 [Negs by Noah Haasis](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551/data).
 Their profiles and calibration data are CC BY-SA 4.0. They include work by Noah

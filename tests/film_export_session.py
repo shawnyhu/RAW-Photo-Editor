@@ -102,15 +102,26 @@ def exercise(node):
             pixels, elapsed = timed(src, frame, recipe)
             renders.append((src, recipe, pixels, elapsed))
     with engine.export_session() as session:
+        session.prepare()
+        session.prepare()
+        session.finish_prepare()
+        assert session.handle.value and session.created == session.reused == 0
+        prepared = session.handle.value
         for case, (src, recipe, expected, baseline) in zip(cases, renders):
             w, h, gain, stock, effects, frame, reuse = case
             before = session.reused
             actual, elapsed = timed(src, frame, recipe)
+            if prepared is not None:
+                assert session.handle.value == prepared
+                prepared = None
             delta = float(np.max(np.abs(actual - expected)))
             print('SESSION', w, h, gain, stock, effects, frame, 'REUSE', session.reused - before,
                   'REF_S', round(baseline, 6), 'BATCH_S', round(elapsed, 6), 'DIFF', delta, flush=True)
             assert session.reused - before == int(reuse)
-            assert delta < 1e-5
+            if '--exact' in sys.argv:
+                assert actual.tobytes() == expected.tobytes()
+            else:
+                assert delta < 1e-5
         assert session.created == 9 and session.reused == 6 and session.handle.value
         # A native error must discard the handle, including validation failures.
         bad = engine._Parameter(b'__invalid_parameter__', 0, (ct.c_double * 3)(0, 0, 0))
@@ -124,6 +135,17 @@ def exercise(node):
         assert session.created == 10 and session.handle.value
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-5)
     assert not session.handle.value and engine._batch.get() is None
+    # A capture failure can abandon the prepared renderer before the first frame.
+    with engine.preview_session() as preview:
+        preview.draft.prepare(preview=True)
+        preview.reset()
+        assert not preview.draft.handle.value and preview.draft._preparing is None
+    with patch.object(lib, 'photo_film_batch_prepare', return_value=None):
+        with engine.export_session() as fallback:
+            fallback.prepare()
+            actual, _ = timed(src, frame, recipe)
+            assert fallback.created == 1 and fallback.handle.value
+            np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-5)
     print('PASS native batch reuse, size/stock/effect/frame invalidation and error recovery', flush=True)
 
 

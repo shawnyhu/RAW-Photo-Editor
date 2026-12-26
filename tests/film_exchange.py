@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import bpy
 import numpy as np
 import OpenImageIO as oiio
 
@@ -74,9 +75,46 @@ def check_exchange(folder):
     assert not target.exists()
 
 
+def check_bake(folder):
+    """A single non-opaque pixel in the final strip must preserve coverage."""
+    source, target = folder / 'source.exr', folder / 'bake.exr'
+    almost_one = np.nextafter(np.float32(1), np.float32(0))
+    for coverage in (1., almost_one, .5, 0., np.nan):
+        chart = np.ones((129, 27, 4), np.float32)
+        if coverage == 0.:
+            chart.fill(0.)
+        else:
+            chart[-1, -1, 3] = coverage
+        chart[..., :3] = chart[..., 3:] * np.array([2., .5, -.25], np.float32)
+        with closing(oiio.ImageOutput.create(str(source))) as writer:
+            assert writer.open(str(source), oiio.ImageSpec(27, 129, 4, oiio.FLOAT))
+            assert writer.write_image(chart)
+        with patch.object(engine, 'render_rgba', new=lambda rgba: rgba):
+            if np.isnan(coverage):
+                with np.testing.assert_raises(RuntimeError):
+                    film_backend.process(source, target, {}, temporary=True)
+                assert not target.exists()
+                continue
+            film_backend.process(source, target, {}, temporary=True)
+        with closing(oiio.ImageInput.open(str(target))) as reader:
+            assert reader.spec().nchannels == 4
+        image = bpy.data.images.load(str(target), check_existing=False)
+        try:
+            image.colorspace_settings.name = 'Linear Rec.709'
+            image.alpha_mode = 'PREMUL'
+            actual = np.empty_like(chart)
+            image.pixels.foreach_get(actual.ravel())
+            np.testing.assert_array_equal(actual[::-1], chart)
+        finally:
+            bpy.data.images.remove(image)
+        target.unlink()
+
+
 check_headers()
 with TemporaryDirectory() as tmp:
     check_metal_resources(Path(tmp))
     check_exchange(Path(tmp))
+    check_bake(Path(tmp))
+print('PASS private film EXR round trip, opaque, near-opaque, partial, transparent and invalid coverage')
 print('PASS missing and truncated Metal renderer resources')
 print('PASS EXR dimensions before allocation, RGB/RGBA, direct exposure and final invalid pixel')

@@ -407,3 +407,11 @@ Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未
 用户要求复核 Mac 崩溃、富士颗粒和六节点 JPG 导出，通过后发布。首个候选包在 Windows 机上无法为 1200 万像素图分配整帧存储缓冲区。分块计算前仍然上传整帧，单独减小分块没有效果。更新 [windows.patch](../blender_raw/vendor/spektrafilm/windows.patch) 并重新构建 DLL，超限时逐块上传完整精度的原图像素，保留颗粒坐标与效果重叠区。再按设备容量限制中心块，避免多个效果叠加后中间缓冲过大。更新随包源码和第三方修改记录。
 
 [预览压力测试](../tests/preview_crash_stress.py) 在真实窗口切换两张不同尺寸的临时 JPEG，检查合成忙时图像回收和 Film、Retouch 快照。两轮没有复现用户报告中的崩溃，原 macOS 版本和原工程未直接复现。[六节点测速](../tests/jpeg_workflow_render.py) 同时检查实际处理分支、灰块、翻转、画幅和输出哈希。Mac 另在 [ICC 测试](../tests/raster_pixels.py) 中单独测量批次形状引起的浮点舍入，保留原始码值和相同输入的严格校验。详见[双平台验收和限制](render-audit.md)。插件代码提交 aa4d508，安装包 SHA-256 为 `1c646eb13e92d18deb028333d3d958f3e21184d9370ab6272ed3ed87250da2ec`。补充测试与文档后安装包未重新构建。
+
+## 2026-12-26 · 1.4.1-beta.1 · Film Simulation 首次渲染与完整工作流
+
+六节点初次导出需要先显影、生成 Retouch 遮罩、变换和捕获上游，再等胶片设备完成初始化。原 Metal 构造器同步创建 111 条计算管线。现在由 [导出进程](../blender_raw/worker.py) 确认需要胶片后，在输入准备期间通过 [原生桥接](../blender_raw/vendor/spektrafilm/photo_bridge.mm) 准备无像素、无尺寸、无配方的渲染器。[交互进程](../blender_raw/film_session.py) 分开预备草稿与高清会话。后台线程仅调用原生函数，不访问 Blender。串行进程使用或销毁句柄前等待线程结束。预备失败回到同步路径，普通显影和低内存导出不启动预备线程。第一帧绑定实际参数，此后保留原尺寸、帧号与配方失效规则。
+
+[Metal 构建步骤](../blender_raw/vendor/spektrafilm/metal_pipelines.py) 在临时源码中预备 19 条常用管线，其余在首次使用时由渲染器锁保护创建。两端 Production 颗粒只派发合成实际读取的乳剂层，保留每个像素 12 个浮点数的存储布局。[Vulkan](../blender_raw/vendor/spektrafilm/windows.patch) 依据着色器采样半径限定分块 DIR 运算范围，保留实际重叠区、全图坐标、半径上限和最后一个保护像素。[EXR 交换](../blender_raw/film_backend.py) 按 64 行检查并处理透明度。7008×4672 时单次不透明判定的临时布尔数组由 31.2 MiB 降至约 438 KiB。试过给不透明照片临时写 RGB，发现非连续切片增加打包开销，保留原有 RGBA 交换。
+
+本地 Linux 诊断版 Vulkan 对 Eterna 250 Production 分别检查 1536×1024、2059×1043 及 3072×2048，和 1.4.0 对应输出逐个浮点分量一致。最大一组覆盖 18,874,368 个 RGB 分量和 638,464 个接缝邻域像素。[会话测试](../tests/film_export_session.py) 新增预备、未使用即回收、失败回退和严格逐字节比较。[六节点测试](../tests/jpeg_workflow_render.py) 可记录渲染器浮点输出与最终 JPEG 解码像素两种哈希，并从总时间扣除哈希本身的开销。
