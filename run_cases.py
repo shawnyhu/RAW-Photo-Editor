@@ -70,7 +70,11 @@ if suite=='quality':
 else:
     reference=('140',previous)
     candidate=('141',new)
-    if suite=='focus':
+    if suite=='repeat':
+        order=[reference,candidate,candidate,reference]
+        width='4242 --icc'
+        repeat=4
+    elif suite=='focus':
         order=[reference,candidate,candidate,reference]
         width='3072'
         repeat=2 if win else 3

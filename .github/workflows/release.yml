@@ -1,4 +1,4 @@
-name: Film Simulation 1.4.1 beta comparison with 1.4.0
+name: Apple Silicon 12 MP comparison in reverse order with longer batches
 on: workflow_dispatch
 permissions:
   contents: read
@@ -27,18 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            suite: large
-          - os: macos-latest
-            suite: quality
-          - os: windows-2025
-            suite: quality
-          - os: macos-latest
-            suite: focus
-          - os: windows-2025
-            suite: focus
-          - os: windows-2025
-            suite: large
+          - os: macos-26
+            suite: repeat
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
@@ -85,47 +75,6 @@ jobs:
           mkdir -p "$BLENDER_USER_RESOURCES"
           "$blender" -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
           python3 run_cases.py "$blender"
-      - name: Provide OpenGL on Windows
-        if: runner.os == 'Windows'
-        uses: ssciwr/setup-mesa-dist-win@2dfeaebfa514f74c2b8cd8d27108c31486d33e72
-        with:
-          version: '26.0.3'
-          deployment-choice: '1'
-      - name: Blender 5.3.0 on Windows x64
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $archive = "$env:RUNNER_TEMP/blender.zip"
-          curl.exe --fail --silent --show-error --location --retry 3 --output $archive 'https://download.blender.org/release/Blender5.3/blender-5.3.0-windows-x64.zip'
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash -ne '3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8') { throw 'Blender download verification failed' }
-          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP" $archive
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $blender = "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/blender.exe"
-          $env:BLENDER_USER_RESOURCES = (New-Item -ItemType Directory "$env:RUNNER_TEMP/profile").FullName
-          & $blender -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $mesa = "$env:RUNNER_TEMP/mesa.7z"
-          curl.exe -fsSL --retry 3 -o $mesa 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
-          if ($LASTEXITCODE -or (Get-FileHash $mesa).Hash -ne 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5') { throw 'Mesa verification failed' }
-          7z x -bso0 -bsp0 "-o$env:RUNNER_TEMP/mesa" $mesa 'x64/*'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $rt = "$env:RUNNER_TEMP/loader.zip"
-          curl.exe -fsSL --retry 3 -o $rt 'https://sdk.lunarg.com/sdk/download/1.4.335.0/windows/VulkanRT-X64-1.4.335.0-Components.zip'
-          if ($LASTEXITCODE -or (Get-FileHash $rt).Hash -ne '4f856da356ffb1c16fbfc792cae70f6e6873680e6b62bc132b9d7131cbc97fe2') { throw 'Vulkan loader verification failed' }
-          Expand-Archive $rt -DestinationPath "$env:RUNNER_TEMP/loader"
-          $rtDir = "$env:RUNNER_TEMP/loader/VulkanRT-X64-1.4.335.0-Components/x64"
-          Copy-Item "$rtDir/vulkan-1.dll" "$env:RUNNER_TEMP/blender-5.3.0-windows-x64/"
-          $env:VK_DRIVER_FILES = (Resolve-Path "$env:RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json").Path
-          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
-          # Elevated Vulkan loaders ignore VK_DRIVER_FILES. Limit the registration to hosted Windows VMs.
-          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            reg.exe ADD 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v $env:VK_DRIVER_FILES /t REG_DWORD /d 0 /f
-            if ($LASTEXITCODE) { throw 'ICD registration failed' }
-          }
-          & "$rtDir/vulkaninfo.exe" --summary
-          if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
-          python run_cases.py $blender
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Preserve the detailed timing and regression logs
         if: always()
         uses: actions/upload-artifact@v4
