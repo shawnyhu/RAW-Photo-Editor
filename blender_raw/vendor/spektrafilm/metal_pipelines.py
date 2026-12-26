@@ -60,6 +60,15 @@ def transform(source):
     start = source.index(lock, source.index("bool MetalRenderer::render(")) + len(lock)
     end = source.index("\n}\n\nbool MetalRenderer::renderMetalBuffers(", start)
     body = source[start:end]
+    # Grain resolve reads exactly these RGB planes. Keep the 12-float pixel
+    # stride and every shader intact, including the separate Synthesis path.
+    dispatch = "dispatch3DDepth(pipeline, 12u, estimatedBytes"
+    if body.count(dispatch) != 1:
+        raise ValueError("Unexpected Metal grain dispatch")
+    body = body.replace(dispatch, """const uint32_t planes = productionGrainPath
+        ? (kernelParams.grainSublayersEnabled ? 3u * kernelParams.grainProfileLayerCount : 3u)
+        : 12u;
+      dispatch3DDepth(pipeline, planes, estimatedBytes""")
     if set(re.findall(r'impl_->(\w+Pipeline)\b', body)) != names.keys() - {"textureToBufferPipeline"}:
         raise ValueError("Unexpected Metal pipeline references")
     body = re.sub(r'impl_->(\w+Pipeline)\b', r'impl_->get_\1()', body)
