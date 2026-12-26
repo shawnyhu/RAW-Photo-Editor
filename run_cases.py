@@ -71,16 +71,16 @@ else:
     reference=('140',previous)
     candidate=('141',new)
     if suite=='repeat':
-        order=[reference,candidate,candidate,reference]
-        width='4242 --icc'
-        repeat=4
+        order=[candidate,reference,reference,candidate]
+        width='3072'
+        repeat=5
     elif suite=='focus':
-        order=[reference,candidate,candidate,reference]
+        order=[candidate,reference,reference,candidate]
         width='3072'
         repeat=2 if win else 3
     else:
         order=[candidate,reference] if win else [candidate,reference,reference,candidate]
-        width='4242 --icc'
+        width='3072'
         repeat=2
     captures=[]
     for i,(version,profile) in enumerate(order):

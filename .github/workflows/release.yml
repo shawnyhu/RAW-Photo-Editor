@@ -1,4 +1,4 @@
-name: Apple Silicon 12 MP comparison in reverse order with longer batches
+name: Apple Silicon 6 MP comparison in reverse order with longer batches
 on: workflow_dispatch
 permissions:
   contents: read
