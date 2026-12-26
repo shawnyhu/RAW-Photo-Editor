@@ -96,6 +96,25 @@ extern "C" void photo_film_batch_end(PhotoFilmSession *session) {
   delete session;
 }
 
+// A serial worker can overlap device and pipeline setup with RAW development.
+// No frame, pixels or recipe are supplied until the first real render.
+extern "C" PhotoFilmSession *photo_film_batch_prepare(int preview) {
+#ifdef __APPLE__
+  @autoreleasepool
+#endif
+  {
+    try {
+      auto state = std::make_unique<PhotoFilmSession>();
+      state->preview = preview != 0;
+      state->renderer.reset(SpektraRendererCreate());
+      if (SpektraRendererIsAvailable(state->renderer.get())) return state.release();
+    } catch (...) {
+      // Preparation is optional. The normal render reports any persistent error.
+    }
+    return nullptr;
+  }
+}
+
 static int render_frame(float *source, float *result, int width, int height,
                         SpektraAppRenderParams &recipe, double frame, char *error, size_t error_size,
                         PhotoFilmSession *session = nullptr) {
@@ -131,8 +150,10 @@ static int render_frame(float *source, float *result, int width, int height,
                          state.frame == frame &&
                          (state.preview || std::memcmp(&state.recipe, &recipe, sizeof(recipe)) == 0);
       if (!reuse) {
-        renderer.reset();
-        renderer.reset(SpektraRendererCreate());
+        if (!renderer || state.width != 0) {
+          renderer.reset();
+          renderer.reset(SpektraRendererCreate());
+        }
         state.width = width;
         state.height = height;
         state.frame = frame;

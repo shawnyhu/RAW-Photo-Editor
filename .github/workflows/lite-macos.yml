@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   build-lite:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,9 @@ jobs:
           "$RUNNER_TEMP/lite-python/bin/python" -m pip install numpy==2.5.5 scipy==1.18.1 colour-science==0.4.7
           "$RUNNER_TEMP/lite-python/bin/python" blender_raw/vendor/spektrafilm/build_macos.py
           vendor=blender_raw/vendor/spektrafilm
-          xcrun --sdk macosx metal -std=metal3.0 -c "$vendor/SpektraFilm.metal" -o "$RUNNER_TEMP/lite-film.air"
+          git diff --exit-code -- "$vendor/SpektraFilm.metal" "$vendor/SpektraHanatos2025Spectra.f32" "$vendor/SpektraOutputGamutCompression.f32"
+          nm -gU "$vendor/libphoto_film.dylib" | grep photo_film_batch_prepare
+          shasum -a 256 "$vendor/libphoto_film.dylib"
           file "$vendor/libphoto_film.dylib"
           codesign --verify --strict --verbose=2 "$vendor/libphoto_film.dylib"
           lipo "$vendor/libphoto_film.dylib" -verify_arch arm64
