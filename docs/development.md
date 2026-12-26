@@ -85,12 +85,30 @@ macOS 将命令开头的 `& $blender` 换成 `"$blender"`。这条命令使用�
 
 修改胶片桥接后要重编对应的原生库，按 [Lite 构建说明](../blender_raw/vendor/spektrafilm/NOTICE.md) 检查资源和签名。在每个平台使用[批次对照](../tests/film_export_session.py)核对单帧与批次输出，再运行[后台渲染](../tests/film_worker_render.py)确认照片切换和实际 EXR 写入。Windows 托管机单独使用 Mesa 25.3.6 软件 Vulkan 驱动。验证用的驱动不会随插件分发。
 
+### 完整照片工作流的回归测试
+
+在隔离配置中安装扩展，检查控制台中实际调用的版本。将下列命令的 `blender` 换成本机的可执行文件。Windows 托管机需要先按工作流配置 Vulkan。每轮记录相同输入尺寸、首次导出与后续导出的耗时。大图测试使用带 RGB ICC 的 JPEG。程序只计入工作进程从显影至最终 JPEG 保存和元数据写入的时间。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_grain_layout.py -- --pixels
+blender -b --offline-mode --python-exit-code 1 -P tests/photo_workflow.py -- --installed --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 3072 --repeat 3
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 4242 --repeat 3 --icc
+```
+
+在 Mac 上再运行有窗口的预览压力测试。通过时进程退出码为零，且新建的 JSON 文件中包含完整预览次数和两种快照计数。测试会快速切换两张临时 JPEG，并把 Transform 放在 Retouch 之前以同时覆盖两种后台快照。
+
+```sh
+marker="$(mktemp -d)/preview-stress.json"
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/preview_crash_stress.py -- "$marker" && test -s "$marker" && cat "$marker"
+```
+
 ## 发行包与许可检查
 
 从同一份工作树生成安装包和源码包。打包后在仓库根目录运行以下命令，替换示例版本号。将源码包与二进制安装包放在同一下载位置并标明对应版本。
 
 ```sh
-python3 tools/verify_distribution.py dist/raw_photo_editor-1.3.0.zip dist/raw_photo_editor-source-1.3.0.zip
+python3 tools/verify_distribution.py dist/raw_photo_editor-1.4.0.zip dist/raw_photo_editor-source-1.4.0.zip
 ```
 
 检查项包括项目及依赖的许可文件、源码归档、构建脚本、胶片数据署名、着色器、模型与运行时哈希，以及两个 ZIP 中扩展文件的逐字节一致性。检查拒绝旧 OFX 宿主和插件文件。保留 Lite 代码中的上游项目名、原始许可及 [胶片修改记录](../blender_raw/vendor/spektrafilm/CHANGELOG.txt)。更换依赖时需人工复核授权范围、来源、版本、修改日期及再分发要求，更新 [第三方声明](../blender_raw/vendor/THIRD_PARTY.md)。发布时核实外部对应源码（包括 [Exiv2](https://github.com/Exiv2/exiv2/archive/refs/tags/v0.28.9.tar.gz)）仍可下载，并在下载页提供源码指引。

@@ -208,11 +208,12 @@ def check_precision_and_alpha(folder):
         np.testing.assert_allclose(raster.read(path)[0], (12345 / 65535)**exponent, atol=1e-6)
 
 
-with TemporaryDirectory() as root:
-    check_image_formats(Path(root))
-    check_precision_and_alpha(Path(root))
-    with _color_engine():
-        check_profiles(Path(root))
-        check_preview_strips(Path(root))
-        check_jpeg_palette(Path(root))
-    print('PASS raster formats, EXIF, thumbnails, corruption, linear HDR, 16-bit gray, alpha, ICC and strip resizing')
+if __name__ == '__main__':
+    with TemporaryDirectory() as root:
+        check_image_formats(Path(root))
+        check_precision_and_alpha(Path(root))
+        with _color_engine():
+            check_profiles(Path(root))
+            check_preview_strips(Path(root))
+            check_jpeg_palette(Path(root))
+        print('PASS raster formats, EXIF, thumbnails, corruption, linear HDR, 16-bit gray, alpha, ICC and strip resizing')
