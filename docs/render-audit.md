@@ -1,5 +1,54 @@
 # RAW Photo Editor 渲染与稳定性审查
 
+## 1.4.1-beta.1 · 2026-12-26 · Film Simulation 首次渲染和六节点导出
+
+基线为已发布的 1.4.0，SHA-256 为 `1c646eb13e92d18deb028333d3d958f3e21184d9370ab6272ed3ed87250da2ec`。插件代码提交 `096a171`。Windows 和 Mac 在全新配置中离线安装同一份候选 ZIP，SHA-256 为 `aadd3674b9f6d4f7aebdaf1b4c77ec0a7241cbf5a28ed1a884f32cfb822a3391`。每台测试机都独立安装并复核两个版本的文件摘要。[Mac 构建](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51964725971/job/160665765390) 使用 Xcode 交叉编译并校验签名与 arm64 架构，实测在 Apple Silicon 的 Blender 上完成。
+
+### 六节点实际导出
+
+[测试脚本](../tests/jpeg_workflow_render.py) 固定使用 Raw Reader → Raw Developer（−0.25 EV）→ Retouch（自动选区、磨皮 8%、纹理 98%）→ Transform（水平翻转）→ Film Simulation（Fujifilm Eterna 250，Production 颗粒）→ Auto Level。输入为 JPEG 测试图，包含灰块、纹理和渐变，大图另含 RGB ICC。使用 CPU 全精度合成、原生胶片渲染、JPEG 质量 95 和元数据写入。未在托管机上使用个人照片。合成测试图不含人脸，Retouch 仍会运行自动检测。
+
+下表单位为秒，给出 1.4.0 → 1.4.1-beta.1 的中位数，负百分比表示耗时减少。首次为新 Blender 进程中第一次导出，后续为同一会话中每次重新导出。计时从工作进程开始显影到生成目标文件，不含 Blender 启动、制作工程快照、图库缩略图和结果校验。没有强制清空系统驱动缓存。胶片调用一列记录进入 `render_rgba` 后的耗时，包含等待设备就绪的时间。预备与上游重叠的部分已计入六节点总用时。调用缩短的比例不能视为着色器本身加速的比例。
+
+| 环境与输入 | 各版本首次 / 后续次数 | 首次六节点 | 后续六节点 | 首次胶片调用 | 后续胶片调用 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows 3072×2048 | 2 / 2 | 47.33 → 36.95（-21.9%） | 40.21 → 30.73（-23.6%） | 42.29 → 31.97（-24.4%） | 35.60 → 26.05（-26.8%） |
+| Windows 4242×2828 ICC | 1 / 1 | 90.18 → 73.31（-18.7%） | 88.44 → 66.69（-24.6%） | 82.25 → 64.72（-21.3%） | 80.95 → 60.14（-25.7%） |
+| Mac 3072×2048 | 4 / 12 | 17.75 → 11.10（-37.5%） | 7.57 → 7.54（-0.3%） | 10.09 → 2.66（-73.6%） | 2.28 → 2.07（-9.2%） |
+| Mac 4242×2828 ICC | 4 / 8 | 31.31 → 21.09（-32.7%） | 16.59 → 17.39（+4.9%） | 13.83 → 6.00（-56.6%） | 5.04 → 4.70（-6.7%） |
+
+四组首次导出耗时均减少。Windows 两个尺寸的后续导出也更快。Mac 首次胶片调用的等待时间大幅缩短，六节点后续导出在 3072×2048 下基本持平，在 4242×2828 下中位数增加 0.80 秒（4.9%）。Mac 大图的后续胶片调用中位数从 5.04 秒降至 4.70 秒，但六节点总时间还包含显影、Retouch、合成捕获、写入等开销。两轮大图后续导出分别慢 9.8% 和快 0.2%，还不能确定总耗时差异的原因。该测试没有证明 Mac 批量导出稳定提速。
+
+Windows Server 2025 x64 使用 Blender 5.3.0 和 Mesa 25.3.6 llvmpipe 软件 Vulkan，时间不能直接外推至消费级独立显卡。Windows 大图各版只有一次首次导出和一次后续导出。Mac 使用托管 Apple Silicon、macOS 26.7.3、Blender 5.3.1 和 Metal。Mac 两轮反转进程顺序并增加后续导出次数，汇总表合并同一平台同一尺寸下所有对应样本。每个任务都在同一台机器上对照两个版本。不同任务的机器负载和驱动缓存可能不同。
+
+### 分轮记录
+
+| 环境与输入 | 各版本首次 / 后续次数 | 首次六节点 | 后续六节点 | 首次胶片调用 | 后续胶片调用 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Windows 3072×2048，旧版先跑](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965006040/job/160666751729) | 2 / 2 | 47.33 → 36.95（-21.9%） | 40.21 → 30.73（-23.6%） | 42.29 → 31.97（-24.4%） | 35.60 → 26.05（-26.8%） |
+| [Windows 4242×2828 ICC，新版先跑](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965006040/job/160666751626) | 1 / 1 | 90.18 → 73.31（-18.7%） | 88.44 → 66.69（-24.6%） | 82.25 → 64.72（-21.3%） | 80.95 → 60.14（-25.7%） |
+| [Mac 3072×2048，旧版先跑](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965006040/job/160666751619) | 2 / 4 | 20.83 → 11.10（-46.7%） | 9.20 → 10.15（+10.3%） | 10.78 → 2.66（-75.3%） | 2.85 → 2.89（+1.4%） |
+| [Mac 3072×2048，新版先跑](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51967270808/job/160673936110) | 2 / 8 | 16.59 → 12.67（-23.7%） | 6.95 → 6.73（-3.2%） | 9.91 → 2.80（-71.8%） | 2.12 → 1.84（-13.0%） |
+| [Mac 4242×2828 ICC，新版先跑](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965006040/job/160666751684) | 2 / 2 | 25.88 → 21.95（-15.2%） | 16.46 → 18.07（+9.8%） | 12.81 → 4.86（-62.0%） | 5.04 → 5.66（+12.3%） |
+| [Mac 4242×2828 ICC，旧版先跑](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965659001/job/160668844184) | 2 / 6 | 34.34 → 19.94（-41.9%） | 17.44 → 17.39（-0.2%） | 14.87 → 6.00（-59.7%） | 4.99 → 4.70（-5.8%） |
+
+### 画质和稳定性
+
+- 68 次完整六节点导出均检查过 Film Simulation 的原始 FP32 RGBA 字节及最终 JPEG 解码后的 RGB 字节。同平台同尺寸的全部新旧输出均有相同的两组 SHA-256。不同平台使用各自的 1.4.0 基线。
+- [Windows 测试](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965006040/job/160666751576) 15 项、[Mac 测试](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51965006040/job/160666751608) 16 项通过。每个平台分别对 64 款胶片做有、无 Production 颗粒的 128 组浮点对照，所有输出均与旧版逐字节一致。原生会话的 15 组换尺寸、换配方、换帧等对照和 6 组交互预览对照最大差值均为 0。单击添加与逐个添加六个节点对照的 55,296 个 RGBA 分量完全一致。
+- 另通过低内存导出、透明度和 EXR 交换、快照后台导出、批量导出及错误恢复测试。Mac 窗口测试切换照片 18 次，完成 6 次预览，验证合成忙时延迟回收图像，未发生崩溃。测试不覆盖每一种工程和硬件组合。
+
+### 复测命令
+
+先在独立的 Blender 用户配置中分别启用对应版本。使用同一份测试脚本运行两个版本。第二条命令把旧安装包解压后的胶片库目录传给新版，需保留配套着色器和数据文件。不同版本的测试结果应分别保存。
+
+```bash
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 3072 --repeat 3 --verify-float
+blender -b --offline-mode --python-exit-code 1 -P tests/film_export_session.py -- --reference /path/to/1.4.0/vendor/spektrafilm --exact
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 4242 --icc --repeat 4 --verify-float
+blender -b --offline-mode --python-exit-code 1 -P tests/film_grain_layout.py -- --pixels --hashes grain.json
+```
+
 ## 1.4.0 · 2026-12-26
 
 正式候选安装包为 `raw_photo_editor-1.4.0.zip`，SHA-256 为 `1c646eb13e92d18deb028333d3d958f3e21184d9370ab6272ed3ed87250da2ec`。插件代码提交为 `aa4d508`，Windows 和 Mac 在独立配置离线安装前均对同一份 ZIP 校验。托管机只使用仓库用例和程序生成的图片。

@@ -415,3 +415,5 @@ Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未
 [Metal 构建步骤](../blender_raw/vendor/spektrafilm/metal_pipelines.py) 在临时源码中预备 19 条常用管线，其余在首次使用时由渲染器锁保护创建。两端 Production 颗粒只派发合成实际读取的乳剂层，保留每个像素 12 个浮点数的存储布局。[Vulkan](../blender_raw/vendor/spektrafilm/windows.patch) 依据着色器采样半径限定分块 DIR 运算范围，保留实际重叠区、全图坐标、半径上限和最后一个保护像素。[EXR 交换](../blender_raw/film_backend.py) 按 64 行检查并处理透明度。7008×4672 时单次不透明判定的临时布尔数组由 31.2 MiB 降至约 438 KiB。试过给不透明照片临时写 RGB，发现非连续切片增加打包开销，保留原有 RGBA 交换。
 
 本地 Linux 诊断版 Vulkan 对 Eterna 250 Production 分别检查 1536×1024、2059×1043 及 3072×2048，和 1.4.0 对应输出逐个浮点分量一致。最大一组覆盖 18,874,368 个 RGB 分量和 638,464 个接缝邻域像素。[会话测试](../tests/film_export_session.py) 新增预备、未使用即回收、失败回退和严格逐字节比较。[六节点测试](../tests/jpeg_workflow_render.py) 可记录渲染器浮点输出与最终 JPEG 解码像素两种哈希，并从总时间扣除哈希本身的开销。
+
+[双平台实测记录](render-audit.md) 对应插件提交 `096a171`，SHA-256 为 `aadd3674b9f6d4f7aebdaf1b4c77ec0a7241cbf5a28ed1a884f32cfb822a3391`。Windows x64 软件 Vulkan 与 Apple Silicon Metal 共 68 次完整导出，同平台同尺寸的原生浮点结果和 JPEG 解码像素均与 1.4.0 一致。两端各测 64 款胶片、15 组原生会话和 6 组交互预览，Mac 真实窗口通过 18 次切换与 6 次预览。首次六节点导出耗时在 Windows 两组分别减少 21.9% 和 18.7%，Mac 分别减少 37.5% 和 32.7%。Mac 大图后续导出中位数增加 4.9%，尚无稳定的批量提速证据。没有发布此测试版。
