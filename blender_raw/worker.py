@@ -142,6 +142,8 @@ def _export_items(req, package, batch):
                     # Release the previous photo's GPU buffers before decoding a
                     # full-resolution non-film item on a shared-memory device.
                     batch.reset()
+                elif not req.get("low_memory"):
+                    batch.prepare()
                 for source in sources:
                     binding = req["bindings"].get(source.uid, {})
                     if binding.get("source"):

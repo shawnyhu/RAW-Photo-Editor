@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Validate the installed grain tables. Append -- --pixels for real Metal or Vulkan renders."""
+"""Validate grain tables. Use -- --pixels [--hashes FILE] for native float32 renders."""
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -77,6 +78,7 @@ def check_pixels(transposed):
                        [[.2, .04, .04], [.04, .2, .04], [.04, .04, .2]], dtype=np.float32)
     image = np.tile(np.repeat(patches, 16, axis=0)[None], (24, 1, 1))
     errors = {}
+    hashes = {}
     with engine.preview_session():
         for stock in engine.stocks()[0]:
             film_node.apply_stock_defaults(node, stock)
@@ -85,6 +87,8 @@ def check_pixels(transposed):
             recipe = film_node.recipe(node)
             assert recipe['grain_model'] == 1, stock
             grained = engine.render(image, **recipe)
+            if '--hashes' in sys.argv:
+                hashes[stock] = [hashlib.sha256(x.tobytes()).hexdigest() for x in (clean, grained)]
             delta = grained - clean
             assert np.isfinite(delta).all() and np.max(np.abs(delta)) > 1e-7, stock
             # Exclude patch boundaries so optical blur is not a colour error.
@@ -92,6 +96,9 @@ def check_pixels(transposed):
             largest = np.abs(interiors.mean(axis=(0, 2))).max()
             assert largest < (.01 if stock in transposed else .04), (stock, largest)
             errors[stock] = largest
+    if hashes:
+        path = Path(sys.argv[sys.argv.index('--hashes') + 1])
+        path.write_text(json.dumps(hashes, indent=2, sort_keys=True), encoding='utf-8')
     print('PASS 64 Production grain renders vs. clean, largest patch mean shifts',
           max(errors[s] for s in transposed), 'corrected,', max(errors.values()), 'overall', flush=True)
 

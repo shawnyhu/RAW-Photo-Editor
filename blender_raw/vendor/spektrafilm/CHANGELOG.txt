@@ -1,3 +1,10 @@
+2026-12-26 — RAW Photo Editor 1.4.1-beta.1 renderer startup and grain
+
+Rebuild both native libraries with an optional early initialization call.
+Prepare common Metal pipeline states and defer the others until first use.
+Skip unused Production grain planes on both platforms. Bound tiled Vulkan
+DIR work by the active filter support. Preserve all stock tables and shaders.
+
 2026-12-26 — RAW Photo Editor 1.4.0 Vulkan source uploads
 
 Use the existing float tile upload path when a full RGBA source exceeds

@@ -47,6 +47,8 @@ def serve(folder, load):
             inbox.unlink()
             work = Path(req['folder'])
             try:
+                target = session.draft if req['draft'] else session
+                target.prepare(preview=True)
                 if 'snapshot' in req:
                     token = None
                     _capture(req, capture, load)

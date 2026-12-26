@@ -7,6 +7,8 @@ hosted software Vulkan runners practical. Time in the export worker includes
 development, compositing, JPEG output and metadata, excluding Blender startup,
 snapshot, Gallery previews, chart construction and verification. The first
 export can compile shaders. Compare runs on the same host, not across systems.
+--verify-float hashes the native RGBA result before EXR and JPEG encoding.
+Time spent hashing is excluded from both reported durations.
 """
 from argparse import ArgumentParser
 from contextlib import closing
@@ -102,7 +104,22 @@ def export(folder, photo, index, batch):
     item = dict(name=photo.name, uid=photo.uid, path=str(dest))
     request = dict(items=[item], report=str(report), bindings={}, staging=str(folder), format_override='')
     process = film_bake._process
+    render = engine.render_rgba
     timings = {}
+    native = {}
+    verify_seconds = 0
+
+    def timed_render(*values, **kwargs):
+        nonlocal verify_seconds
+        start = perf_counter()
+        result = render(*values, **kwargs)
+        native['film_seconds'] = round(perf_counter() - start, 4)
+        if args.verify_float:
+            start = perf_counter()
+            assert result.dtype == np.float32 and result.shape[-1] == 4
+            native['film_sha256'] = hashlib.sha256(result).hexdigest()
+            verify_seconds = perf_counter() - start
+        return result
 
     def timed_process(scene, root, node, *args, **kwargs):
         start = perf_counter()
@@ -113,7 +130,7 @@ def export(folder, photo, index, batch):
     # Time the actual production paths. The film pass includes capturing the
     # upstream compositor result. No preview buffers or mocked pixels are used.
     before = batch.created + batch.reused
-    with patch.object(film_bake, '_process', timed_process):
+    with patch.object(film_bake, '_process', timed_process), patch.object(engine, 'render_rgba', timed_render):
         start = perf_counter()
         worker._export_items(request, addon, batch)
         elapsed = perf_counter() - start
@@ -121,8 +138,9 @@ def export(folder, photo, index, batch):
     assert result.get('ok'), result
     assert list(timings) == [retouch_node.TYPE, film_node.FILM_TYPE], timings
     assert batch.created + batch.reused == before + 1
-    return dest, dict(seconds=round(elapsed, 4), retouch_mask=timings[retouch_node.TYPE],
-                      capture_and_film=timings[film_node.FILM_TYPE])
+    assert 'film_seconds' in native
+    return dest, dict(seconds=round(elapsed - verify_seconds, 4), retouch_mask=timings[retouch_node.TYPE],
+                      capture_and_film=round(timings[film_node.FILM_TYPE] - verify_seconds, 4), **native)
 
 
 def benchmark(folder, width, repeat, icc):
@@ -152,6 +170,7 @@ def benchmark(folder, width, repeat, icc):
 parser = ArgumentParser(description=__doc__)
 parser.add_argument('--installed', action='store_true')
 parser.add_argument('--icc', action='store_true')
+parser.add_argument('--verify-float', action='store_true')
 parser.add_argument('--width', type=int, default=1536)
 parser.add_argument('--repeat', type=int, default=3)
 args = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])

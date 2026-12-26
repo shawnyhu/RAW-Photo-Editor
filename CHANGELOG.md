@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1-beta.1 — 2026-12-26
+
+- Film Simulation prepares the native renderer while the export worker develops the photo or the preview worker captures its input. Metal prepares 19 common compute pipelines and creates others on demand.
+- Production grain skips unused padding on Metal and Vulkan. Vulkan also avoids excess work at tile edges. Film calibration, grain coordinates, shader arithmetic and export precision stay unchanged.
+- Film input and output process transparency in 64-row strips to reduce peak temporary memory on large photos.
+
 ## 1.4.0 — 2026-12-26
 
 ### Film Simulation, previews and stability

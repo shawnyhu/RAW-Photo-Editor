@@ -51,6 +51,8 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         pixels[..., :3] *= np.float32(2.0 ** raw_exposure)
     # Release the RGB input before the native call allocates its output. Keep
     # only coverage for transparent images, never a view into the source frame.
+    # Check coverage in strips to avoid allocating a frame-sized boolean mask.
+    rows = 64
     alpha = None
     if len(channels) == 3:
         rgba = np.empty((*pixels.shape[:2], 4), dtype=np.float32)
@@ -58,27 +60,32 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         rgba[..., 3] = 1
         pixels = rgba
         del rgba
-    elif not np.all(pixels[..., 3] == 1):
+    elif not all((pixels[y:y + rows, :, 3] == 1).all() for y in range(0, len(pixels), rows)):
         if raw_exposure is not None and not np.any(pixels[..., 3]):
             raise ValueError('Decoded RAW film input is fully transparent')
         alpha = pixels[..., 3:4].copy()
-        rgb = pixels[..., :3]
-        np.divide(rgb, alpha, out=rgb, where=alpha != 0)
-        rgb[alpha[..., 0] == 0] = 0
-        del rgb
-        pixels[..., 3] = 1
+        for y in range(0, len(pixels), rows):
+            rgb = pixels[y:y + rows, :, :3]
+            coverage = alpha[y:y + rows]
+            np.divide(rgb, coverage, out=rgb, where=coverage != 0)
+            rgb[coverage[..., 0] == 0] = 0
+            pixels[y:y + rows, :, 3] = 1
+        del rgb, coverage
     pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
-    if alpha is not None:
-        pixels[..., :3] *= alpha
-        pixels[..., 3:4] = alpha
-        del alpha
-    elif len(channels) == 3 and raw_exposure is None:
+    if len(channels) == 3 and raw_exposure is None:
         pixels = pixels[..., :3]
-    else:
-        pixels[..., 3] = 1
+    # Validate each strip while the restored output is still hot in cache.
     # A frame-sized finiteness mask costs another 125 MiB at 7008 × 4672.
-    if not all(np.isfinite(pixels[y:y + 64]).all() for y in range(0, len(pixels), 64)):
-        raise RuntimeError("Spektrafilm returned invalid pixels")
+    for y in range(0, len(pixels), rows):
+        strip = pixels[y:y + rows]
+        if alpha is not None:
+            strip[..., :3] *= alpha[y:y + rows]
+            strip[..., 3:4] = alpha[y:y + rows]
+        elif strip.shape[2] == 4:
+            strip[..., 3] = 1
+        if not np.isfinite(strip).all():
+            raise RuntimeError("Spektrafilm returned invalid pixels")
+    del alpha
 
     height, width, count = pixels.shape
     spec = oiio.ImageSpec(width, height, count, oiio.FLOAT)
