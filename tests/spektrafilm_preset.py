@@ -37,7 +37,7 @@ def run(folder):
     assert warnings and "Raw Developer" in warnings[0]
     recipe = film_node.recipe(node)
     assert node.film == "kodak_portra_800" and node.paper == "kodak_2383"
-    assert node.exposure == node.print_exposure == 0 and node.scannerEnabled and node.halation
+    assert node.exposure == node.print_exposure == 0 and not node.scannerEnabled and node.halation
     assert node.grain_model == "Production" and recipe["grain_model"] == 1
     assert recipe["parameters"] == {"rgbToRawMethod": 0, "filmGamma": 1.2,
                                      "process": 0, "scanNegativeInvert": False}
@@ -63,7 +63,7 @@ def run(folder):
     node.halationStrength = (0.55, 0.2, 0.15)
     recipe = film_node.recipe(node)
     assert node.exposure == node.print_exposure == recipe["exposure"] == recipe["print_exposure"] == 0.0
-    assert recipe["grain_model"] == 2
+    assert recipe["grain_model"] == 1
     blend = str(folder / "roundtrip.blend")
     tree_name, node_name = tree.name, node.name
     filepath.unlink()
@@ -95,7 +95,7 @@ def run(folder):
     write({"bools": {"grainEnabled": True}})
     film_node.load_preset(node, filepath)
     assert node.grain and not node.scannerEnabled and not node.halation
-    assert node.grain_model == "Preview"
+    assert node.grain_model == "Production"
     assert node.exposure == 0 and not node.film
     assert film_node.recipe(node)["parameters"] == {"process": 0, "scanNegativeInvert": False}
     print("PASS preset import, validation, numeric method 0, manual edits, standalone node and .blend roundtrip")

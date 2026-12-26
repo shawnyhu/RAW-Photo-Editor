@@ -101,10 +101,53 @@ def legacy_file(folder):
     print('PASS actual beta.7 file migrates before first render; manual values, animation and idempotence preserved', flush=True)
 
 
+def animated_five_points(folder):
+    """A keyed beta.7 endpoint must move the actual curve, not just its UI."""
+    scene = bpy.context.scene
+    scene.compositor_effects['Legacy Auto'].enable_for_render = False
+    effect = scene.compositor_effects['Legacy Manual']
+    manual = native_effects.effect_node(effect)
+    assert 'Animated Black' not in manual.inputs
+
+    def render_frame(label):
+        scene.render.filepath = str(folder / (label + '.exr'))
+        assert bpy.ops.render.render(scene=scene.name, write_still=True) == {'FINISHED'}
+        with closing(oiio.ImageInput.open(scene.render.filepath)) as reader:
+            return reader.read_image(format=oiio.FLOAT)
+
+    effect.enable_for_render = False
+    source = render_frame('animated-source')
+    effect.enable_for_render = True
+    levels_node.apply_handles(manual, (-.1, .125, .4, .93, 1.4))
+    copied = native_effects.duplicate_effect(scene, effect)
+    copied.enable_for_render = False
+    duplicate = native_effects.effect_node(copied)
+    assert duplicate.id_data != manual.id_data and duplicate.node_tree != manual.node_tree
+    drivers = duplicate.id_data.animation_data.drivers
+    assert len(drivers) == 2 and all(
+        f.driver.variables[0].targets[0].id == duplicate.id_data for f in drivers)
+    project = str(folder / 'animated.blend')
+    assert bpy.ops.wm.save_as_mainfile(filepath=project) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=project) == {'FINISHED'}
+    scene = bpy.context.scene
+    manual = native_effects.effect_node(scene.compositor_effects['Legacy Manual'])
+    outputs = []
+    for frame, black in ((1, -.1), (2, -.08)):
+        scene.frame_set(frame)
+        actual = render_frame('animated-' + str(frame))
+        close(manual.black_point, black, 'keyed black point')
+        expected = np.interp(source[..., :3], levels_node.handles(manual), (0., .25, .5, .75, 1.))
+        close(actual[..., :3], expected, 'keyed five-point pixels')
+        outputs.append(actual)
+    assert np.max(np.abs(outputs[0] - outputs[1])) > .01
+    print('PASS animated legacy endpoints drive the rendered five-point curve after copy and reopen', flush=True)
+
+
 with TemporaryDirectory(prefix='levels-black-floor-') as temporary:
     folder = Path(temporary)
     black_floor(folder)
     legacy_file(folder)
+    animated_five_points(folder)
 print('AUTO_LEVEL_BLACK_FLOOR_PASS', flush=True)
 if '--gpu' in sys.argv:
     bpy.ops.wm.quit_blender()

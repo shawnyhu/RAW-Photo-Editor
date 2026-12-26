@@ -13,11 +13,13 @@ import bpy
 import bpy.utils.previews
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
-from . import camera_profiles, filters
+from . import camera_profiles, filters, preview_guard, raster
 
 
 _previews = None
 CACHE_VERSION = "v1"
+IMPORT_THUMBNAILS = "import-previews-v1"
+_IMAGE_STAMP = ":image-linear-1"
 THUMBNAIL_DEFAULTS = {"S": 200, "M": 300, "L": 400}
 _recent_images = []
 _CACHE_KEY = "photo_editor_decode_cache"
@@ -49,8 +51,8 @@ APPLE_WB = (("CAMERA", "As Shot", "Use the white balance recorded by the camera"
             ("AUTO", "Auto", "Balance the mean color of well-exposed RAW pixels"),
             ("SAMPLE", "Neutral Sample", "Use the neutral point picked from the original"))
 LOOKS = (
-    ("NONE", "None", "Keep the camera input without an additional look", 1),
-    ("LUT", "Custom 3D LUT", "Apply a .cube color lookup table after camera calibration", 3),
+    ("NONE", "None", "Keep the original colors without an additional look", 1),
+    ("LUT", "Custom 3D LUT", "Apply a .cube color lookup table after input conversion", 3),
 )
 DCP_LOOKS = LOOKS + (("PROFILE", "From DCP", "Use the DCP's own look table and tone curve", 2),)
 _BASELOOK = (("BASELOOK", "BaseLook (Previous Version)", "Use the look saved by version 0.10", 0),)
@@ -96,7 +98,7 @@ def reader_camera_input(photo):
 
 
 def reader_needs_libraw(photo):
-    return not _APPLE_RAW_SUPPORTED and reader_camera_input(photo) == 'APPLE'
+    return not _APPLE_RAW_SUPPORTED and reader_camera_input(photo) == 'APPLE' and not is_raster(photo)
 
 
 @persistent
@@ -123,6 +125,11 @@ def migrate_apple_inputs(*_args):
 def get_look(recipe):
     # Version 0.10 saved BaseLook as zero or left it unset. New recipes store None explicitly.
     return recipe.get("photo_editor_look", 0)
+
+
+def get_image_look(recipe):
+    # Keep a pasted camera recipe intact if the Reader is later rebound to RAW.
+    return 3 if get_look(recipe) == 3 else 1
 
 
 def set_look(recipe, value):
@@ -153,6 +160,28 @@ def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _request_key(version, kind, stamp, settings):
+    return _digest(json.dumps([CACHE_VERSION, version, kind, stamp, settings], sort_keys=True))
+
+
+def image_thumbnail_key(path, size, modified):
+    """Use the existing 320 px Gallery key for a newly linked standard image."""
+    stamp = f"{os.path.abspath(path)}:{size}:{modified}{_IMAGE_STAMP}"
+    return _request_key(1, 'thumb', stamp, {})
+
+
+def complete_thumbnail(path):
+    """Check the cached JPEG itself, even when Blender has a preview in memory."""
+    try:
+        with path.open('rb') as file:
+            if file.read(3) != b'\xff\xd8\xff':
+                return False
+            file.seek(-2, os.SEEK_END)
+            return file.read(2) == b'\xff\xd9'
+    except OSError:
+        return False
+
+
 def resolved(path):
     return Path(bpy.path.abspath(path)).resolve()
 
@@ -171,6 +200,10 @@ def original_filename(photo):
     # A Blender path such as //photos/image.NEF is relative to the .blend.
     # Windows pathlib would otherwise interpret its first two components as a UNC root.
     return (photo.filepath or photo.name).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def is_raster(photo):
+    return raster.is_raster(original_filename(photo))
 
 
 def _set_changed(photo, context):
@@ -579,8 +612,8 @@ def pack_photo(photo):
     recipes = list(compositor.developers_for(photo))
     if not recipes:
         recipes.append(photo)
-    packed_profiles = [(recipe, _pack(profile_file(recipe)))
-                       for recipe in recipes if has_custom_input(recipe) and recipe.profile_path]
+    packed_profiles = [] if is_raster(photo) else [
+        (recipe, _pack(profile_file(recipe))) for recipe in recipes if has_custom_input(recipe) and recipe.profile_path]
     packed_luts = [(recipe, _pack(lut_file(recipe)))
                    for recipe in recipes if recipe.look == "LUT" and recipe.lut_path]
     for recipe, profile in packed_profiles:
@@ -652,10 +685,17 @@ def request(photo, mode, recipe=None):
     source = source_file(photo)
     stamp = photo.source_blob["sha256"] if photo.packed and photo.source_blob else file_stamp(source)
     source_stamp = stamp
+    image_input = raster.is_raster(source)
+    if image_input:
+        stamp += _IMAGE_STAMP
     settings = {}
     resolution = photo.id_data.blender_raw.preview_resolution if mode == "preview" else "100"
     if mode != "thumb":
-        if recipe is None:
+        if image_input:
+            # A copied Developer can retain Apple RAW, a DCP or a camera ICC.
+            # Rendered images already have a color space and white balance.
+            camera_input = 'IMAGE'
+        elif recipe is None:
             # Readers saved before the explicit input field used either the 0.15
             # Apple flag or the original, unsplit RAW recipe.
             camera_input = reader_camera_input(photo)
@@ -694,6 +734,8 @@ def request(photo, mode, recipe=None):
                 settings["legacy_sample_frame"] = True
         if camera_input != "LEGACY":
             settings.update(camera_input=camera_input, look=recipe.look if recipe is not None else 'NONE')
+            if image_input and settings['look'] != 'LUT':
+                settings['look'] = 'NONE'
             stamp += ":camera-input-1"
             if settings['look'] == "LUT":
                 lut = lut_file(recipe)
@@ -706,14 +748,24 @@ def request(photo, mode, recipe=None):
             if recipe is not None and recipe.profile_mode == "AUTO":
                 settings.update(profile_mode="AUTO", use_dcp_look=True, use_dcp_curve=True)
                 stamp += ":auto-2:" + camera_profiles.catalog_fingerprint()
-        if recipe is not None and has_custom_input(recipe):
+        if not image_input and recipe is not None and has_custom_input(recipe):
             profile = profile_file(recipe)
             settings["profile_path"] = str(profile)
             stamp += file_stamp(profile)
     kind = "full" if mode == "preview" and resolution == "100" else mode
-    key = _digest(json.dumps([CACHE_VERSION, photo.process_version, kind, stamp, settings], sort_keys=True))
+    key = _request_key(photo.process_version, kind, stamp, settings)
     ext = ".jpg" if mode == "thumb" else ".exr"
     path = _cache_file(key + ext)
+    if mode == "thumb" and image_input and not photo.packed:
+        # The picker publishes atomically into its own bounded cache. Regular
+        # Gallery writes stay outside it, since browser pruning only owns that folder.
+        exists = path.is_file()
+        if not exists or not complete_thumbnail(path):
+            candidate = cache_dir() / IMPORT_THUMBNAILS / path.name
+            if complete_thumbnail(candidate):
+                path = candidate
+            elif exists:
+                path.unlink(missing_ok=True)  # A broken Gallery JPEG must not count as a hit.
     if mode != "thumb":
         # A recovered cache may live in its own folder when the usual path
         # already contained different bytes. Follow that image across reloads.
@@ -723,8 +775,7 @@ def request(photo, mode, recipe=None):
             # A project can contain the only copy of an EXR created before WB metadata.
             # Reuse it only if the historical key proves settings, input and resolution match.
             suffix = stamp[len(source_stamp):].replace(':wb-metadata-1', '').replace(':apple-raw-v3:', ':apple-raw-v2:')
-            previous_key = _digest(json.dumps([CACHE_VERSION, photo.process_version, kind, source_stamp + suffix, settings],
-                                               sort_keys=True))
+            previous_key = _request_key(photo.process_version, kind, source_stamp + suffix, settings)
             if previous.get(_CACHE_KEY) == previous_key and Path(previous.filepath).stem == previous_key:
                 key, path = previous_key, _cache_file(previous_key + ext)
         if previous and previous.get(_CACHE_KEY) == key:
@@ -763,7 +814,7 @@ def ensure_cache_pixels(image):
 
 def _trim_cache_buffers():
     # A cancelled compositor job can still be sampling the previous photo.
-    if bpy.app.is_job_running("COMPOSITE") or bpy.app.is_job_running("RENDER"):
+    if preview_guard.busy():
         return .25
     while len(_recent_images) > 5:
         previous = bpy.data.images.get(_recent_images.pop(0))
@@ -816,7 +867,7 @@ def apply_image(photo, req):
     photo.status, photo.error = "Ready", ""
     compositor.refresh_photo(photo, preview=req["mode"] == "preview")
     if old and old != image and old.users == 0 and not old.library:
-        bpy.data.images.remove(old)
+        preview_guard.discard(old)
     return image
 
 
@@ -919,11 +970,19 @@ def draw_develop(layout, node, photo):
     from . import compositor
     col = layout.column()
     col.enabled = bool(photo)
-    col.label(text="Camera & Look")
-    draw_camera_input(col, node)
+    image_input = photo and is_raster(photo)
+    if image_input:
+        col.label(text=photo.image.get("photo_editor_profile", "Image") if photo.image else "Image", icon="IMAGE_DATA")
+        col.prop(node, "image_look")
+        if node.image_look == "LUT":
+            col.prop(node, "lut_path")
+            col.prop(node, "lut_space")
+    else:
+        col.label(text="Camera & Look")
+        draw_camera_input(col, node)
     col.separator()
     col.label(text="White Balance")
-    wb = 'apple_white_balance' if uses_apple_input(node) else 'white_balance'
+    wb = 'apple_white_balance' if not image_input and uses_apple_input(node) else 'white_balance'
     row = col.row(align=True)
     row.prop(node, wb, text="White Balance")
     if photo:

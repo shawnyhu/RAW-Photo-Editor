@@ -13,12 +13,13 @@ import time
 
 import bpy
 from bpy.app.handlers import persistent
-from . import catalog, export_recovery
+from . import catalog, export_recovery, preview_guard
 
 
 _pending = OrderedDict()
 _thumbnails = OrderedDict()
 _active = {}
+_idle = False
 _export = None
 _summary = ""
 _details = []
@@ -69,6 +70,11 @@ def redraw():
 
 
 def _params(folder, req):
+    if req.get('mode') == 'import_thumbnails':
+        # The file picker supplies its own staging folder. Gallery jobs stage
+        # in the worker's private directory, including per-photo errors.
+        for index, item in enumerate(req['items']):
+            item.setdefault('output', str(folder / f'{index}.jpg'))
     req["python_paths"] = [str(p) for p in sys.path if p and Path(p).is_dir()]
     if os.name == "nt":
         runtime = Path(bpy.app.binary_path).parent
@@ -112,17 +118,28 @@ def _worker_error(scratch):
     return log.splitlines()[-1][:400] if log else "The background worker exited unexpectedly"
 
 
+def _wake_scheduler():
+    """Do not wait for the half-second idle poll after a click or an import."""
+    global _idle
+    if _idle and not bpy.app.background and bpy.app.timers.is_registered(tick):
+        _idle = False
+        bpy.app.timers.unregister(tick)
+        bpy.app.timers.register(tick, first_interval=0., persistent=True)
+
+
 def preview_later(photo, immediate=False):
     _pending[(photo.uid, "preview")] = time.monotonic() + (0 if immediate else 0.24)
     _pending.move_to_end((photo.uid, "preview"), last=False)
     photo.status = "Developing preview"
     photo.error = ""
+    if immediate:
+        _wake_scheduler()
     redraw()
 
 
 def open_preview(photo):
     """Reuse the current Reader and recheck the linked Developer recipes on a gallery visit."""
-    if photo.image and photo.decode_key and not preview_phase(photo):
+    if photo.image and photo.decode_key and not preview_phase(photo) and not preview_guard.busy():
         try:
             req = catalog.request(photo, "preview")
             if (req["key"] == photo.decode_key
@@ -138,6 +155,14 @@ def open_preview(photo):
 def thumbnail_later(photo):
     if not photo.thumbnail_path or not photo.get("thumbnail_bytes"):
         _thumbnails[photo.uid] = None
+        _wake_scheduler()
+
+
+def prioritize_thumbnails(visible):
+    if _thumbnails:
+        for _, photo, _, _ in reversed(visible):
+            if photo.uid in _thumbnails:
+                _thumbnails.move_to_end(photo.uid, last=False)
 
 
 def _developer_key(photo, node):
@@ -180,9 +205,11 @@ def _developer(key, photo):
 def _applied(photo, req, node=None):
     if req["mode"] == "thumb":
         path = Path(req["output"])
-        photo.thumbnail_path = str(path)
         if path.stat().st_size <= 1024 * 1024:
             photo["thumbnail_bytes"] = path.read_bytes()
+        photo.thumbnail_path = str(path)
+        if 'thumbnail_error' in photo:
+            del photo['thumbnail_error']
     elif catalog.request(photo, "preview", recipe=node)["key"] == req["key"]:
         if node is None:
             catalog.apply_image(photo, req)
@@ -213,6 +240,11 @@ def _start_preview(key):
         req = catalog.request(photo, "preview" if node is not None else key[1], recipe=node)
         if (Path(req["output"]).is_file() or
                 (key[1] != "thumb" and catalog.packed_decode(photo, req, node))):
+            # A cached result still changes the live Image pointers. Queue
+            # another check instead of holding references across edits.
+            if key[1] != "thumb" and preview_guard.busy():
+                _pending[key] = time.monotonic()
+                return
             _applied(photo, req, node)
             redraw()
         else:
@@ -222,6 +254,95 @@ def _start_preview(key):
                 redraw()
     except Exception as exc:
         _fail(photo, key[1], exc, node)
+        redraw()
+
+
+def _schedule_thumbnails():
+    """Keep one decoder free for editing. Batch only linked, developed images."""
+    batch = []
+    changed = False
+    deadline = time.monotonic() + .01
+    for _ in range(12):
+        if not _thumbnails:
+            break
+        uid = next(iter(_thumbnails))
+        photo = catalog.lookup_photo(bpy.context.scene, uid)
+        if not photo:
+            del _thumbnails[uid]
+            continue
+        if photo.packed or not catalog.is_raster(photo):
+            if batch:
+                break
+            del _thumbnails[uid]
+            _start_preview((uid, "thumb"))
+            if (uid, "thumb") in _active:
+                break
+        else:
+            del _thumbnails[uid]
+            try:
+                req = catalog.request(photo, 'thumb')
+                if Path(req['output']).is_file():
+                    _applied(photo, req)
+                    changed = True
+                else:
+                    stat = Path(req['source']).stat()
+                    batch.append(dict(uid=uid, key=req['key'], source=req['source'], mode='thumb',
+                                      cache=req['output'], size=stat.st_size, modified=stat.st_mtime_ns))
+            except (OSError, RuntimeError, ValueError) as exc:
+                _fail(photo, 'thumb', exc)
+                changed = True
+        if time.monotonic() >= deadline:
+            break
+    if changed:
+        redraw()
+    if batch:
+        request = dict(mode='import_thumbnails', items=batch)
+        try:
+            process, scratch = _start(request)
+            _active[(batch[0]['uid'], 'thumb')] = process, scratch, request
+        except (OSError, RuntimeError, ValueError) as exc:
+            for item in batch:
+                photo = catalog.lookup_photo(bpy.context.scene, item['uid'])
+                if photo:
+                    _fail(photo, 'thumb', exc)
+            redraw()
+
+
+def _poll_thumbnails(scratch, items, done):
+    """Display each atomic result as soon as it lands, even mid-batch."""
+    changed = False
+    while items:
+        item = items[0]
+        path = Path(item['cache'])
+        error = Path(item['output']).with_suffix('.failed')
+        ready = path.is_file()
+        failed = error.is_file()
+        if not (ready or failed or done):
+            break
+        items.pop(0)
+        uid = item['uid']
+        photo = catalog.lookup_photo(bpy.context.scene, uid)
+        if photo:
+            try:
+                current = catalog.request(photo, 'thumb')
+                if current['key'] != item['key']:
+                    _thumbnails[uid] = None
+                elif ready:
+                    _applied(photo, current)
+                elif failed:
+                    _fail(photo, 'thumb', error.read_text(encoding='utf-8', errors='replace'))
+                else:
+                    _fail(photo, 'thumb', _worker_error(scratch))
+            except (OSError, ValueError, RuntimeError) as exc:
+                _fail(photo, 'thumb', exc)
+            changed = True
+        if not (ready or failed):
+            # A decoder may have exited inside a native library. Give the
+            # untouched tail a new worker, without retrying the failed item.
+            for remaining in items:
+                _thumbnails[remaining['uid']] = None
+            break
+    if changed:
         redraw()
 
 
@@ -247,23 +368,26 @@ def _schedule_previews():
         # Keep the other slot free if the current recipe is still debouncing.
         if _active and any(key in _pending for key in focused):
             return
-    # Leave a worker available for editing even when every thumbnail is uncached.
-    # A warm Gallery can consume several on-disk thumbnails within one UI tick.
-    deadline = time.monotonic() + 0.01
-    for _ in range(8):
-        if not _thumbnails or len(_active) >= 2 or any(key[1] == "thumb" for key in _active):
-            break
-        uid, _ = _thumbnails.popitem(last=False)
-        _start_preview((uid, "thumb"))
-        if time.monotonic() >= deadline:
-            break
+    if _thumbnails and len(_active) < 2 and not any(key[1] == "thumb" for key in _active):
+        _schedule_thumbnails()
 
 
 def tick():
+    global _idle
     from . import smart_preview
+    _idle = False
     _poll_export()
     for key, (process, scratch, req) in list(_active.items()):
-        if process.poll() is None:
+        done = process.poll() is not None
+        if req['mode'] == 'import_thumbnails':
+            _poll_thumbnails(scratch, req['items'], done)
+            if done:
+                del _active[key]
+                scratch.cleanup()
+            continue
+        # Decoding can overlap compositing. Keep its result until Blender
+        # has stopped reading the previous image, including on photo switches.
+        if not done or (key[1] != "thumb" and preview_guard.busy()):
             continue
         del _active[key]
         photo = catalog.lookup_photo(bpy.context.scene, key[0])
@@ -286,7 +410,10 @@ def tick():
         redraw()
     _schedule_previews()
     analyzing = smart_preview.tick()
-    return 0.12 if analyzing or _pending or _thumbnails or _active or _export else 0.5
+    if _active or _thumbnails:
+        return .04
+    _idle = not (analyzing or _pending or _export)
+    return .5 if _idle else .12
 
 
 def export_status():
@@ -326,6 +453,7 @@ def _export_bindings(photos, library):
     """Resolve paths before the snapshot moves, following the selected render graphs."""
     from . import compositor, scene_pipeline
     bindings = {}
+    image_sources = {entry.uid for entry in library.photos if catalog.is_raster(entry)}
     def binding(uid):
         if uid not in bindings:
             bindings[uid] = {"source": "", "profiles": {}, "luts": {}}
@@ -349,7 +477,7 @@ def _export_bindings(photos, library):
                                                         parents=parents, mode='RENDER'):
                 if reader.bl_idname == compositor.READER_TYPE:
                     paths = binding(reader.photo_uid)
-                    if profile:
+                    if profile and reader.photo_uid not in image_sources:
                         paths["profiles"][node.instance_uid] = str(catalog.linked_profile(node))
                     if lut:
                         paths["luts"][node.instance_uid] = str(catalog.linked_lut(node))
@@ -423,7 +551,8 @@ def _launch_export(cleanup, directory, request, overwrite, checkpoint, *, resume
     # aliases /var to /private/var, while the decoded EXRs use resolved paths.
     snapshot = str(folder.resolve() / "gallery.blend")
     if not resume:
-        if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
+        if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True,
+                                                         compress=False):
             raise RuntimeError("Could not save an export snapshot")
         if checkpoint:
             export_recovery.save(checkpoint, directory, request)
@@ -556,9 +685,17 @@ def stop_previews(photo_uids=None):
     for key in list(_pending):
         if photo_uids is None or key[0] in photo_uids:
             del _pending[key]
-    for key, (process, scratch, _) in list(_active.items()):
-        if photo_uids is not None and key[0] not in photo_uids:
-            continue
+    for key, (process, scratch, req) in list(_active.items()):
+        if photo_uids is not None:
+            if req.get('mode') == 'import_thumbnails':
+                remaining = [item['uid'] for item in req['items']]
+                if not any(uid in photo_uids for uid in remaining):
+                    continue
+                for uid in remaining:
+                    if uid not in photo_uids:
+                        _thumbnails[uid] = None
+            elif key[0] not in photo_uids:
+                continue
         if process.poll() is None:
             _terminate_worker(process)
         scratch.cleanup()

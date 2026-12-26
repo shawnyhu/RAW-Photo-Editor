@@ -76,6 +76,11 @@ def _film_values(samples):
     y = (np.arange(height) - height / 2)[:, None] / edge
     x = (np.arange(width) - width / 2) / edge
     weights = np.exp(-(x*x + y*y) / (2 * 0.2**2))
+    if samples.shape[-1] == 4:
+        visible = samples[..., 3] > 0
+        if not visible.any():
+            return dict.fromkeys(_FILM_MODES, 0.0)
+        luminance, weights = luminance[visible], weights[visible]
     levels = np.average(luminance, weights=weights), np.median(luminance)
     return {mode: math.log2(0.184 / level) if level > 0 and math.isfinite(level) else 0.0
             for mode, level in zip(_FILM_MODES, map(float, levels))}
@@ -118,23 +123,27 @@ def measure(samples, image_size=None):
     return dict(zip(_AUTO_MODES, map(float, values)))
 
 
-def _linear_samples(pixels, positions, matrix, divisor, appearance):
+def _linear_samples(pixels, positions, matrix, divisor, appearance, alpha):
     y, x = positions
     samples = (pixels[y[:, None], x, :3].astype(np.float32) / divisor) @ matrix.T
-    return appearance.apply(samples) if appearance and appearance.enabled else samples
+    if appearance and appearance.enabled:
+        samples = appearance.apply(samples)
+    if alpha:
+        samples = np.concatenate((samples, pixels[y[:, None], x, 3:4]), axis=-1)
+    return samples
 
 
-def film_metadata(pixels, matrix, divisor=1.0, appearance=None):
+def film_metadata(pixels, matrix, divisor=1.0, appearance=None, *, alpha=False):
     positions = _film_positions(*pixels.shape[:2])
-    return _film_values(_linear_samples(pixels, positions, matrix, divisor, appearance))
+    return _film_values(_linear_samples(pixels, positions, matrix, divisor, appearance, alpha))
 
 
-def write_exr_metadata(spec, pixels, matrix, divisor, appearance, *, film_meter=None):
+def write_exr_metadata(spec, pixels, matrix, divisor, appearance, *, film_meter=None, alpha=False):
     """Store metering on the decoder worker while the camera pixels are available."""
     height, width = pixels.shape[:2]
     positions = _sample_positions(height), _sample_positions(width)
-    values = measure(_linear_samples(pixels, positions, matrix, divisor, appearance), (width, height))
-    values.update(film_meter if film_meter is not None else film_metadata(pixels, matrix, divisor, appearance))
+    values = measure(_linear_samples(pixels, positions, matrix, divisor, appearance, alpha), (width, height))
+    values.update(film_meter if film_meter is not None else film_metadata(pixels, matrix, divisor, appearance, alpha=alpha))
     for mode, ev in values.items():
         spec.attribute(_CENTER_HEADER if mode == 'CENTER' else _HEADER_PREFIX + mode, ev)
 
@@ -218,8 +227,10 @@ def _spot_value(path, mtime_ns, size, u, v, radius_percent):
             valid = np.isfinite(values)
             if channels == 4:
                 valid &= rgb[:, 3] > 0
+                count += rgb[valid, 3].sum(dtype=np.float64)
+            else:
+                count += np.count_nonzero(valid)
             total += np.maximum(values[valid], 0).sum()
-            count += np.count_nonzero(valid)
         return float(np.clip(math.log2(0.18 * count / total), -6, 6)) if total > 0 else 0.
     finally:
         reader.close()

@@ -4,6 +4,7 @@
 The stack and its input properties belong to Blender. Backend controls keep
 their existing node RNA and are drawn inside each native effect's panel.
 """
+from contextlib import contextmanager
 from pathlib import Path
 import time
 import uuid
@@ -12,7 +13,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
-from . import adjust_effects, catalog, compositor, crop_node, film_node, levels_node, retouch_node
+from . import adjust_effects, catalog, compositor, crop_node, film_node, levels_node, preview_guard, retouch_node
 
 
 KIND_TAG = "photo_editor_native_effect"
@@ -27,6 +28,7 @@ _group_owners = {}
 _ownership_signature = None
 _ownership_dirty = True
 _ui_original_draw = None
+_ui_callbacks = None
 _menu_original_draw = None
 _menu_callbacks = None
 _ui_ready_regions = set()
@@ -106,16 +108,32 @@ def _ui_before_draw(self, context):
             _ui_pending_regions.add(key)
 
 
-def _draw_compositor_button(self, context):
-    """Place the workspace toggle below Add Scene Effect, above native cards."""
-    if not context.scene or not context.scene.get(compositor.STUDIO_TAG):
-        return
+def _draw_compositor_button(layout, context):
     from . import gallery
     viewer, nodes = gallery.viewer_column(context.screen)
-    row = self.layout.row()
+    row = layout.row()
     row.enabled = viewer is not None
     row.operator('blender_raw.toggle_compositor', text='Compositor', icon='NODETREE',
                  depress=nodes is not None)
+
+
+def _draw_effect_panel(self, context):
+    """Share one line above Blender's native effect cards in the photo workspace."""
+    if not context.scene or not context.scene.get(compositor.STUDIO_TAG):
+        _ui_original_draw(self, context)
+        return
+    width = context.region.width / context.preferences.system.ui_scale
+    actions = self.layout.split(factor=.55 if width >= 290 else .49)
+    actions.operator('wm.call_menu', text='Add Scene Effect' if width >= 290 else 'Add Effect',
+                     icon='ADD').name = 'SCENE_MT_add_compositor_effect'
+    _draw_compositor_button(actions, context)
+    self.layout.template_scene_compositor_effects()
+
+
+def _append_compositor_button(self, context):
+    # A third-party replacement panel owns its own Add menu.
+    if context.scene and context.scene.get(compositor.STUDIO_TAG):
+        _draw_compositor_button(self.layout, context)
 
 
 def _ui_visible_regions():
@@ -162,18 +180,26 @@ def _ui_file_loaded(*_args):
 
 
 def _ui_install():
-    global _ui_original_draw, _ui_cleanup
+    global _ui_original_draw, _ui_callbacks, _ui_cleanup
     if bpy.app.background:
         return
     _ui_cleanup = False
     _ui_ready_regions.clear()
     _ui_pending_regions.clear()
-    _ui_original_draw = bpy.types.SCENE_PT_compositor_effects.draw
+    panel = bpy.types.SCENE_PT_compositor_effects
+    _ui_original_draw = panel.draw
     # Extension enable runs inside RestrictBlend: bpy.data is unavailable here.
     # The first draw queues its region; the maintenance timer creates the
     # temporary scene after registration, then safely rebuilds native panels.
-    bpy.types.SCENE_PT_compositor_effects.prepend(_ui_before_draw)
-    bpy.types.SCENE_PT_compositor_effects.append(_draw_compositor_button)
+    panel.prepend(_ui_before_draw)
+    _ui_callbacks = panel.draw._draw_funcs
+    for index, draw in enumerate(_ui_callbacks):
+        if draw.__module__ == 'bl_ui.properties_compositor' and draw.__name__ == 'draw':
+            _ui_original_draw = draw
+            _ui_callbacks[index] = _draw_effect_panel
+            break
+    else:
+        panel.append(_append_compositor_button)
     bpy.app.handlers.load_post.append(_ui_file_loaded)
     for name in ('save_pre', 'undo_post', 'redo_post'):
         getattr(bpy.app.handlers, name).append(_ui_clear_transients)
@@ -209,14 +235,17 @@ def _ui_prepare_unregister():
 
 
 def _ui_uninstall():
-    global _ui_original_draw, _ui_cleanup
+    global _ui_original_draw, _ui_callbacks, _ui_cleanup
     if not bpy.app.background:
         panel_type = bpy.types.SCENE_PT_compositor_effects
-        panel_type.remove(_ui_before_draw)
-        panel_type.remove(_draw_compositor_button)
-        callbacks = getattr(panel_type.draw, '_draw_funcs', ())
-        if len(callbacks) == 1 and callbacks[0] is _ui_original_draw:
-            panel_type.draw = _ui_original_draw
+        if _ui_callbacks is not None:
+            for callback in (_ui_before_draw, _append_compositor_button):
+                if callback in _ui_callbacks:
+                    _ui_callbacks.remove(callback)
+            if _draw_effect_panel in _ui_callbacks:
+                _ui_callbacks[_ui_callbacks.index(_draw_effect_panel)] = _ui_original_draw
+            if len(_ui_callbacks) == 1 and getattr(panel_type.draw, '_draw_funcs', None) is _ui_callbacks:
+                panel_type.draw = _ui_callbacks[0]
         for handlers, callback in ((bpy.app.handlers.load_post, _ui_file_loaded),
                                    (bpy.app.handlers.save_pre, _ui_clear_transients),
                                    (bpy.app.handlers.undo_post, _ui_clear_transients),
@@ -225,6 +254,7 @@ def _ui_uninstall():
                 handlers.remove(callback)
     _ui_clear_transients()
     _ui_original_draw = None
+    _ui_callbacks = None
     _ui_cleanup = False
     _ui_ready_regions.clear()
     _ui_pending_regions.clear()
@@ -371,10 +401,7 @@ def _clone_group(source, copies=None, processing=None):
 
 def _create_effect(scene, kind, *, photo=None, group=None):
     """Append an independent photo stage or editable Custom Compositor effect."""
-    names = {compositor.READER_TYPE: 'Raw Reader', compositor.DEVELOPER_TYPE: 'Raw Developer',
-             film_node.FILM_TYPE: 'Spektrafilm Lite',
-             crop_node.TYPE: 'Crop & Perspective', CUSTOM_TYPE: 'Custom Compositor',
-             **adjust_effects.PHOTO_NODES, **adjust_effects.NODES}
+    names = _EFFECT_NAMES
     if kind not in names:
         raise ValueError(f'Unsupported photo effect: {kind}')
     if kind == CUSTOM_TYPE and group:
@@ -420,21 +447,55 @@ def _create_effect(scene, kind, *, photo=None, group=None):
     return effect
 
 
-def create_effect(scene, kind, *, photo=None, group=None):
-    """Append a stage; remove incomplete allocations if its backend cannot load."""
+def _place_effects(scene, ordered):
+    """Move native cards in place, keeping their input properties and private graphs."""
+    effects = scene.compositor_effects
+    for index, effect in enumerate(ordered):
+        # Blender rejects moves to the current index.
+        if effects[index] == effect:
+            continue
+        with bpy.context.temp_override(scene=scene):
+            result = bpy.ops.scene.move_compositor_effect_to_index(name=effect.name, index=index)
+        if result != {'FINISHED'} or effects[index] != effect:
+            raise RuntimeError(f'Could not move {effect.name}')
+
+
+@contextmanager
+def _effect_transaction(scene):
+    """Roll back additions and moves together, including partial backend allocations."""
+    effects = scene.compositor_effects
+    before = list(effects)
+    active = effects.active
     groups_before = set(bpy.data.node_groups)
-    effects_before = {effect.as_pointer() for effect in scene.compositor_effects}
+    effects_before = {effect.as_pointer() for effect in before}
     try:
-        return _create_effect(scene, kind, photo=photo, group=group)
+        yield
     except Exception:
-        for effect in list(scene.compositor_effects):
+        for effect in list(effects):
             if effect.as_pointer() not in effects_before:
-                scene.compositor_effects.remove(effect)
-        pending = set(bpy.data.node_groups) - groups_before
-        while unused := {tree for tree in pending if not tree.users and not tree.library}:
+                effects.remove(effect)
+        pending = {tree for tree in bpy.data.node_groups if tree not in groups_before
+                   and not tree.library and not tree.use_fake_user}
+        # A custom node's private group can retain a user count of one after
+        # its parent is removed. Check actual ID references on this error path.
+        while pending:
+            unused = {tree for tree, owners in bpy.data.user_map(subset=pending).items() if not owners}
+            if not unused:
+                break
+            for tree in unused:
+                _group_owners.pop(tree.session_uid, None)
             pending -= unused
             bpy.data.batch_remove(ids=unused)
+        _place_effects(scene, before)
+        if active:
+            effects.active = active
         raise
+
+
+def create_effect(scene, kind, *, photo=None, group=None):
+    """Append a stage and remove incomplete allocations if its backend cannot load."""
+    with _effect_transaction(scene):
+        return _create_effect(scene, kind, photo=photo, group=group)
 
 
 def _copy_input_values(source, destination):
@@ -555,6 +616,76 @@ def _active(context):
 
 def _active_photo(context):
     return catalog.lookup_photo(None, context.scene.get(compositor.PHOTO_TAG, ''))
+
+
+def _add_photo_workflow(scene, photo):
+    effects = scene.compositor_effects
+    active = effects.active
+    stages = {kind: [] for kind, _ in _WORKFLOW_ENTRIES}
+    for effect in effects:
+        # The top-level tag survives renames and disabled cards. Custom
+        # Compositor interiors are independent of the scene's workflow.
+        kind = effect.node_group.get(KIND_TAG) if effect.node_group else None
+        if kind in stages:
+            stages[kind].append(effect)
+
+    missing = [kind for kind, cards in stages.items() if not cards]
+    if not missing:
+        ordered = [card for cards in stages.values() for card in cards]
+        if effects[:len(ordered)] == ordered:
+            return False
+    if film_node.FILM_TYPE in missing and (error := film_node.spektrafilm_engine.backend_error()):
+        raise RuntimeError(f'Film Simulation: {error}')
+
+    with _effect_transaction(scene):
+        for kind in missing:
+            source = photo
+            if kind == compositor.DEVELOPER_TYPE:
+                reader = effect_node(stages[compositor.READER_TYPE][-1])
+                if reader:
+                    source = catalog.lookup_photo(None, reader.photo_uid) or photo
+            card = _create_effect(scene, kind, photo=source)
+            # Blender can report a node init error without raising from nodes.new().
+            if kind == film_node.FILM_TYPE and not effect_node(card).use_stock_calibration:
+                raise RuntimeError('Film Simulation could not load its default stock')
+            stages[kind].append(card)
+        _place_effects(scene, [card for cards in stages.values() for card in cards])
+        developer = stages[compositor.DEVELOPER_TYPE][0]
+        effects.active = active or developer
+        if compositor.DEVELOPER_TYPE in missing:
+            node = effect_node(developer)
+            source = compositor.developer_source(node)
+            if source and source.image:
+                compositor._refresh_developer(node, source, preview=not bpy.app.background)
+    scene.update_tag()
+    return True
+
+
+class BR_OT_add_photo_workflow(bpy.types.Operator):
+    bl_idname = 'blender_raw.add_photo_workflow'
+    bl_label = 'Add Photo Workflow'
+    bl_description = ('Add missing effects and order the six stages from Raw Reader to Auto Level '
+                      'at the top of this photo’s stack. Keep existing settings')
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        scene = context.scene
+        if not scene or not scene.is_editable or not scene.get(compositor.PHOTO_TAG):
+            return False
+        photo = _active_photo(context)
+        return photo is not None and photo.scene == scene
+
+    def execute(self, context):
+        try:
+            changed = _add_photo_workflow(context.scene, _active_photo(context))
+        except (RuntimeError, ValueError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        if not changed:
+            self.report({'INFO'}, 'Photo workflow is already in order')
+            return {'CANCELLED'}
+        return {'FINISHED'}
 
 
 class BR_OT_add_native_effect(bpy.types.Operator):
@@ -731,16 +862,62 @@ class BR_MT_adjust_effects(bpy.types.Menu):
         _effect_entries(self.layout, adjust_effects.NODES.items())
 
 
-_RAW_ENTRIES = ((compositor.READER_TYPE, 'Raw Reader'), (compositor.DEVELOPER_TYPE, 'Raw Developer'))
-_FILM_ENTRIES = ((film_node.FILM_TYPE, 'Spektrafilm Lite'),)
-_COMPOSITOR_ENTRIES = ((crop_node.TYPE, 'Crop & Perspective'), (CUSTOM_TYPE, 'Custom Compositor'),
-                       *adjust_effects.PHOTO_NODES.items())
+class BR_MT_system_effects(bpy.types.Menu):
+    bl_label = 'System Effects'
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        layout.menu('BR_MT_adjust_effects')
+        catalogs = 'SCENE_MT_add_compositor_effect_root_catalogs'
+        if not any(group.bl_idname == 'CompositorNodeTree' and group.allow_usage_in_scene_compositor_effect
+                   and not group.asset_data and not group.library_weak_reference for group in bpy.data.node_groups):
+            layout.menu_contents(catalogs)
+            return
+
+        # Blender 5.3's root_catalogs_draw adds every eligible non-asset in Main
+        # to Unassigned. Prime the shared asset list on the real file first so
+        # its asynchronous reader sees all user libraries and local assets.
+        # The empty catalog path adds no menu items.
+        layout.template_modifier_asset_menu_items(catalog_path='')
+        # Limit unassigned_local_poll to an empty Main without changing saved
+        # node groups. Detach the window first: temp_override validates window
+        # ownership on exit, and this temporary Main owns no windows.
+        with context.temp_override(window=None, screen=None, area=None, region=None):
+            with bpy.data.temp_data() as empty, context.temp_override(blend_data=empty):
+                layout.menu_contents(catalogs)
+
+
+_WORKFLOW_ENTRIES = (
+    (compositor.READER_TYPE, 'Raw Reader'),
+    (compositor.DEVELOPER_TYPE, 'Raw Developer'),
+    (retouch_node.TYPE, adjust_effects.PHOTO_NODES[retouch_node.TYPE]),
+    (crop_node.TYPE, 'Transform'),
+    (film_node.FILM_TYPE, 'Film Simulation'),
+    (levels_node.TYPE, adjust_effects.PHOTO_NODES[levels_node.TYPE]),
+)
+_PHOTO_ENTRIES = (*_WORKFLOW_ENTRIES, (CUSTOM_TYPE, 'Custom Compositor'))
+_EFFECT_NAMES = {**dict(_PHOTO_ENTRIES), **adjust_effects.NODES}
+
+
+@persistent
+def _migrate_film_labels(*_args):
+    """Update default scene card titles only. Keep custom names and animation paths."""
+    for scene in bpy.data.scenes:
+        if not scene.is_editable or scene.animation_data:
+            continue
+        for effect in scene.compositor_effects:
+            if not effect.node_group or effect.node_group.get(KIND_TAG) != film_node.FILM_TYPE:
+                continue
+            base, dot, suffix = effect.name.partition('.')
+            if base == 'Spektrafilm Lite' and (not dot or suffix.isdecimal()):
+                effect.name = _EFFECT_NAMES[film_node.FILM_TYPE] + dot + suffix
 
 
 def _other_scene_entries(self, _context):
     self.layout.separator()
     self.layout.menu('BR_MT_adjust_effects')
-    _effect_entries(self.layout, (*_RAW_ENTRIES, *_FILM_ENTRIES, *_COMPOSITOR_ENTRIES))
+    _effect_entries(self.layout, _PHOTO_ENTRIES)
 
 
 def _add_menu(self, context):
@@ -755,12 +932,11 @@ def _add_menu(self, context):
             'SCENE_MT_add_compositor_effect')
         layout.separator()
     layout.operator_context = 'INVOKE_REGION_WIN'
-    layout.menu('BR_MT_adjust_effects')
-    layout.menu_contents('SCENE_MT_add_compositor_effect_root_catalogs')
+    layout.menu('BR_MT_system_effects')
     layout.separator()
-    _effect_entries(layout, _FILM_ENTRIES)
+    layout.operator(BR_OT_add_photo_workflow.bl_idname, text=BR_OT_add_photo_workflow.bl_label, icon='ADD')
     layout.separator()
-    _effect_entries(layout, (*_RAW_ENTRIES, *_COMPOSITOR_ENTRIES))
+    _effect_entries(layout, _PHOTO_ENTRIES)
 
 
 def _install_effect_menu():
@@ -794,7 +970,7 @@ def _uninstall_effect_menu():
 @persistent
 def _isolate_handler(*_args):
     global _ownership_dirty
-    if _isolating or bpy.app.is_job_running('RENDER'):
+    if _isolating or preview_guard.busy():
         return
     graph = _args[-1] if _args else None
     if hasattr(graph, 'updates'):
@@ -814,7 +990,7 @@ def _root_signature():
 def _isolate_timer():
     if not _registered:
         return None
-    if not bpy.app.is_job_running('RENDER'):
+    if not preview_guard.busy():
         _ui_service_refresh()
         if _ownership_dirty or _ownership_signature != _root_signature():
             ensure_independent_effects()
@@ -861,8 +1037,8 @@ def sync_stack_changes():
         del _structure_signatures[key]
 
 
-_classes = (BR_OT_add_native_effect, BR_OT_duplicate_native_effect, BR_OT_reset_native_effect, BR_MT_adjust_effects,
-            BR_PT_native_effect_controls)
+_classes = (BR_OT_add_photo_workflow, BR_OT_add_native_effect, BR_OT_duplicate_native_effect,
+            BR_OT_reset_native_effect, BR_MT_adjust_effects, BR_MT_system_effects, BR_PT_native_effect_controls)
 _handlers = ('depsgraph_update_post', 'undo_post', 'redo_post', 'load_post', 'save_pre')
 
 
@@ -872,6 +1048,10 @@ def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     _install_effect_menu()
+    bpy.app.handlers.load_post.append(_migrate_film_labels)
+    bpy.app.handlers.blend_import_post.append(_migrate_film_labels)
+    if not bpy.app.background:
+        bpy.app.timers.register(_migrate_film_labels)
     for name in _handlers:
         getattr(bpy.app.handlers, name).append(_isolate_handler)
     _registered = True
@@ -885,6 +1065,10 @@ def unregister():
     _ui_prepare_unregister()
     _structure_signatures.clear()
     _group_owners.clear()
+    if bpy.app.timers.is_registered(_migrate_film_labels):
+        bpy.app.timers.unregister(_migrate_film_labels)
+    bpy.app.handlers.blend_import_post.remove(_migrate_film_labels)
+    bpy.app.handlers.load_post.remove(_migrate_film_labels)
     if bpy.app.timers.is_registered(_isolate_timer):
         bpy.app.timers.unregister(_isolate_timer)
     for name in _handlers:

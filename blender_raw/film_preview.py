@@ -13,7 +13,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, film_bake, film_session, jobs, film_node, retouch_node, scene_pipeline, spektrafilm_engine
+from . import catalog, film_bake, film_session, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
 
 
 @dataclass
@@ -55,7 +55,7 @@ _DRAFT = "photo_editor_film_draft"
 _WAITING_RAW = "Waiting for RAW preview"
 _QUEUED = "Queued"
 _DETECTING = "Detecting skin"
-_CACHE_SIGNATURE = 'photo_editor_film_preview_v2'
+_CACHE_SIGNATURE = 'photo_editor_film_preview_v3'
 _RETOUCH_SIGNATURE = 'photo_editor_retouch_preview_v2'
 
 
@@ -385,7 +385,7 @@ def _clear_result(node):
     else:
         film_node.invalidate(node)
     if cached is not None and cached.get("photo_editor_decode_cache") and not cached.users and not cached.library:
-        bpy.data.images.remove(cached)
+        preview_guard.discard(cached)
 
 
 def discard_scan(node):
@@ -498,7 +498,7 @@ def _restore_draft(node):
         previous = None
     film_node.apply_result(node, previous)
     if not draft.users:
-        bpy.data.images.remove(draft)
+        preview_guard.discard(draft)
 
 
 @persistent
@@ -515,7 +515,7 @@ def _restore_drafts(*_args):
     # Deleting the owning node can leave its unsaved draft unreferenced.
     for image in tuple(bpy.data.images):
         if not image.users and not image.library and _DRAFT in image:
-            bpy.data.images.remove(image)
+            preview_guard.discard(image)
 
 
 def _show_draft(node, job, size):
@@ -532,7 +532,7 @@ def _show_draft(node, job, size):
             image.scale(*size)
         film_node.apply_result(node, image)
     except Exception:
-        bpy.data.images.remove(image)
+        preview_guard.discard(image)
         raise
 
 
@@ -564,10 +564,10 @@ def _input_key(scene, node):
 
 
 def _snapshot(scene, node, folder):
-    # Use the same path spelling as the decoded images when remapping links.
+    # Write only the preview scene and its dependencies. A timer must not
+    # invoke Save As, its save handlers or the project's Zstd compression.
     snapshot = str(folder.resolve() / "preview.blend")
-    if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=snapshot, copy=True, relative_remap=True):
-        raise RuntimeError("Could not snapshot the compositor for preview")
+    bpy.data.libraries.write(snapshot, {scene}, path_remap="ABSOLUTE", compress=False)
     return dict(package=__package__, snapshot=snapshot, scene=scene.name, tree=node.id_data.name, node=node.name)
 
 
@@ -648,7 +648,7 @@ def _finish(job, node):
         image['spektrafilm_neutral_exposure'] = True
         film_node.apply_result(node, image)
     if previous and previous != image and previous.get("photo_editor_decode_cache") and not previous.users and not previous.library:
-        bpy.data.images.remove(previous)
+        preview_guard.discard(previous)
     node.status = "Ready"
     return image
 
@@ -686,6 +686,8 @@ def _complete(job, active):
 
 def _tick():
     global _job, _session
+    if preview_guard.busy():
+        return .09
     active = _active_nodes()
     now = time.monotonic()
     redraw = False

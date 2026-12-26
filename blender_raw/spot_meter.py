@@ -4,7 +4,7 @@ import math
 
 import bpy
 from bpy.app.handlers import persistent
-from bpy.props import StringProperty
+from bpy.props import IntProperty, StringProperty
 import gpu
 from gpu_extras.batch import batch_for_shader
 
@@ -14,26 +14,69 @@ _picker = None
 _circle = tuple((math.cos(math.tau*i/80), math.sin(math.tau*i/80)) for i in range(81))
 
 
-def draw_controls(layout, node, photo, *, effect=None):
+def _manual_exposure(node, effect=None):
+    """Bind both the field and buttons to the same native animation path."""
     from . import native_effects
-    layout.label(text="Auto Exposure")
-    socket = node.inputs.get('Exposure')
     if not effect and node.id_data.get(native_effects.KIND_TAG):
         owner = native_effects.owner_effect(node)
         if owner and native_effects.effect_node(owner[1]) == node:
             effect = owner[1]
     prop = native_effects.input_property(effect, 'Exposure') if effect else None
-    row = layout.row()
-    row.use_property_decorate = True
     if prop:
-        # Keep the exact native animation/driver path used by the original card.
-        row.prop(prop, 'value', text='Exposure')
-    elif socket and not socket.is_linked:
-        row.prop(socket, 'default_value', text='Exposure')
-    elif socket:
-        row.label(text='Exposure (linked)', icon='LINKED')
+        return prop, 'value'
+    socket = node.inputs.get('Exposure')
+    if socket and not socket.is_linked:
+        return socket, 'default_value'
+    return None, None
+
+
+def _editable(target, key):
+    if not target or not target.id_data.is_editable or target.is_property_readonly(key):
+        return False
+    animation = target.id_data.animation_data
+    return not (animation and animation.drivers and animation.drivers.find(target.path_from_id(key)))
+
+
+def _autokey_exposure(context, target, key):
+    """Like the field, auto-key an existing animated input only."""
+    from bpy_extras.anim_utils import AutoKeying, animdata_get_channelbag_for_assigned_slot
+    settings = context.scene.tool_settings
+    if not settings.use_keyframe_insert_auto or settings.use_keyframe_insert_keyingset:
+        return
+    channels = animdata_get_channelbag_for_assigned_slot(target.id_data.animation_data)
+    if channels and channels.fcurves.find(target.path_from_id(key)):
+        target.keyframe_insert(data_path=key, options=AutoKeying.autokeying_options(context),
+                               keytype=settings.keyframe_type)
+
+
+def draw_controls(layout, node, photo, *, effect=None):
+    layout.label(text="Auto Exposure")
+    target, key = _manual_exposure(node, effect)
+    # The exposure field and its buttons share one column. Keep the label
+    # and the animation decorator outside it, even when the card is resized.
+    row = layout.row(align=True)
+    row.use_property_split = False
+    row.use_property_decorate = False
+    content = row
+    if layout.use_property_split and target:
+        content = row.split(factor=layout.property_split_factor)
+        label = content.row()
+        label.alignment = 'RIGHT'
+        label.label(text='Exposure')
+    field = content.column(align=True)
+    if target:
+        field.prop(target, key, text='' if layout.use_property_split else 'Exposure')
+        row.prop_decorator(target, key)
+    elif node.inputs.get('Exposure'):
+        field.label(text='Exposure (linked)', icon='LINKED')
     else:
-        row.prop(node, 'exposure')
+        field.prop(node, 'exposure')
+
+    steps = field.row(align=True)
+    steps.enabled = node.id_data.is_editable and _editable(target, key)
+    for step, label in ((-1, '-1/3'), (0, '0'), (1, '+1/3')):
+        op = steps.operator(BR_OT_step_exposure.bl_idname, text=label)
+        op.tree_name, op.node_name, op.step = node.id_data.name, node.name, step
 
     column = layout.column(align=True)
     column.enabled = bool(photo)
@@ -114,6 +157,44 @@ def _draw_circle():
         shader.uniform_float('lineWidth', line_width)
         shader.uniform_float('color', color)
         batch.draw(shader)
+
+
+class BR_OT_step_exposure(bpy.types.Operator):
+    bl_idname = 'blender_raw.step_exposure'
+    bl_label = 'Adjust Manual Exposure'
+    bl_options = {'UNDO'}
+    tree_name: StringProperty(options={'HIDDEN'})
+    node_name: StringProperty(options={'HIDDEN'})
+    step: IntProperty(min=-1, max=1, options={'HIDDEN'})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.step == 0:
+            return 'Reset manual exposure to 0 EV without changing auto exposure'
+        return 'Adjust manual exposure by ' + ('+1/3 EV' if properties.step > 0 else '-1/3 EV')
+
+    def execute(self, context):
+        from . import compositor
+        tree = bpy.data.node_groups.get(self.tree_name)
+        node = tree.nodes.get(self.node_name) if tree else None
+        if not node or node.bl_idname != compositor.NODE_TYPE or not tree.is_editable:
+            return {'CANCELLED'}
+        target, key = _manual_exposure(node)
+        if not _editable(target, key):
+            return {'CANCELLED'}
+
+        value = 0.0
+        if self.step:
+            limits = node.bl_rna.properties['exposure']
+            value = max(limits.hard_min, min(limits.hard_max, getattr(target, key) + self.step / 3))
+            # Remove float32 drift on exact thirds, retaining arbitrary slider offsets.
+            nearest = round(value * 3) / 3
+            if abs(value - nearest) < 5e-7:
+                value = nearest
+        # The node.exposure proxy would also trigger a new meter reading.
+        setattr(target, key, value)
+        _autokey_exposure(context, target, key)
+        return {'FINISHED'}
 
 
 class BR_OT_smart_exposure(bpy.types.Operator):
@@ -251,6 +332,7 @@ _handlers = ('load_pre', 'undo_pre', 'redo_pre')
 
 
 def register():
+    bpy.utils.register_class(BR_OT_step_exposure)
     bpy.utils.register_class(BR_OT_smart_exposure)
     bpy.utils.register_class(BR_OT_pick_meter)
     for name in _handlers:
@@ -270,5 +352,6 @@ def unregister():
             handlers.remove(_cancel_picker)
     bpy.utils.unregister_class(BR_OT_pick_meter)
     bpy.utils.unregister_class(BR_OT_smart_exposure)
+    bpy.utils.unregister_class(BR_OT_step_exposure)
     from . import metering
     metering._packed_meter_file.cache_clear()

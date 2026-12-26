@@ -187,12 +187,14 @@ def read(path, mtime_ns, size):
                 valid &= block[..., 3] > 0
             sums = np.empty((*block.shape[:2], 4), np.float32)
             sums[..., :3] = np.where(valid[..., None], block[..., :3], 0.)
-            sums[..., 3] = valid
+            # EXR stores associated RGB. Accumulating coverage restores
+            # straight luminance without treating translucent edges as black.
+            sums[..., 3] = np.where(valid, block[..., 3], 0.) if channels == 4 else valid
             i = ys.searchsorted(start, side='right') - 1
             stop = ys.searchsorted(end)
             cuts = np.maximum(0, ys[i:stop] - start)
             grid[i:stop] += np.add.reduceat(np.add.reduceat(sums, xs, axis=1), cuts, axis=0)
-        grid[..., :3] /= np.maximum(1., grid[..., 3:])
+        np.divide(grid[..., :3], grid[..., 3:], out=grid[..., :3], where=grid[..., 3:] > 0)
     finally:
         reader.close()
     return measure(grid)

@@ -15,6 +15,7 @@ class Effect(NamedTuple):
 # Identifiers and order match the upstream DiffusionFilterFamily enum.
 FAMILIES = ("Glimmerglass", "Black Pro-Mist", "Pro-Mist", "CineBloom")
 GRAIN_MODELS = ("Preview", "Production", "Grain Synthesis")
+GRAIN_MODEL = "Production"
 # Current Mac standalone 0.1.0 labels; numeric order matches the pinned App Bridge.
 PROCESS_MODES = ("Full Film Sim", "Negative only", "Print only")
 FIXED_EXPOSURES = frozenset(("filmExposureEv", "printExposureEv"))
@@ -85,13 +86,12 @@ GROUPS = {
 }
 
 BY_KEY = {param.key: param for group in GROUPS.values() for param in group}
+LEGACY_SCANNER = frozenset(param.key for param in GROUPS["scanner"])
 DIR_MATRIX_PARAMETERS = tuple(p.key for p in GROUPS["dir"] if isinstance(p.default, tuple))
 
 FLOW_SECTIONS = (
-    ("grain", "Grain", "grain", ("grain_model", "grainAmount", "grainSaturation", "grainParticleAreaUm2")),
+    ("grain", "Grain", "grain", ("grainAmount", "grainSaturation", "grainParticleAreaUm2")),
     ("halation", "Halation", "halation", ("halationAmount", "halationScale", "halationBoostEv", "halationStrength")),
-    ("camera", "Camera Diffusion", "cameraDiffusionEnabled",
+    ("camera", "Diffusion", "cameraDiffusionEnabled",
      ("cameraDiffusionFamily", "cameraDiffusionStrength", "cameraDiffusionHaloWarmth")),
-    ("scanner", "Scanner", "scannerEnabled",
-     ("scannerWhiteCorrection", "scannerBlackCorrection", "scannerWhiteLevel", "scannerBlackLevel")),
 )

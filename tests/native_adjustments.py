@@ -125,7 +125,7 @@ def test(folder):
     for record in (first, second):
         effects = list(record.scene.compositor_effects)
         assert len(effects) == 4
-        assert [item.name for item in effects] == ["Raw Reader", "Raw Developer", "Custom branch", "Spektrafilm Lite"]
+        assert [item.name for item in effects] == ["Raw Reader", "Raw Developer", "Custom branch", "Film Simulation"]
         copied_developer = native_effects.effect_node(effects[1])
         copied_film = native_effects.effect_node(effects[3])
         assert native_effects.get_input_value(effects[1], "Exposure") == 1.

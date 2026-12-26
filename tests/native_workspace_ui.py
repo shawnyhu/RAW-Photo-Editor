@@ -171,12 +171,12 @@ def test():
     # one does not move the controls we still need to click.
     # Reference geometry uses Windows' 125% display scale (1600 x 1000).
     scale = bpy.context.preferences.system.ui_scale / 1.25
-    # The one global Compositor button sits directly below Add Scene Effect.
+    # The global Compositor button shares the top row with Add Scene Effect.
     # Exercise its actual hit target and verify that the current card remains
     # selected on both open and close.
     selected = window.scene.compositor_effects.active
-    yield from click(window, region.x + 200 * scale,
-                     panel.y + panel.height - 134 * scale)
+    yield from click(window, region.x + .76 * region.width,
+                     panel.y + panel.height - 100 * scale)
     yield from wait_for(lambda: gallery.viewer_column(window.screen)[1]
                        and not gallery._compositor_layout_timers,
                        'Global Compositor button did not open the node pane')
@@ -184,14 +184,14 @@ def test():
     assert nodes.y < viewer.y
     assert window.scene.compositor_effects.active == selected
     assert nodes.spaces.active.node_tree == selected.node_group
-    yield from click(window, region.x + 200 * scale,
-                     panel.y + panel.height - 134 * scale)
+    yield from click(window, region.x + .76 * region.width,
+                     panel.y + panel.height - 100 * scale)
     yield from wait_for(lambda: not gallery.viewer_column(window.screen)[1]
                        and not gallery._compositor_layout_timers,
                        'Global Compositor button did not close the node pane')
     assert window.scene.compositor_effects.active == selected
     assert len(window.screen.areas) == 3
-    for offset in (378, 314, 204):
+    for offset in (300, 235, 170):
         yield from click(window, region.x + 43 * scale,
                          panel.y + panel.height - offset * scale)
     bpy.ops.screen.screenshot(filepath=str(ROOT / '.native-test-output/inline-controls-open.png'))
@@ -258,7 +258,7 @@ def test():
     # Press the icon on the right of a non-active card's Settings header.
     # Its target must remain this card, rather than the selected Reader.
     yield from click(window, panel.x + panel.width - 50 * scale,
-                     panel.y + panel.height - 282 * scale, settle=1)
+                     panel.y + panel.height - 206 * scale, settle=1)
     assert actions[-1:] == [('RESET', target_name)], actions
     assert native_effects.get_input_value(copies[0], 'Exposure') == 0
     assert native_effects.get_input_value(copies[1], 'Exposure') == 1.5
@@ -281,12 +281,8 @@ def test():
     assert len(developers) == 3
     assert sorted(native_effects.get_input_value(e, 'Exposure') for e in developers) == [.75, .75, 1.5]
     assert len({e.node_group.as_pointer() for e in developers}) == 3
-    # Draw Blender's real add menu; the appended provider must be invoked.
-    window.event_simulate(type='MOUSEMOVE', value='NOTHING', x=panel.x + 80, y=panel.y + panel.height - 100)
-    with bpy.context.temp_override(window=window, area=panel, region=region):
-        assert bpy.ops.wm.call_menu(name='SCENE_MT_add_compositor_effect') == {'INTERFACE'}
-    yield
-    yield
+    # Exercise the left half of that same row.
+    yield from click(window, region.x + .24 * region.width, panel.y + panel.height - 100 * scale)
     assert menu_draws
     bpy.ops.screen.screenshot(filepath=str(ROOT / 'docs/native-scene-menu.png'))
     window.event_simulate(type='ESC', value='PRESS')

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Spektrafilm Lite user preset controls for both effect cards and node editors."""
+"""Film Simulation user preset controls for both effect cards and node editors."""
 import bpy
 from bpy.props import StringProperty
 
@@ -8,7 +8,7 @@ from . import film_node, film_user_library, film_user_settings
 
 class BR_OT_save_film_preset(bpy.types.Operator):
     bl_idname = "blender_raw.save_film_preset"
-    bl_label = "Save Spektrafilm Lite Preset"
+    bl_label = "Save Film Simulation Preset"
     bl_description = "Save this node's film settings for use in any project"
     tree_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     node_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -31,7 +31,7 @@ class BR_OT_save_film_preset(bpy.types.Operator):
 
 class BR_OT_apply_film_preset(bpy.types.Operator):
     bl_idname = "blender_raw.apply_film_preset"
-    bl_label = "Apply Spektrafilm Lite Preset"
+    bl_label = "Apply Film Simulation Preset"
     bl_description = "Apply the saved film settings to this node"
     bl_options = {"UNDO"}
     tree_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -52,7 +52,7 @@ class BR_OT_apply_film_preset(bpy.types.Operator):
 
 class BR_OT_rename_film_preset(bpy.types.Operator):
     bl_idname = "blender_raw.rename_film_preset"
-    bl_label = "Rename Spektrafilm Lite Preset"
+    bl_label = "Rename Film Simulation Preset"
     preset_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     preset_name: StringProperty(name="Name", options={"SKIP_SAVE"})
 
@@ -70,7 +70,7 @@ class BR_OT_rename_film_preset(bpy.types.Operator):
 
 class BR_OT_delete_film_preset(bpy.types.Operator):
     bl_idname = "blender_raw.delete_film_preset"
-    bl_label = "Delete Spektrafilm Lite Preset"
+    bl_label = "Delete Film Simulation Preset"
     preset_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     preset_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
 
@@ -89,7 +89,7 @@ class BR_OT_delete_film_preset(bpy.types.Operator):
 
 
 class BR_PT_spektrafilm_presets(bpy.types.Panel):
-    bl_label = "Spektrafilm Lite Presets"
+    bl_label = "Film Simulation Presets"
     bl_space_type = "NODE_EDITOR"
     bl_region_type = "HEADER"
     bl_ui_units_x = 18

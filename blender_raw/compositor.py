@@ -11,7 +11,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, PointerProperty, StringProperty
 
-from . import adjust_effects, crop_node, retouch_node
+from . import adjust_effects, crop_node, preview_guard, retouch_node
 from . import catalog, film_display, film_node, metering, spektrafilm_engine, spot_meter
 
 
@@ -87,23 +87,33 @@ def _upstream_source(node):
     return None
 
 
-def developer_source(node, mode='PREVIEW'):
-    source = _upstream_source(node)
-    if source and source.bl_idname == READER_TYPE:
-        return catalog.lookup_photo(None, source.photo_uid)
+def _developer_instances():
     from . import scene_pipeline
     for scene in bpy.data.scenes:
-        if not scene.get(STUDIO_TAG):
-            continue
-        for effect, candidate, parents in scene_pipeline.node_instances(scene, NODE_TYPE, mode='ALL'):
-            if candidate != node:
-                continue
-            readers = {n.photo_uid for _, n, _ in scene_pipeline.upstream(
-                scene, node.inputs[:1], effect=effect, parents=parents, mode=mode)
-                if n.bl_idname == READER_TYPE and not n.mute}
-            if len(readers) == 1:
-                return catalog.lookup_photo(scene, readers.pop())
-    return None
+        if scene.get(STUDIO_TAG):
+            for effect, candidate, parents in scene_pipeline.node_instances(scene, NODE_TYPE, mode='ALL'):
+                yield candidate, (scene, effect, parents)
+
+
+def _developer_binding(node, mode, instances):
+    """Resolve direct links first, then each instance in native scene order."""
+    source = _upstream_source(node)
+    if source and source.bl_idname == READER_TYPE:
+        return None, source.photo_uid
+    from . import scene_pipeline
+    for scene, effect, parents in instances:
+        readers = {n.photo_uid for _, n, _ in scene_pipeline.upstream(
+            scene, node.inputs[:1], effect=effect, parents=parents, mode=mode)
+            if n.bl_idname == READER_TYPE and not n.mute}
+        if len(readers) == 1:
+            return scene, readers.pop()
+    return None, None
+
+
+def developer_source(node, mode='PREVIEW'):
+    instances = (path for candidate, path in _developer_instances() if candidate == node)
+    scene, uid = _developer_binding(node, mode, instances)
+    return catalog.lookup_photo(scene, uid)
 
 
 def _image_predecessor(node, mode='PREVIEW'):
@@ -132,9 +142,11 @@ def apply_spektrafilm_developer(film, settings):
     if "rawWhiteBalanceMode" not in choices and "rawLensCorrection" not in flags:
         return None
     developer = _image_predecessor(film)
-    if (not developer or developer.bl_idname != NODE_TYPE or developer.mute
-            or developer.id_data.library or not developer_source(developer)):
+    source = developer_source(developer) if developer and developer.bl_idname == NODE_TYPE else None
+    if not source or developer.mute or developer.id_data.library:
         return "Film settings loaded. Connect a Raw Developer with an Apple RAW input to apply preset white balance and lens correction."
+    if catalog.is_raster(source):
+        return "Film settings loaded. Apple RAW presets do not apply to this image."
     if not catalog.uses_apple_input(developer):
         return "Film settings loaded. The selected RAW decoder supplies white balance and lens correction."
     global _copying_recipe
@@ -155,12 +167,19 @@ def apply_spektrafilm_developer(film, settings):
 
 
 def developers_for(photo):
+    # Build a short-lived index once per refresh. Do not retain RNA pointers
+    # across edits, undo, scene switches or project loads.
+    instances = {}
+    for candidate, path in _developer_instances():
+        instances.setdefault(candidate, []).append(path)
     for tree in bpy.data.node_groups:
         if tree.library or tree.bl_idname != "CompositorNodeTree":
             continue
         for node in tree.nodes:
-            if node.bl_idname == NODE_TYPE and developer_source(node) == photo:
-                yield node
+            if node.bl_idname == NODE_TYPE:
+                scene, uid = _developer_binding(node, 'PREVIEW', instances.get(node, ()))
+                if uid == photo.uid and catalog.lookup_photo(scene, uid) == photo:
+                    yield node
 
 
 def uses_camera_adjustments(node):
@@ -178,7 +197,8 @@ def developer_status(node):
     from . import jobs
     phase = jobs.preview_phase(photo)
     if phase:
-        return phase, "Queued · RAW preview" if phase == "QUEUED" else "Reading RAW preview"
+        label = "image" if catalog.is_raster(photo) else "RAW"
+        return phase, f"Queued · {label} preview" if phase == "QUEUED" else f"Reading {label} preview"
     if photo.error:
         return "ERROR", "Error · " + photo.error
     if uses_camera_adjustments(node):
@@ -543,6 +563,8 @@ def _sync_developer_sources(tree_ids=None):
 
 
 def _flush_source_updates():
+    if preview_guard.busy():
+        return .08
     pending = _dirty_trees.copy()
     _dirty_trees.clear()
     _sync_developer_sources(pending)
@@ -566,7 +588,7 @@ class BR_NODE_raw_reader(bpy.types.CompositorNodeCustomGroup):
     bl_idname = READER_TYPE
     bl_label = "Raw Reader"
     bl_icon = "IMAGE_DATA"
-    bl_description = "Read the original RAW photo using its as-shot camera settings"
+    bl_description = "Read the original photo with its camera settings or embedded color profile"
     bl_width_default = 200
     photo_uid: StringProperty(options={"HIDDEN"})
 
@@ -635,10 +657,10 @@ class BR_NODE_raw_develop(bpy.types.CompositorNodeCustomGroup):
     spot_radius: FloatProperty(name="Spot Radius", description="Circle radius as a percentage of the shorter image dimension",
                                subtype="PERCENTAGE", min=0.5, max=50, default=30, precision=1, update=_update_grade)
     white_balance: EnumProperty(name="White Balance", items=[
-        ("CAMERA", "As Shot", "Use the camera's recorded white balance"),
+        ("CAMERA", "As Shot", "Keep the original white balance"),
         ("AUTO", "Auto", "Estimate the white balance"),
         ("CUSTOM", "Custom", "Set the color temperature and tint"),
-        ("SAMPLE", "Neutral Sample", "Use the neutral patch picked from the RAW"),
+        ("SAMPLE", "Neutral Sample", "Use the neutral patch picked from the original"),
     ], update=_recipe_changed)
     apple_white_balance: EnumProperty(name="White Balance", items=catalog.APPLE_WB, default="CAMERA", update=_recipe_changed)
     applied_temperature: FloatProperty(name='Applied Temperature (K)', precision=0, options={'SKIP_SAVE', 'HIDDEN'},
@@ -653,6 +675,8 @@ class BR_NODE_raw_develop(bpy.types.CompositorNodeCustomGroup):
     camera_input: EnumProperty(name="Camera Input", items=catalog.camera_input_items, default=catalog.DEFAULT_INPUT_NUMBER,
                                get=catalog.get_camera_input, set=catalog.set_camera_input, update=_input_changed)
     look: EnumProperty(name="Look", items=catalog.look_items, default=1, get=catalog.get_look, set=catalog.set_look, update=_recipe_changed)
+    image_look: EnumProperty(name="Look", items=catalog.LOOKS, default="NONE", options={"SKIP_SAVE"},
+                             get=catalog.get_image_look, set=catalog.set_look, update=_recipe_changed)
     lut_path: StringProperty(name="LUT File", description="A 3D color lookup table in .cube format",
                              subtype="FILE_PATH", options={"PATH_SUPPORTS_BLEND_RELATIVE"}, update=_developer_lut_changed)
     lut_space: EnumProperty(name="LUT Space", items=catalog.LUT_SPACES, default="SRGB", update=_recipe_changed)
@@ -845,7 +869,7 @@ class BR_OT_pick_neutral(bpy.types.Operator):
             effect = scene.compositor_effects.active
             if (tuple(self._shown.size) != tuple(source.size)
                     or (effect and effect.node_group and _has_spatial_edit(effect.node_group))):
-                self.report({"WARNING"}, "Connect Viewer before geometric edits to pick the matching RAW pixel")
+                self.report({"WARNING"}, "Connect Viewer before geometric edits to pick the matching source pixel")
                 return {"CANCELLED"}
         self._area.header_text_set("Click a neutral area in this view. Esc cancels.")
         self._area.tag_redraw()
@@ -891,7 +915,7 @@ class BR_OT_pick_neutral(bpy.types.Operator):
             if "legacy_sample_frame" in recipe:
                 del recipe["legacy_sample_frame"]
             recipe.neutral_x, recipe.neutral_y = position
-            if catalog.uses_apple_input(recipe):
+            if not catalog.is_raster(photo) and catalog.uses_apple_input(recipe):
                 recipe.apple_white_balance = "SAMPLE"
             else:
                 recipe.white_balance = "SAMPLE"
@@ -904,12 +928,12 @@ class BR_OT_pick_neutral(bpy.types.Operator):
 
 def _add_node_menu(self, context):
     if context.space_data and context.space_data.tree_type == "CompositorNodeTree":
-        types = [(READER_TYPE, "Raw Reader"), (NODE_TYPE, "Raw Developer")]
-        if not spektrafilm_engine.backend_error():
-            types.append((film_node.FILM_TYPE, "Spektrafilm Lite"))
-        types.append((crop_node.TYPE, "Crop & Perspective"))
-        types.extend(adjust_effects.PHOTO_NODES.items())
-        for node_type, label in types:
+        from . import native_effects
+        for node_type, label in native_effects._PHOTO_ENTRIES:
+            if node_type == native_effects.CUSTOM_TYPE:
+                continue  # A wrapper for a scene effect, not a standalone node.
+            if node_type == film_node.FILM_TYPE and spektrafilm_engine.backend_error():
+                continue
             op = self.layout.operator("node.add_node", text=label, icon="IMAGE_DATA")
             op.type = node_type
             op.use_transform = True
@@ -1060,6 +1084,7 @@ def _refresh_developer(node, photo, preview):
             _update_grade(node, None)
         return
 
+    request = None
     same_base = image is not None and nodes["As Shot RAW"].image == photo.image
     same_recipe = not node.get("recipe_dirty")
     embedded_profile = node.profile_blob and node.get("embedded_profile_path") == node.profile_path
@@ -1067,11 +1092,11 @@ def _refresh_developer(node, photo, preview):
                     or (catalog.has_custom_input(node) and not embedded_profile)):
         # Both a catalog update and an external edit can invalidate a saved variant.
         try:
-            expected = catalog.request(photo, "preview", recipe=node)["key"]
+            request = catalog.request(photo, "preview", recipe=node)
         except (OSError, ValueError) as exc:
             node.error = str(exc)
             return  # Retain the most recent successful calibration until relinked.
-        same_recipe = same_recipe and image is not None and Path(image.filepath).stem == expected
+        same_recipe = same_recipe and image is not None and Path(image.filepath).stem == request["key"]
     if same_base and same_recipe:
         if catalog.ensure_cache_pixels(image):
             # A pre-0.15.5 project can bind the same disk EXR via both a short
@@ -1085,6 +1110,17 @@ def _refresh_developer(node, photo, preview):
                 _update_grade(node, None)
             node.error = ""
             return
+    # An ordinary image usually needs exactly the Reader's linear pixels.
+    # Honor WB, LUT, resolution and file changes via the complete cache key.
+    # Keep separately packed or recovered EXRs on the regular cache path.
+    if (request and request['settings'].get('camera_input') == 'IMAGE'
+            and photo.image and photo.image.has_data and photo.decode_key == request['key']
+            and photo.image.get('photo_editor_decode_cache') == request['key']
+            and not photo.image.packed_file and not catalog.packed_decode(photo, request, node)
+            and catalog.resolved(photo.image.filepath) == Path(request['output']).resolve()):
+        apply_developer_image(node, photo, photo.image)
+        node.error = ""
+        return
     if not same_base:
         apply_developer_image(node, photo, None)
     node["recipe_dirty"] = True

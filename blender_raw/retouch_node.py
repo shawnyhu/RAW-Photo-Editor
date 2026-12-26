@@ -6,7 +6,7 @@ import bpy
 from bpy.props import EnumProperty, FloatProperty, StringProperty
 
 
-from . import retouch_maps
+from . import preview_guard, retouch_maps
 from .retouch_maps import people
 
 
@@ -331,7 +331,7 @@ def bind_preview(node, image, edited):
     apply_result(node, image, edited)
     if (previous and previous != edited and previous.get('photo_editor_decode_cache')
             and not previous.library and not previous.users):
-        bpy.data.images.remove(previous)
+        preview_guard.discard(previous)
 
 
 def apply_result(node, image, edited=None):

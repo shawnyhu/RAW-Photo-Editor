@@ -26,6 +26,44 @@ def project(matrix, points):
     return h[:, :2] / h[:, 2, None]
 
 
+# Eight exact orientations. In bottom-left UVs a clockwise turn sends
+# (u, v) to (v, 1-u). Apply the horizontal reflection before the turns.
+_CLOCKWISE = np.array(((0, 1, 0), (-1, 0, 1), (0, 0, 1)))
+_MIRROR = np.array(((-1, 0, 1), (0, 1, 0), (0, 0, 1)))
+ORIENTATIONS = tuple(np.linalg.matrix_power(_CLOCKWISE, i) @ base
+                     for base in (np.eye(3, dtype=int), _MIRROR) for i in range(4))
+INVERSE_ORIENTATIONS = tuple(np.linalg.inv(matrix) for matrix in ORIENTATIONS)
+ACTIONS = {'CW': 1, 'CCW': 3, 'FLIP_X': 4, 'FLIP_Y': 6}
+
+
+def orient_handles(matrix, position, guides):
+    # Restore the bottom-left, bottom-right, top-right, top-left handle order.
+    order = np.argmax((project(matrix, UNIT)[:, None] == UNIT).all(axis=2), axis=0)
+    quad = project(matrix, np.reshape(guides, (4, 2)))[order]
+    return tuple(project(matrix, position)[0]), tuple(quad.ravel())
+
+
+def reorient(p, action):
+    """Turn the current view, including any off-centre crop and guide handles."""
+    step = ORIENTATIONS[ACTIONS[action]]
+    total = step @ ORIENTATIONS[p['orientation']]
+    result = dict(p)
+    result['orientation'] = next(i for i, m in enumerate(ORIENTATIONS) if np.array_equal(m, total))
+    result['position'], result['guides'] = orient_handles(step, p['position'], p['guides'])
+    if action in {'CW', 'CCW'}:
+        result['direction'] = swap_direction(p['direction'])
+        # Original and unframed Free already follow the oriented source aspect.
+        if p['preset'] not in {'ORIGINAL', 'SQUARE'} and (p['preset'] != 'FREE' or p['free'] > 0):
+            result['flip'] = not p['flip']
+    else:
+        result['angle'] = -p['angle']
+    return result
+
+
+def swap_direction(direction):
+    return {'VERTICAL': 'HORIZONTAL', 'HORIZONTAL': 'VERTICAL', 'BOTH': 'BOTH'}[direction]
+
+
 def homography(src, dst):
     rows = []
     for (x, y), (u, v) in zip(src, dst):

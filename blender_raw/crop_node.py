@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 from . import crop_geometry as geom
 
 TYPE = 'BlenderRawCropPerspective'
@@ -16,11 +16,17 @@ DIRECTIONS = (
     ('HORIZONTAL', 'Horizontal', 'Level two lines, such as the top and bottom of a facade'),
     ('BOTH', 'Both', 'Straighten both pairs of lines together'),
 )
+ORIENT_LABELS = {
+    'CCW': ('90° CCW', 'Rotate the current view 90 degrees counterclockwise'),
+    'CW': ('90° CW', 'Rotate the current view 90 degrees clockwise'),
+    'FLIP_X': ('Flip Horizontal', 'Mirror the current view left to right'),
+    'FLIP_Y': ('Flip Vertical', 'Mirror the current view top to bottom'),
+}
 _busy = False
 
 
 def make_tree():
-    tree = bpy.data.node_groups.new('.Photo Crop and Perspective', 'CompositorNodeTree')
+    tree = bpy.data.node_groups.new('.Photo Transform', 'CompositorNodeTree')
     for direction in ('INPUT', 'OUTPUT'):
         tree.interface.new_socket(name='Image', in_out=direction, socket_type='NodeSocketColor')
     def node(kind, name, x, y):
@@ -89,9 +95,14 @@ def make_tree():
 
 
 def parameters(node):
+    # Store handles on the original axes. Otherwise successive reflections
+    # (1 - x written to RNA float32) lose precision, especially near an edge.
+    position, guides = tuple(node.center), tuple(node.guides)
+    if node.orientation:
+        position, guides = geom.orient_handles(geom.ORIENTATIONS[node.orientation], position, guides)
     return dict(preset=node.preset, flip=node.flip, free=node.free_ratio, size=node.crop_size,
-                position=tuple(node.center), angle=node.angle, mode=node.mode, guides=tuple(node.guides),
-                direction=node.direction, bounded_guides=node.bounded_guides)
+                position=position, angle=node.angle, mode=node.mode, guides=guides,
+                direction=node.direction, bounded_guides=node.bounded_guides, orientation=node.orientation)
 
 
 def solve(p, aspect):
@@ -103,19 +114,35 @@ def solve(p, aspect):
 
 
 def sync(node, aspect):
-    f = solve(parameters(node), aspect)
+    # Keep the source aspect separate from the oriented editor's working aspect.
+    swapped = node.orientation % 2
+    f = solve(parameters(node), 1/aspect if swapped else aspect)
     tree = node.node_tree
     if not tree:
         return f
-    for key, value in zip(('Width','Height'), f.fractions):
+    for axis, (key, value) in enumerate(zip(('Width','Height'), f.fractions)):
+        # Swap the actual input dimensions, including when a different-sized
+        # preview, export or pasted recipe is evaluated by the compositor.
+        src = tree.nodes['Dimensions'].outputs[axis ^ swapped]
+        dst = tree.nodes[key].inputs[0]
+        if not dst.links or dst.links[0].from_socket != src:
+            tree.links.new(src, dst)
         socket = tree.nodes[key].inputs[1]
         if abs(socket.default_value-value) > 1e-7:
             socket.default_value = value
-    for name, row in zip(('Source U','Source V','Divisor'), f.inverse):
+    # Fold orientation into the one existing projective lookup. For pure
+    # quarter turns and reflections, each output texel copies one input texel.
+    unframed = np.allclose(f.inverse/f.inverse[2,2], np.eye(3), atol=1e-7, rtol=0)
+    inverse = geom.INVERSE_ORIENTATIONS[node.orientation] @ f.inverse
+    for name, row in zip(('Source U','Source V','Divisor'), inverse):
         socket = tree.nodes[name].inputs[1]
         if not np.allclose(socket.default_value, row, atol=1e-7, rtol=1e-7):
             socket.default_value = row
-    identity = np.allclose(f.inverse/f.inverse[2,2], np.eye(3), atol=1e-7)
+    interpolation = tree.nodes['Sample Source'].inputs['Interpolation']
+    method = 'Nearest' if node.orientation and unframed else 'Bilinear'
+    if interpolation.default_value != method:
+        interpolation.default_value = method
+    identity = unframed and not node.orientation
     src = tree.nodes['Source' if identity else 'Sample Source'].outputs[0]
     dst = tree.nodes['Output'].inputs[0]
     if not dst.links or dst.links[0].from_socket != src:
@@ -158,6 +185,8 @@ def terminal_dimensions(scene, width, height, mode):
         out = adjust_effects.image_socket(node.inputs, kind) if kind in adjust_effects.NODES else node.inputs.get('Image')
     for crop in reversed(crops):
         fitted = sync(crop, width / height)
+        if crop.orientation % 2:
+            width, height = height, width
         width, height = (max(1, math.floor(v + .5)) for v in np.array((width, height)) * fitted.fractions)
     return width, height
 
@@ -177,13 +206,18 @@ def edited(node, context):
 
 def apply(node, context, p, aspect):
     global _busy
-    solve(p, aspect)  # Check the complete transaction before changing any RNA.
+    orientation = p.get('orientation', 0)
+    solve(p, 1/aspect if orientation % 2 else aspect)  # Validate before changing RNA.
+    position, guides = p['position'], p['guides']
+    if orientation:
+        position, guides = geom.orient_handles(geom.INVERSE_ORIENTATIONS[orientation], position, guides)
     _busy = True
     try:
         node.reference_aspect = aspect
+        node.orientation = orientation
         node.preset, node.flip, node.free_ratio = p['preset'], p['flip'], p['free']
-        node.crop_size, node.center, node.angle = p['size'], p['position'], p['angle']
-        node.guides, node.mode, node.direction = p['guides'], p['mode'], p.get('direction', 'BOTH')
+        node.crop_size, node.center, node.angle = p['size'], position, p['angle']
+        node.guides, node.mode, node.direction = guides, p['mode'], p.get('direction', 'BOTH')
         node.bounded_guides = p.get('bounded_guides', False)
     finally:
         _busy = False
@@ -219,13 +253,14 @@ def reference(scene, node):
 
 class BR_NODE_crop(bpy.types.CompositorNodeCustomGroup):
     bl_idname = TYPE
-    bl_label = 'Crop & Perspective'
+    bl_label = 'Transform'
     bl_icon = 'IMAGE_DATA'
     bl_width_default = 245
     preset: EnumProperty(name='Aspect', items=[
         ('FREE','Free','Drag a crop corner to change aspect'),('ORIGINAL','Original','Lock to the source aspect'),
         ('SQUARE','1:1',''),('FIVE_FOUR','5:4',''),('FOUR_THREE','4:3',''),
         ('THREE_TWO','3:2',''),('WIDE','16:9',''),('CINEMA','2.39:1','')], update=edited)
+    orientation: IntProperty(default=0, min=0, max=7, options={'HIDDEN'}, update=edited)
     flip: BoolProperty(name='Swap Width / Height',update=edited)
     free_ratio: FloatProperty(default=0., min=0., options={'HIDDEN'},update=edited)
     crop_size: FloatProperty(name='Crop Size', default=1., min=.01,max=1.,subtype='FACTOR',update=edited)
@@ -262,6 +297,11 @@ class BR_NODE_crop(bpy.types.CompositorNodeCustomGroup):
         def button(row, action, title):
             op = row.operator('blender_raw.edit_crop',text=title)
             op.tree_name,op.node_name,op.action = self.id_data.name,self.name,action
+        for actions in (('CCW', 'CW'), ('FLIP_X', 'FLIP_Y')):
+            row = layout.row(align=True)
+            for action in actions:
+                op = row.operator('blender_raw.orient', text=ORIENT_LABELS[action][0])
+                op.tree_name, op.node_name, op.action = self.id_data.name, self.name, action
         row = layout.row(align=True)
         row.prop(self,'preset',text='')
         row.prop(self,'flip',text='',icon='ARROW_LEFTRIGHT')

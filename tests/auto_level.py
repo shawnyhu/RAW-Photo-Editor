@@ -5,9 +5,10 @@ Source: blender -b --factory-startup --offline-mode --python-exit-code 1 -P test
 Installed: omit --factory-startup and append -- --installed.
 GPU compositor: omit -b and append -- --gpu; the test closes its own window.
 """
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import sys
 
 import bpy
@@ -54,6 +55,8 @@ def measurements():
     assert (sample.width, sample.height, sample.count) == (1021, 1027, 1021 * 1027 * 3)
     assert len(sample.values) <= 17 and np.isfinite(sample.values).all()
     assert sample.low not in sample.values and sample.high not in sample.values
+    assert sample.rgb.ndim == 2 and sample.rgb.shape[1] == 3 and sample.rgb.size <= 17
+    assert np.shares_memory(sample.rgb, sample.values)
     del rgba
 
     rgba = np.array([[[.1, .2, .3, .25], [-999, 999, 999, 0],
@@ -61,7 +64,8 @@ def measurements():
                       [-999, 999, 999, 1e-7]]], dtype=np.float32)
     sample = levels_math.analyze(rgba)
     close((sample.low, sample.high), (.4, 1.2), 'alpha and finite-channel statistics')
-    assert sample.count == 7 and np.isfinite(sample.values).all()
+    assert sample.count == len(sample.values) == 7 and np.isfinite(sample.values).all()
+    close(sample.rgb, ((.4, .8, 1.2), (.6, .8, 1.)), 'straight visible RGB triplets')
     for array in (np.zeros((2, 3, 4), np.float32), np.full((2, 3, 4), np.nan, np.float32)):
         try:
             levels_math.analyze(array)
@@ -238,6 +242,131 @@ def actual_pixels(folder):
     print('PASS native EXR pixels, upstream-only capture, persistent manual endpoints, copy isolation and reopen', flush=True)
 
 
+def histogram_guides(node):
+    from importlib import import_module
+    ui = import_module(levels_node.__package__ + '.levels_ui')
+    sample = levels_math.analyze(np.array([[[.625, .625, .625, 1.]]], np.float32))
+    inputs = (.10, .20, .40, .70, .91)
+    # The chart has a 1/32 margin per side and six rows for the marker tips.
+    pixels = ui._histogram_image(node, sample, inputs, 512, 256)
+    chart = pixels[:250, 16:-16, :3]
+    for i, start in enumerate(inputs):
+        for y in (9, 125, 230):
+            expected = round(479*(start+(i*.25-start)*y/249))
+            assert chart[y, expected, 0] > .32, (i, y, expected)
+            assert chart[y, expected + (4 if i < 4 else -4), 0] < .26
+    # Equal channel coverage adds to a neutral translucent area. Looking at
+    # just one primary never edits the photo or changes the Auto flag.
+    rgb = chart[20, 300]
+    close(rgb, (.5, .5, .5), 'RGB histogram overlap')
+    node.level_scope = 'Red'
+    red = ui._histogram_image(node, sample, inputs, 512, 256)[20, 316, :3]
+    assert red[0] > red[1] == red[2] and node.auto_level
+    node.level_scope = 'RGB'
+    print('PASS fixed outputs, five slanted guides and neutral RGB fill', flush=True)
+
+
+def five_points(folder):
+    y, x = np.indices((17, 49))
+    pixels = np.ones((17, 49, 4), np.float32)
+    pixels[..., :3] = np.stack((x/64, y/32, (x+y)/128), axis=-1) + .125
+    pixels[3:8, :, 3] = .25
+    pixels[9:12, :, 3] = 0.
+    pixels[..., :3] *= pixels[..., 3:4]
+    photo, scene = make_photo(folder, 'five-source', pixels)
+    node = native_effects.effect_node(native_effects.create_effect(scene, levels_node.TYPE))
+    histogram_guides(node)
+    original_count = len(node.node_tree.nodes)
+    baseline = render(folder, 'five-auto', photo, scene)
+    close(baseline, reference(pixels), 'Auto stretches the two endpoints only')
+    linear = levels_math.even_points(.125, .875)
+    levels_node.apply_handles(node, linear)
+    assert not node.auto_level and levels_node.handles(node) == linear
+    np.testing.assert_array_equal(render(folder, 'five-frozen', photo, scene), baseline)
+    # A one-ULP UI rounding discrepancy must not switch an even range to a
+    # nonlinear graph. Existing projects pay no cost for unused controls.
+    rounded = np.array(linear, np.float32)
+    rounded[2] = np.nextafter(rounded[2], np.float32(1))
+    levels_node.apply_handles(node, rounded)
+    assert len(node.node_tree.nodes) == original_count
+    np.testing.assert_array_equal(render(folder, 'five-rounded', photo, scene), baseline)
+
+    def check_curve(label, image, owner, target, curve):
+        expected = image.copy()
+        rgb, alpha = expected[..., :3], expected[..., 3:4]
+        np.divide(rgb, alpha, out=rgb, where=alpha != 0)
+        mapped = np.interp(rgb, curve, (0., .25, .5, .75, 1.))
+        close(levels_math.map_values(rgb, curve), mapped, label + ' preview')
+        rgb[:] = mapped * alpha
+        actual = render(folder, label, owner, target)
+        close(actual, expected, label)
+        np.testing.assert_array_equal(actual[..., 3], image[..., 3])
+
+    curve = (.125, .1875, .3125, .75, .875)
+    levels_node.apply_handles(node, curve)
+    assert levels_node.handles(node) == curve
+    check_curve('five-manual', pixels, photo, scene, curve)
+    branch_count = len(node.node_tree.nodes)
+    assert branch_count > original_count
+    # Move across the old Highlights position. Each manual handle should
+    # retain its relative position inside its respective half of the range.
+    node.level_midtones = .78125
+    followed = (.125, .34375, .78125, .875-.09375*2/9, .875)
+    close(levels_node.handles(node), followed, 'proportional midtones')
+    check_curve('five-follow', pixels, photo, scene, levels_node.handles(node))
+    node.level_shadows = .21
+    close(levels_node.handles(node), (.125, .21, *followed[2:]), 'shadows independent')
+    node.level_highlights = .82
+    close(levels_node.handles(node), (.125, .21, .78125, .82, .875), 'highlights independent')
+    levels_node.apply_handles(node, curve)
+    node.level_midtones = .78125
+    node.level_midtones = curve[2]
+    close(levels_node.handles(node), curve, 'proportional return after crossing old highlight')
+    levels_node.apply_handles(node, curve)
+    for invalid in ((0., 1.), (0., .3, .3, .7, 1.), (0., .3, .3 + 1e-10, .7, 1.),
+                    (0., .4, .3, .7, 1.), (0., .2, np.nan, .7, 1.)):
+        try:
+            levels_node.apply_handles(node, invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(('Invalid handles accepted', invalid))
+        assert not node.auto_level and levels_node.handles(node) == curve
+    node.black_point, node.white_point = -.25, 1.25
+    moved = tuple((v - .125) * 2 - .25 for v in curve)
+    assert levels_node.handles(node) == moved
+    check_curve('five-rescaled', pixels, photo, scene, moved)
+    node.auto_level = True
+    np.testing.assert_array_equal(render(folder, 'five-return-auto', photo, scene), baseline)
+    levels_node.apply_points(node, .125, .875)
+    assert levels_node.handles(node) == linear
+    np.testing.assert_array_equal(render(folder, 'five-legacy-points', photo, scene), baseline)
+    levels_node.apply_handles(node, moved)
+    assert len(node.node_tree.nodes) == branch_count
+
+    hdr = pixels.copy()
+    hdr[..., :3] = pixels[..., :3] * 3 - pixels[..., 3:4] * .75
+    target, other = make_photo(folder, 'five-target', hdr)
+    with bpy.context.temp_override(scene=scene):
+        adjustments.copy(bpy.context, photo)
+        assert adjustments.paste(bpy.context, [target]) == 1
+        adjustments.clear()
+    copied = levels(other)[0]
+    assert levels_node.handles(copied) == moved and node.node_tree != copied.node_tree
+    check_curve('five-copied-hdr', hdr, target, other, moved)
+    levels_node.reset(node)
+    assert node.auto_level and levels_node.handles(node) == (0., .25, .5, .75, 1.)
+    np.testing.assert_array_equal(render(folder, 'five-reset', photo, scene), baseline)
+    blend = folder / 'five.blend'
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(blend)) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=str(blend)) == {'FINISHED'}
+    target = catalog.lookup_photo(None, 'five-target')
+    saved = levels(target.scene)[0]
+    assert not saved.auto_level and levels_node.handles(saved) == moved
+    check_curve('five-reopened', hdr, target, target.scene, moved)
+    print('PASS Auto/frozen identical, five-point RGB mapping, alpha, HDR, endpoint edits, copy and reopen', flush=True)
+
+
 def degenerate_pixels(folder):
     for name, pixels in (
             ('constant', np.tile([.375, .375, .375, 1], (19, 29, 1)).astype(np.float32)),
@@ -290,6 +419,64 @@ def capture_socket_selection(folder):
     assert (sample.width, sample.height) == (17, 11)
     bpy.data.scenes.remove(scene)
     print('PASS capture follows the selected Image/Alpha output socket', flush=True)
+
+
+def capture_processed_inputs(folder):
+    """Skip redundant renders only when processing leaves the measured pixels intact."""
+    from importlib import import_module
+    film_node = native_effects.film_node
+    engine = film_node.spektrafilm_engine
+    film_bake = import_module(levels_node.__package__ + '.film_bake')
+    rgba = np.ones((17, 49, 4), np.float32)
+    rgba[..., :3] = np.linspace(.2, .81, 49)[None, :, None]
+    photo, scene = make_photo(folder, 'scope-film-input', rgba)
+    # Build the actual node even on CI hosts without a film GPU. Only
+    # Blender's own compositing is needed to check the scan's input to Levels.
+    with (
+        patch.object(engine, 'backend_error', return_value=''),
+        patch.multiple(engine, default_film=lambda: 'kodak_portra_400', validate_parameter=lambda *args: None)
+        if sys.platform == 'linux' else nullcontext(),
+    ):
+        effect = native_effects.create_effect(scene, film_node.FILM_TYPE)
+    film = native_effects.effect_node(effect)
+    node = native_effects.effect_node(native_effects.create_effect(scene, levels_node.TYPE))
+    # A long UI composite can finish before the live Film timer has observed
+    # the newly decoded image. The temporary bypass is not the final scope.
+    film_preview = import_module(levels_node.__package__ + '.film_preview')
+    ui = import_module(levels_node.__package__ + '.levels_ui')
+    film.live_preview = True
+    film.status = film_preview._WAITING_RAW
+    with patch.object(film_preview, 'preview_status', return_value=('IDLE', film.status)):
+        try:
+            ui.refresh(scene, node, input_state=(('scope', True), False))
+        except ValueError as exc:
+            assert 'upstream film preview' in str(exc)
+        else:
+            raise AssertionError('Captured an intermediate Film input')
+    film.live_preview = False
+    film.status = ''
+    rgba[..., :3] *= .5
+    result = write_image(folder / 'scope-film-result.exr', rgba)
+    film_node.apply_result(film, result)
+    with patch.object(film_bake, '_capture', side_effect=AssertionError('Unnecessary second render')):
+        fast = levels_node.capture(scene, node)
+    with patch.object(levels_node, '_scope_image', return_value=None):
+        slow = levels_node.capture(scene, node)
+    np.testing.assert_array_equal(np.sort(fast.values), np.sort(slow.values))
+    film_node.invalidate(film)
+    bypass = levels_node.capture(scene, node)
+    close((bypass.low, bypass.high), (.2, .81), 'detached film scan')
+    effect.enable_for_preview = False
+    developer = scene.compositor_effects[1]
+    photo.image['photo_editor_decode_cache'] = Path(photo.image.filepath).stem
+    compositor.apply_developer_image(native_effects.effect_node(developer), photo, photo.image)
+    with patch.object(film_bake, '_capture', side_effect=AssertionError('Unnecessary Developer render')):
+        direct = levels_node.capture(scene, node)
+    close((direct.low, direct.high), (.2, .81), 'direct developed image')
+    native_effects.set_input_value(developer, 'Exposure', 1.)
+    adjusted = levels_node.capture(scene, node)
+    close((adjusted.low, adjusted.high), (.4, 1.62), 'Developer exposure still applied')
+    print('PASS histogram reuses film and Developer pixels, detects bypass and exposure', flush=True)
 
 
 def viewer_pixels_matches(scene, expected, *, timeout=15):
@@ -349,9 +536,11 @@ def main():
     with TemporaryDirectory(prefix='photo-auto-level-') as directory:
         folder = Path(directory)
         actual_pixels(folder)
+        five_points(folder)
         degenerate_pixels(folder)
         signed_ranges(folder)
         capture_socket_selection(folder)
+        capture_processed_inputs(folder)
     print('AUTO_LEVEL_PASS', flush=True)
     if '--gpu' in sys.argv:
         bpy.ops.wm.quit_blender()

@@ -1,25 +1,27 @@
 # RAW Photo Editor
 
-A lightweight, open-source RAW photo editor for Blender. Develop, composite and batch-export photographs offline.
+A lightweight, open-source photo editor for Blender. Develop RAW files, composite images and batch-export photographs offline.
 
-Each photo has its own Blender scene and compositor stack. Keep the original RAW file intact, revisit an adjustment, or add your own nodes before export. One installer (about 76 MB) includes the RAW decoder, offline portrait models and Spektrafilm Lite for both supported platforms.
+Each photo has its own Blender scene and compositor stack. Keep the original intact, revisit an adjustment, or add your own nodes before export. One installer includes the RAW decoder, offline portrait models and the Film Simulation node for both supported platforms.
 
-[Download the extension](https://github.com/shawnyhu/RAW-Photo-Editor/releases/latest) · [User guide](docs/workflow.md) · [Changelog](CHANGELOG.md)
+[Download the latest release](https://github.com/shawnyhu/RAW-Photo-Editor/releases/latest) · [User guide](docs/workflow.md) · [Changelog](CHANGELOG.md)
 
 For development on a new machine, start with the [developer handoff / 开发交接](docs/development.md). The [development log / 开发日志](docs/development-log.md) explains past design decisions and the tests that cover them.
 
 ## Workflow
 
-- **Develop RAW files.** Set white balance and exposure, or load a camera profile. Work with smaller previews and export from the full-resolution original. For Sony α7 V Compressed (HQ) ARW files, choose **LibRaw**.
-- **Meter the scene.** [Smart Exposure](docs/workflow.md#smart-exposure) considers local contrast, faces and bright areas in a single click. Analysis runs offline.
-- **Crop and correct perspective.** Straighten to a fixed aspect ratio, place guides along architectural edges, or use automatic line detection.
+- **Import a mixed selection.** [Photo Gallery](docs/workflow.md#originals-and-adjustments) accepts RAW, JPEG, PNG, TIFF, BMP and WebP files in one batch. **Raw Reader → Raw Developer** handles the input automatically. For Sony α7 V Compressed (HQ) ARW files, choose **LibRaw**.
+- **Set up a photo in one click.** Choose [Add Scene Effect → Add Photo Workflow](docs/workflow.md#other-effects) to add missing stages and order all six cards on the current photo. Existing settings are preserved.
+- **Meter the scene.** [Smart Exposure](docs/workflow.md#smart-exposure) considers contrast, faces and highlights offline. Use **−1/3**, **0** and **+1/3** under Exposure to fine-tune or reset manual compensation independently.
+- **[Transform the image](docs/workflow.md#transform).** Rotate in 90° steps, flip horizontally or vertically, crop to an aspect ratio and correct perspective with guides or automatic line detection.
+- **[Adjust levels](docs/workflow.md#auto-level).** Inspect the RGB histogram, fit black and white automatically or use five controls to shape contrast.
 - **Retouch portraits.** [Select face and body skin](docs/workflow.md#retouch), choose individual faces and [paint mask corrections](docs/workflow.md#edit-skin-mask). Soften blemishes and under-eye shadows, control texture and balance skin tones.
-- **Build a look.** Pair film and print stocks in Spektrafilm Lite, then use Blender’s compositor for masks and blends. Lite runs entirely from the installed extension.
+- **Build a look.** Pair film and print stocks in Film Simulation, then use Blender’s compositor for masks and blends. The bundled Spektrafilm engine runs offline.
 - **Edit a series.** Copy adjustments between selected photos and batch-export the results. Optionally [limit memory use or save a recovery snapshot](docs/workflow.md#copy-save-and-export).
 
 ## Installation
 
-Requires **Blender 5.3 or later** on **Windows x64** or **macOS 14 or later on Apple Silicon**. Choose **Preferences → Get Extensions → Install from Disk**, select the `raw_photo_editor-<version>.zip` installer, then select **Open Photo Workspace**.
+Requires **Blender 5.3 or later** on **Windows x64** or **macOS 14 or later on Apple Silicon**. Choose **Preferences → Get Extensions → Install from Disk**, select the `raw_photo_editor-<version>.zip` installer, then choose **Window → Open Photo Workspace**.
 
 If you used the earlier `blender_raw` extension, disable it in **Preferences → Add-ons** before enabling `raw_photo_editor`. Set any custom add-on preferences again in the new entry.
 
@@ -27,7 +29,7 @@ If you used the earlier `blender_raw` extension, disable it in **Preferences →
 
 ## Build from source
 
-The matching `raw_photo_editor-source-*.zip` includes the Windows decoder wheel and native source archives. Extract it and run:
+The matching `raw_photo_editor-source-*.zip` includes the Windows decoder wheel and native source archives. Run the following command in the extracted directory or the repository root.
 
 ```sh
 blender -b --factory-startup --offline-mode --command extension build --source-dir blender_raw

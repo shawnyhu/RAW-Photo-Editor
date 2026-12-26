@@ -1098,7 +1098,17 @@ static float3 spektra_preview_grain_density(
   return outDensity;
 }
 
+// Keep the packed profile ABI. Some RGB stocks store [channel][layer]
+// instead of [layer][channel]. The fourth padded slot is always layer-major.
+// grain_layout.py derives these masks from the supplied density curves.
+static uint spektra_curve_layer_index(uint film, uint layer, uint channel) {
+  const uint mask = film < 32u ? 0x9bd00000u : 0x0086bf9eu;
+  const bool transposed = layer < 3u && ((mask >> (film & 31u)) & 1u) != 0u;
+  return transposed ? channel * 3u + layer : layer * 3u + channel;
+}
+
 static float spektra_interp_density_layer(
+  constant SpektraKernelParams &params,
   float density,
   uint channel,
   uint layer,
@@ -1117,10 +1127,10 @@ static float spektra_interp_density_layer(
   const float lastX = info.filmPositive != 0u ? -densityCurves[(count - 1u) * 3u + channel] : densityCurves[(count - 1u) * 3u + channel];
   const bool ascending = lastX >= firstX;
   if ((ascending && target <= firstX) || (!ascending && target >= firstX)) {
-    return densityCurveLayers[layer * 3u + channel];
+    return densityCurveLayers[spektra_curve_layer_index(uint(params.film), layer, channel)];
   }
   if ((ascending && target >= lastX) || (!ascending && target <= lastX)) {
-    return densityCurveLayers[(count - 1u) * 12u + layer * 3u + channel];
+    return densityCurveLayers[(count - 1u) * 12u + spektra_curve_layer_index(uint(params.film), layer, channel)];
   }
 
   uint lo = 0u;
@@ -1137,8 +1147,8 @@ static float spektra_interp_density_layer(
 
   const float x0 = info.filmPositive != 0u ? -densityCurves[lo * 3u + channel] : densityCurves[lo * 3u + channel];
   const float x1 = info.filmPositive != 0u ? -densityCurves[hi * 3u + channel] : densityCurves[hi * 3u + channel];
-  const float y0 = densityCurveLayers[lo * 12u + layer * 3u + channel];
-  const float y1 = densityCurveLayers[hi * 12u + layer * 3u + channel];
+  const float y0 = densityCurveLayers[lo * 12u + spektra_curve_layer_index(uint(params.film), layer, channel)];
+  const float y1 = densityCurveLayers[hi * 12u + spektra_curve_layer_index(uint(params.film), layer, channel)];
   const float t = clamp((target - x0) / max(x1 - x0, 1.0e-9), 0.0, 1.0);
   return max(mix(y0, y1, t), 0.0);
 }
@@ -1168,17 +1178,18 @@ static float3 spektra_production_grain_density(
     const float uniformity = spektra_channel_uniformity(channel, params);
     float densityMaxTotal = 0.0;
     for (uint layer = 0u; layer < params.grainProfileLayerCount; ++layer) {
-      densityMaxTotal += max(densityCurveLayerMaxima[layer * 3u + channel], 0.0);
+      densityMaxTotal += max(densityCurveLayerMaxima[spektra_curve_layer_index(uint(params.film), layer, channel)], 0.0);
     }
     densityMaxTotal = max(densityMaxTotal, 1.0e-6);
 
     float channelDensity = 0.0;
     for (uint layer = 0u; layer < params.grainProfileLayerCount; ++layer) {
-      const float layerMax = max(densityCurveLayerMaxima[layer * 3u + channel], 0.0);
+      const float layerMax = max(densityCurveLayerMaxima[spektra_curve_layer_index(uint(params.film), layer, channel)], 0.0);
       const float layerFraction = layerMax / densityMaxTotal;
       const float layerDensityMin = layerFraction * densityMin;
       const float layerDensityMax = max(layerMax + layerDensityMin, 1.0e-6);
       const float layerDensity = spektra_interp_density_layer(
+        params,
         spektra_channel_component(densityCmy, channel),
         channel,
         layer,
@@ -2941,12 +2952,13 @@ kernel void spektrafilm_frame_constants(
 }
 
 static float spektra_layer_density_max_total(
+  constant SpektraKernelParams &params,
   uint channel,
   device const float *densityCurveLayerMaxima
 ) {
   float total = 0.0;
   for (uint layer = 0u; layer < 4u; ++layer) {
-    total += max(densityCurveLayerMaxima[layer * 3u + channel], 0.0);
+    total += max(densityCurveLayerMaxima[spektra_curve_layer_index(uint(params.film), layer, channel)], 0.0);
   }
   return max(total, 1.0e-6);
 }
@@ -2997,12 +3009,13 @@ static float spektra_production_layer_particle_density(
     return max(accumulated / max(float(subLayerCount), 1.0) - densityMin, 0.0);
   }
 
-  const float densityMaxTotal = spektra_layer_density_max_total(channel, densityCurveLayerMaxima);
-  const float layerMax = max(densityCurveLayerMaxima[layer * 3u + channel], 0.0);
+  const float densityMaxTotal = spektra_layer_density_max_total(params, channel, densityCurveLayerMaxima);
+  const float layerMax = max(densityCurveLayerMaxima[spektra_curve_layer_index(uint(params.film), layer, channel)], 0.0);
   const float layerFraction = layerMax / densityMaxTotal;
   const float layerDensityMin = layerFraction * densityMin;
   const float layerDensityMax = max(layerMax + layerDensityMin, 1.0e-6);
   const float layerDensity = spektra_interp_density_layer(
+    params,
     spektra_channel_component(filmDensityCmy, channel),
     channel,
     layer,
@@ -3043,8 +3056,8 @@ static float spektra_grain_layer_blur_sigma(
     return 0.0;
   }
   const float densityMin = spektra_channel_density_min(channel, params);
-  const float densityMaxTotal = spektra_layer_density_max_total(channel, densityCurveLayerMaxima);
-  const float layerMax = max(densityCurveLayerMaxima[layer * 3u + channel], 0.0);
+  const float densityMaxTotal = spektra_layer_density_max_total(params, channel, densityCurveLayerMaxima);
+  const float layerMax = max(densityCurveLayerMaxima[spektra_curve_layer_index(uint(params.film), layer, channel)], 0.0);
   const float layerFraction = layerMax / densityMaxTotal;
   const float layerDensityMax = max(layerMax + layerFraction * densityMin, 1.0e-6);
   const float particleArea = max(
@@ -3352,6 +3365,7 @@ static float spektra_grain_synthesis_density_at_um(
     return layer == 0u ? max(spektra_channel_component(density, channel), 0.0) : 0.0;
   }
   return spektra_interp_density_layer(
+    params,
     spektra_channel_component(density, channel),
     channel,
     layer,

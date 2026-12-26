@@ -1,14 +1,36 @@
 # Photo workspace guide
 
+This guide covers **RAW Photo Editor 1.4.0**. For the previous release, see the [1.3.0 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.3.0/docs/workflow.md).
+
 ## Originals and adjustments
 
-Choose **Open Photo Workspace** and import originals into **Photo Gallery**. Selecting a thumbnail activates that photograph’s scene. The default stack contains **Raw Reader** and **Raw Developer**. Click **Compositor** beneath the effect list to inspect the selected effect’s node group.
+Choose **Window → Open Photo Workspace**, then click **Import** in **Photo Gallery**. You can select RAW files, JPEG, PNG, TIFF, BMP and WebP images together. Use **File Format** to filter the gallery by extension. Select a thumbnail to activate that photo’s scene. Every photo starts with **Raw Reader → Raw Developer**. The reader chooses the input processing automatically.
 
-New photos use LibRaw. Choose **Custom DCP** to load your own camera profile. Apple Silicon also offers **Apple RAW (Core Image)**. Use the Developer’s camera input, white balance and metering controls for each photo. **Proxy**, **Half** and **Full** set the interactive preview resolution.
+Use **Add Scene Effect** above the stack to add a card. In a narrow panel the button reads **Add Effect**. Click **Compositor** beside it to open or close the selected effect’s node group. For interactive edits, **Proxy** limits the long edge to 1600 pixels, **Half** halves both dimensions and **Full** uses the full developed resolution.
+
+### RAW files
+
+New RAW photos use **LibRaw**. In **Raw Developer → Camera & Look**, choose **Custom DCP** or **Custom ICC** to load a compatible camera profile. Apple Silicon also offers **Apple RAW (Core Image)**.
 
 For Sony α7 V Compressed (HQ) RAW, import the original `.ARW` and leave **Camera & Look** on **LibRaw**. The file browser and gallery use the embedded JPEG when available. Editing and full-resolution export use the sensor data and the camera's image area. If an older project uses Apple RAW, select **Use LibRaw for Reader** and also set the Developer's camera input to **LibRaw**.
 
-In **Raw Developer**, **Camera & Look** selects the camera input and look. **White Balance** includes the picker, temperature and tint. Under **Auto Exposure**, **Exposure** applies manual compensation in stops. With **As Shot** on, the recorded exposure is used and the **Meter** menu stays visible but grayed out. Turn off **As Shot** to enable **Meter** and start in **Spot** mode. Use **Pick Area** to place the spot, or select **Global** to meter the whole frame.
+### JPEG, PNG, TIFF, BMP and WebP
+
+The import dialog accepts `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.tif`, `.tiff`, `.bmp` and `.webp`. Use RGB or grayscale images, optionally with alpha, up to 256 megapixels. Import reads the first image in a file. For a multipage TIFF or animated WebP, export separate stills first if you need every page or frame.
+
+The file browser and Gallery share thumbnails for linked images. If you have already seen a thumbnail in the file browser, the Gallery can display it without decoding the original again. On a new import, visible images are processed first. You can open a photo while the remaining thumbnails load.
+
+The reader applies EXIF orientation and converts the image to scene-linear Rec.709. It uses a supported embedded RGB or grayscale ICC profile when present, then falls back to recognized linear or gamma information for images without a profile. Untagged integer images default to sRGB and untagged floating-point images to linear Rec.709. An unusable embedded profile can block decoding. In that case, convert a copy to sRGB and embed the matching profile before importing.
+
+**Raw Developer** shows the image format and color information in place of camera controls. The image skips RAW decoding and camera calibration, including any DCP or camera ICC settings pasted from another photo. **Look → Custom 3D LUT** still accepts a `.cube` file. Match **LUT Space** to the table’s encoding, **sRGB** or **Linear Rec.709**.
+
+Under **White Balance**, **As Shot** preserves the colors already in the file. **Auto** estimates a correction. Use the eyedropper on a visible, well-exposed neutral patch for **Neutral Sample**. **Custom** adjusts the existing balance relative to 5500 K and zero tint. Those values give no correction and do not indicate the camera’s original lighting.
+
+### Exposure and preview
+
+In **Raw Developer → Auto Exposure**, **Exposure** adds manual compensation to the meter reading. Click **−1/3** or **+1/3** below the value to change it by one third of a stop, or **0** to clear manual compensation. The range is −12 to +12 EV. The buttons work in the card and the compositor node. They leave the selected meter and its reading unchanged. A linked or driven input is controlled by its source.
+
+With **As Shot** on, automatic metering is off and the **Meter** menu stays visible but grayed out. Turn off **As Shot** to start in **Spot** mode. Use **Pick Area** to place the spot, or select **Global** to meter the whole frame. Fully transparent pixels are excluded from metering.
 
 In the Photo Workspace image viewer, press **N**, open **Editor**, and choose **Black**, **Dark Gray** or **Light Gray** under **Canvas Background**. Black is the default. The choice follows the workspace when switching photos and is saved with the project.
 
@@ -18,37 +40,43 @@ New Photo Workspaces start with **Overlays → Guides → Grid** off. Turn it on
 
 In **Raw Developer → Auto Exposure**, click **Smart Exposure** directly, even with **As Shot** on. The meter shows the reason for its decision and the exposure offset. **Exposure** remains a separate adjustment. Set it to 0 EV to see the meter alone. Choose a different meter or turn **As Shot** back on to leave Smart mode.
 
-Smart measures up to 96 regions of the developed RAW. Detail, local contrast and color help identify important areas, including subjects away from the center. The offline portrait models give more weight to confirmed faces. Groups are metered together. A bright area in any color channel can reduce the lift, while tiny reflections have little effect. The meter also accounts for bright, low-contrast scenes and dark scenes with a few lights. If face detection is unavailable, the matrix meter still works.
+Smart measures up to 96 regions of the developed image. Detail, local contrast and color help identify important areas, including subjects away from the center. The offline portrait models give more weight to confirmed faces. Groups are metered together. A bright area in any color channel can reduce the lift, while tiny reflections have little effect. The meter also accounts for bright, low-contrast scenes and dark scenes with a few lights. If face detection is unavailable, the matrix meter still works.
 
 The result is one exposure adjustment in stops across the frame. It cannot restore detail lost in the original capture. A backlit face can still require a tradeoff with bright surroundings. Film, grading and display settings downstream can also change the final brightness. Analysis runs in the background while editing. The full-resolution export measures the developed original again, so small faces and highlights can change the reading slightly. For a closer check, select **Full**.
 
-## Crop and perspective
+## Transform
 
-Add **Crop & Perspective** near the end of the effect stack to frame the finished image.
+Choose **Add Scene Effect → Transform**. This is the former **Crop & Perspective** node. Existing projects keep their saved framing and guides. Place it near the end of the stack to frame the finished image.
+
+**90° CCW** and **90° CW** rotate the current view counterclockwise and clockwise. **Flip Horizontal** mirrors left to right and **Flip Vertical** mirrors top to bottom. The crop and perspective guides follow the image. A quarter turn swaps width and height and exchanges the vertical and horizontal guide directions. A turn or flip on its own copies pixels without interpolation. When combined with crop, straightening or perspective, Transform applies the geometry in one sampling step.
 
 | Control | Use |
 | --- | --- |
 | **Edit Crop Frame** | Drag a corner to resize or drag inside to move. Choose **Free**, **Original**, 1:1, 5:4, 4:3, 3:2, 16:9 or 2.39:1. The arrow beside the ratio swaps width and height. |
 | **Rotation** and **Fit** | Straighten the image and fit the largest frame of the selected ratio. In the crop editor, use `[` and `]` for 1° steps, or hold Shift for 0.1°. |
 | **Vertical**, **Horizontal**, **Both** | Choose the direction for your next edit or detection. The status above the buttons shows the correction currently applied. |
-| **Edit Guides** | In **Vertical**, place the two cyan guides along upright edges, such as doorposts. In **Horizontal**, align the two amber guides with level edges, such as shelves. **Both** uses all four sides. Drag the endpoints on the original image. |
+| **Edit Guides** | In **Vertical**, place the two cyan guides along upright edges, such as doorposts. In **Horizontal**, align the two amber guides with level edges, such as shelves. **Both** uses all four sides. Drag the endpoints on the oriented image. |
 | **Auto Detect** | Look for two distinct, well-supported lines in each requested direction. If the scene only has reliable uprights, select **Vertical**. When the evidence is weak or the proposed warp is extreme, the current adjustment stays in place. |
 
 Press **Enter** to apply or **Esc** to discard the current drag session. Each application replaces the node’s previous perspective correction. Choose **Both** to straighten both directions together. **Disable Perspective** keeps the crop controls available.
 
 ## Film and compositor effects
 
-**Spektrafilm Lite** uses the bundled film engine. Choose a film and print stock, adjust the look, then open **Presets → Save Current as Preset** and give it a name. On any Lite node, click the name in **Presets** to apply the look. The pencil renames an entry and the × deletes it from the library. Applying a look keeps the destination node's Live Preview setting. Projects retain the applied settings even if you later delete the preset.
+**Film Simulation** uses the bundled Spektrafilm engine. Choose a film and print stock, adjust the look, then open **Presets → Save Current as Preset** and give it a name. On any Film Simulation node, click the name in **Presets** to apply the look. The pencil renames an entry and the × deletes it from the library. Applying a look keeps the destination node's Live Preview setting. Projects retain the applied settings even if you later delete the preset.
 
-With **Live Preview** on, Lite can keep its renderer ready for the next change. Rapid adjustments can temporarily use a 640 px long edge. About 350 ms after edits stop, Lite queues a fresh render at your selected preview resolution. Rendering time depends on the device and effect stack. Saving and exporting exclude temporary drafts. The preview worker closes after about 25 seconds of inactivity.
+With **Live Preview** on, the node can keep its renderer ready for the next change. Rapid adjustments can temporarily use a 640 px long edge. About 350 ms after edits stop, the node queues a fresh render at your selected preview resolution. Rendering time depends on the device and effect stack. Saving and exporting exclude temporary drafts. The preview worker closes after about 25 seconds of inactivity.
 
 Presets are shared across projects and Blender versions for the current OS user. For backup or transfer to another computer, copy the **Spektrafilm Lite** folder. On macOS it is in `~/Library/Application Support/Blender/RAW Photo Editor/`. On Windows it is in `%APPDATA%\Blender Foundation\Blender\RAW Photo Editor\`.
 
 **Presets** stores your own complete looks. Adjust a node and choose **Save Current as Preset**; apply, rename or delete saved looks in this menu. The four creative looks bundled in beta.5 have been removed. Personal copies with the same names remain in your library, and older projects retain their saved settings.
 
-Click **Film** or **Print** to open a menu grouped into brand columns. Lite includes 64 films and 14 print materials. Film choices are further grouped as color negative, slide, black-and-white negative or black-and-white reversal. The current material has a checkmark. Print offers the materials supported by the selected film.
+Click **Film** or **Print** to open a menu grouped into brand columns. The node includes 64 films and 14 print materials. Film choices are further grouped as color negative, slide, black-and-white negative or black-and-white reversal. The current material has a checkmark. Print offers the materials supported by the selected film.
 
-Changing **Film** keeps the Grain, Halation, Camera Diffusion and Scanner switches as you set them. It also keeps the Grain Model and diffusion filter, even when their effects are off. The new film supplies its recommended Print or direct reversal scan, development calibration and remaining effect parameters, including grain particle area and halation strength. Click the reset icon beside **Film Defaults** to restore the complete recommendation, including the switches and modes. Applying a personal preset recalls the complete saved look. Live Preview and upstream RAW adjustments are preserved in each case.
+**Grain** uses the Production model for both live renders and export. Adjust **Amount**, **Saturation** and **Particle Area** directly. The built-in calibration accounts for the layer order of each film. **Diffusion** is the former Camera Diffusion control.
+
+**Opening older looks.** The node keeps its original Blender type and preset folder. Saved Preview and Grain Synthesis choices now render with Production. Scanner corrections, glare and sharpening are disabled, including when loading older presets. These changes and the updated color grain calculations can affect the look of existing projects. Turn on Live Preview to replace a paused scan. To use a film's recalculated particle sizes in place of old manually stored values, select **Film Defaults** on a duplicate and compare.
+
+Changing **Film** keeps the Grain, Halation and Diffusion switches and the selected filter. The new film supplies its recommended Print or direct reversal scan, development calibration and remaining effect parameters, including grain particle area and halation strength. Click the reset icon beside **Film Defaults** to restore the complete recommendation, including the switches and modes. Applying a personal preset recalls the complete saved look. Live Preview and upstream RAW adjustments are preserved in each case.
 
 All spectral curves, development data and print calibration ship in the offline engine. DIR is managed internally by the film model. The first 56 color film and 12 color print indices remain unchanged. The eight black-and-white films use single-channel silver density; seven negative stocks can print onto Kodak 2302 or Ilford Multigrade RC Deluxe grade 2. Tri-X Reversal 7266 defaults to a direct scan. Tri-X 400 / D-76 and Ilford grade 2 are experimental source profiles; the Ilford material represents normalized black-and-white printing at fixed grade 2. Sources, licenses and model limits are in the bundled [stock changelog](../blender_raw/vendor/spektrafilm/CHANGELOG.txt).
 
@@ -58,19 +86,29 @@ The film controls also include **RGB to Raw** (Hanatos 2026, Hanatos 2025 or Mal
 
 Version 1.3 runs without a system OpenFX plugin. It bypasses old Spektrafilm OFX nodes in editable compositor groups when a file opens. Previous settings and links stay in the project. An old effect card may still appear in the stack. Leave the missing node muted so its input passes through. Inspect any linked, read-only groups in their source files.
 
-**Keep a copy of the original before saving.** To reproduce its exact look, open the original in [1.2.1](https://github.com/shawnyhu/RAW-Photo-Editor/releases/tag/v1.2.1) with the same external plugin and settings. If you saved a bypassed copy, unmute the old node in 1.2.1. To move to Lite, add **Spektrafilm Lite** at the same stage, rebuild the look and compare a test export. OFX presets, plugin-specific controls and LUT export have no automatic conversion.
+**Keep a copy of the original before saving.** To reproduce its exact look, open the original in [1.2.1](https://github.com/shawnyhu/RAW-Photo-Editor/releases/tag/v1.2.1) with the same external plugin and settings. If you saved a bypassed copy, unmute the old node in 1.2.1. To migrate, add **Film Simulation** at the same stage, rebuild the look and compare a test export. OFX presets, plugin-specific controls and LUT export have no automatic conversion.
 
 ### Other effects
 
-Open **Add Scene Effect → Adjust** to add a card for **Brightness/Contrast**, **Color Balance**, **Color Correction**, **Exposure**, **Gamma**, **Hue Correct**, **Hue/Saturation/Value**, **RGB Curves** or **Tonemap**. Edit it in the effect stack.
+Choose **Add Scene Effect → Add Photo Workflow** to set up the current photo in one step. It puts six stages at the top of the stack in this order.
 
-Add **Custom Compositor** for masks, blends and additional image inputs. Effects can be reordered and enabled separately for preview and export. Each photo keeps its own display settings.
+**Raw Reader → Raw Developer → Retouch → Transform → Film Simulation → Auto Level**
+
+Only missing cards are added, using the same defaults as adding them individually. Renamed and disabled cards count. Existing settings, preview and export switches, and the active card are preserved. If you already have several cards of one type, they stay together in their original order. Other effects, including **Custom Compositor**, follow the six stages in their previous relative order. The command leaves an already complete and ordered stack alone.
+
+Adding effects or changing their order can change the look of the photo. Use **Undo** once to restore the previous stack. If Film Simulation is missing and its renderer is unavailable, the stack stays unchanged. You can still add the other cards individually.
+
+Open **Add Scene Effect → System Effects → Adjust** for Blender’s **Brightness/Contrast**, **Color Balance**, **Color Correction**, **Exposure**, **Gamma**, **Hue Correct**, **Hue/Saturation/Value**, **RGB Curves** and **Tonemap** cards. **System Effects** also lists available asset categories such as **Camera & Lens Effects**, **Creative** and **Utilities**. The categories depend on your asset libraries.
+
+Choose **Custom Compositor** for masks, blends and additional image inputs. It provides one entry for editable groups without listing local non-asset groups again under **Unassigned**. The groups remain in your project. Blender’s regular scene menu keeps its own entries outside the photo workspace.
 
 ## Copy, save and export
 
-Right-click a source thumbnail and choose **Copy Adjustments**. Select the destination photos and choose **Paste Adjustments**. Each destination keeps its original. One Undo restores the batch.
+Right-click a source thumbnail and choose **Copy Adjustments**. Select the destination photos and choose **Paste Adjustments**. Each destination keeps its own original, even across file formats. One Undo restores the batch. To reconnect a missing file, select a single linked photo, right-click it and choose **Locate Original**.
 
-The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers decode full-resolution originals independently of preview caches.
+The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers read full-resolution originals independently of preview caches. To preserve transparency, choose a format that supports alpha and select **RGBA**.
+
+When exporting to the originals’ folder, Photo Gallery reserves the filenames of known originals, including unselected photos. For example, if the Gallery contains `chart.dng` and `chart.jpg`, exporting the DNG to JPEG there with **Batch Rename** off uses `chart-2.jpg` if available. **Overwrite Existing Files** still allows replacing other output files.
 
 **Low Memory Export** limits Blender worker threads to two. In compatible scenes that use an independent RAW Reader, it also skips the unused 3D pass. Other scenes keep their normal rendering path. It preserves dimensions, precision, effects and encoding settings. Allow extra time for large batches.
 
@@ -90,17 +128,21 @@ Keep linked originals available or enable **Embed Originals** when portability m
 
 ## Auto Level
 
-Choose **Add Scene Effect → Auto Level**, directly below **Custom Compositor**. The switch starts enabled. It finds a common RGB black and white point from the whole image arriving at this card, then maps that range to 0–1. Put it after the effects whose result you want to stretch. Changing earlier effects recalculates the range. Later effects do not affect its measurement. Copying an enabled Auto Level card to another photo adapts to that photo automatically.
+Choose **Add Scene Effect → Auto Level**. Place it after the effects whose contrast you want to adjust. **Auto** starts enabled and finds one black point and one white point across the visible RGB values entering this card. It stretches that range linearly to 0–1. The three intermediate points are evenly spaced in Auto. Earlier effects change the measurement. Later effects leave it unchanged.
 
-Automatic endpoints are constrained to the visible 0–1 range. Negative film/grain values cannot lift black; values above one cannot pull white down. This is a shared-channel contrast stretch with no percentile tail trimming. Existing beta.7 cards upgrade when the project opens. Manual endpoints can still use negative values or values above one for intentional HDR normalization or lifted blacks.
+The card shows the **input histogram**. Choose **RGB** to overlay the three channels, or **Red**, **Green** or **Blue** to inspect one channel. This choice only changes the display. **All three channels share the same five levels.** The histogram updates automatically after upstream processing finishes, including when you reopen a project.
 
-The card shows the **input histogram above the output histogram**, with black/white markers on the input. Choose **Edit Histogram** to drag either marker. Dragging turns Auto off and preserves the other endpoint. **Done** or Enter accepts the edit; Esc cancels it. In Manual, the Black Point and White Point fields also accept precise values. Turn Auto back on to resume automatic adjustment.
+The fixed marks at the top indicate the output levels. Each line connects a mark to its current input handle at the bottom. A vertical line means that level is unchanged. Drag a handle, hold **Shift** for fine control or press **Esc** to cancel the drag. Click a number below the graph to enter an exact value.
 
-The horizontal scale is linear RGB in the project's working color space. Auto scopes use 0–1, with out-of-range values counted at the display edges; manual endpoints may expand the axis. Histogram heights use a square-root display so sparse tails remain visible. Scopes show the current preview input; exports recompute Auto from their full-resolution input, so isolated extrema lost in a reduced preview can change the final endpoints. Manual endpoints remain fixed at every resolution. Alpha stays unchanged, transparent pixels are excluded from the range, and inputs with no usable visible RGB range pass through in Auto. Values beyond manually selected endpoints clip to black or white.
+**Black**, **Shadows**, **Midtones**, **Highlights** and **White** map to **0%, 25%, 50%, 75% and 100%** output, with straight lines between them. For example, setting Midtones to 0.4 maps an input of 0.4 to 0.5. The inner points stay between their neighbors. Moving either endpoint scales the three inner positions with it. Moving **Midtones** keeps Shadows at the same fraction between Black and Midtones and Highlights at the same fraction between Midtones and White. Moving **Shadows** or **Highlights** changes only that handle. Dragging and numeric entry follow the same rules.
+
+Turning **Auto** off freezes the current preview levels. Editing a value also switches to manual control. Manual levels stay fixed when you change preview resolution, copy the card or export. Turn **Auto** back on to measure each photo independently. Auto recalculates from the full-resolution input on export, so small highlights or dark details missing from a reduced preview can shift the endpoints.
+
+The histogram uses linear RGB in the project’s working color space. Its square-root height scale makes sparse tails easier to see. Auto limits the endpoints to 0–1 without trimming percentiles. Transparent pixels are excluded, alpha is preserved and Auto passes through an input with no usable range. For HDR images, you can enter a negative black point or a white point above one. Values outside the manual endpoints clip to black or white.
 
 ## Retouch
 
-Choose **Add Scene Effect → Retouch** below **Auto Level**. Set white balance and exposure first, and add any film grain after Retouch. Open **Settings** and choose **Natural Retouch** for a gentle starting point. The button sets **Skin Smoothing** to 8%, **Keep Texture** to 98%, **Blemishes** to 10%, **Fine Lines** to 4%, **Even Skin Tone** to 8% and **Dark Circles** to 10% in automatic modes. **Whitening** starts at 0% with the Natural tint. This keeps the original complexion as a starting point. Existing projects keep their slider values. Applying the preset leaves the mask intact. To start from scratch, use the reset arrow. Correction strengths start at zero.
+Choose **Add Scene Effect → Retouch**. Set white balance and exposure first, and add any film grain after Retouch. Open **Settings** and choose **Natural Retouch** for a gentle starting point. The button sets **Skin Smoothing** to 8%, **Keep Texture** to 98%, **Blemishes** to 10%, **Fine Lines** to 4%, **Even Skin Tone** to 8% and **Dark Circles** to 10% in automatic modes. **Whitening** starts at 0% with the Natural tint. This keeps the original complexion as a starting point. Existing projects keep their slider values. Applying the preset leaves the mask intact. To start from scratch, use the reset arrow. Correction strengths start at zero.
 
 With Compositor overlays enabled, the bar above **Retouch** shows the same status as the bottom of **Settings**. Yellow means queued, blue means detecting skin, green means detection finished and red indicates an error. A green bar can report no skin or no face. Gray indicates an idle node, a missing input, a pending RAW preview or **Color Range**. Right-click the node and open **Preview Status** for the full message. Changing sliders reuses the mask, so the status can stay green while Blender updates the image. Downstream **Spektrafilm** has its own **Live Preview** switch and status.
 

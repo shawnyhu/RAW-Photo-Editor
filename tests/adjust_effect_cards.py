@@ -48,28 +48,33 @@ class MenuLayout:
 def menus():
     assert bpy.types.Node.bl_rna_get_subclass_py('BlenderPhotoSpektrafilmOFX') is None
     assert 'spektrafilm_ofx_path' not in gallery.BR_GalleryPreferences.bl_rna.properties
-    assert film_node.BR_NODE_spektrafilm.bl_label == 'Spektrafilm Lite'
+    assert film_node.BR_NODE_spektrafilm.bl_label == 'Film Simulation'
     # A GPU is only needed to render. Exercise the compositor menu even on headless runners.
     fake = SimpleNamespace(layout=MenuLayout())
     with patch.object(compositor.spektrafilm_engine, 'backend_error', return_value=''):
         compositor._add_node_menu(fake, SimpleNamespace(space_data=SimpleNamespace(tree_type='CompositorNodeTree')))
-    assert [(op.text, op.type) for op in fake.layout.items if 'Spektrafilm' in op.text] == [
-        ('Spektrafilm Lite', film_node.FILM_TYPE)]
+    assert [(op.type, op.text) for op in fake.layout.items] == [
+        (kind, label) for kind, label in native_effects._PHOTO_ENTRIES if kind != native_effects.CUSTOM_TYPE]
     menu = bpy.types.SCENE_MT_add_compositor_effect
     assert native_effects._add_menu in menu.draw._draw_funcs
     fake = SimpleNamespace(layout=MenuLayout())
     native_effects._add_menu(fake, SimpleNamespace(workspace={}, scene={compositor.STUDIO_TAG: True}))
+    photo_labels = ['Raw Reader', 'Raw Developer', 'Retouch', 'Transform', 'Film Simulation',
+                    'Auto Level', 'Custom Compositor']
     assert [getattr(item, 'text', item) for item in fake.layout.items] == [
-        'Search...', '|', 'BR_MT_adjust_effects', 'SCENE_MT_add_compositor_effect_root_catalogs',
-        '|', 'Spektrafilm Lite', '|', 'Raw Reader', 'Raw Developer',
-        'Crop & Perspective', 'Custom Compositor', 'Auto Level', 'Retouch']
-    photo_items = fake.layout.items[-2:]
+        'Search...', '|', 'BR_MT_system_effects', '|', 'Add Photo Workflow', '|', *photo_labels]
+    assert fake.layout.items[4].operator == 'blender_raw.add_photo_workflow'
+    photo_items = [item for item in fake.layout.items if getattr(item, 'kind', '') in adjust_effects.PHOTO_NODES]
     assert fake.layout.items[0].menu_idname == menu.__name__
     fake.layout = MenuLayout()
+    native_effects.BR_MT_system_effects.draw(fake, bpy.context)
+    assert fake.layout.items == ['BR_MT_adjust_effects', 'SCENE_MT_add_compositor_effect_root_catalogs']
+    fake.layout = MenuLayout()
     native_effects._add_menu(fake, SimpleNamespace(workspace={}, scene={}))
-    assert 'Scene Effect' in [getattr(item, 'text', item) for item in fake.layout.items]
-    assert [op.kind for op in fake.layout.items if 'Spektrafilm' in getattr(op, 'text', '')] == [film_node.FILM_TYPE]
-    assert fake.layout.items[-2:] == photo_items
+    assert [getattr(item, 'text', item) for item in fake.layout.items] == [
+        'Search...', '|', 'SCENE_MT_add_compositor_effect_root_catalogs', '|', 'Scene Effect',
+        '|', 'BR_MT_adjust_effects', *photo_labels]
+    assert [(op.kind, op.text) for op in fake.layout.items[-len(photo_labels):]] == list(native_effects._PHOTO_ENTRIES)
     fake.layout = MenuLayout()
     native_effects.BR_MT_adjust_effects.draw(fake, None)
     items = fake.layout.items
@@ -95,6 +100,8 @@ def run(folder):
     target.name = target.uid = 'Target'
     scene = compositor.ensure_photo_scene(context, source)
     with context.temp_override(scene=scene):
+        transform = native_effects.create_effect(scene, native_effects.crop_node.TYPE)
+        assert transform.name == 'Transform' and native_effects.effect_node(transform).name == transform.name
         for op in items:
             assert op.operator == 'blender_raw.add_native_effect'
             assert bpy.ops.blender_raw.add_native_effect(kind=op.kind) == {'FINISHED'}
@@ -168,6 +175,15 @@ def run_window():
         bl_label = 'Adjust test'
 
         def draw(self, context):
+            if not seen.get('menus_checked'):
+                before = (context.window, context.screen, context.area, context.region, context.scene)
+                native_effects.BR_MT_system_effects.draw(self, context)
+                seen['photo'] = str(self.layout.introspect())
+                seen['restored'] = before == (context.window, context.screen, context.area,
+                                              context.region, context.scene)
+                native_effects._menu_original_draw(self, context)
+                seen['regular'] = str(self.layout.introspect())
+                return
             # Exercise the production Settings body in a real panel. Native
             # instance disclosure triangles keep their own per-region state.
             effect = context.scene.compositor_effects.active
@@ -183,6 +199,26 @@ def run_window():
         area.type = 'PROPERTIES'
         area.spaces.active.context = 'COMPOSITOR'
         window.scene[compositor.STUDIO_TAG] = True
+        # Exercise the native C++ catalogs including a local classified asset
+        # and a non-asset that would create the redundant Unassigned entry.
+        non_asset = bpy.data.node_groups.new('Compositing Nodetree', 'CompositorNodeTree')
+        non_asset.allow_usage_in_scene_compositor_effect = True
+        asset = bpy.data.node_groups.new('Local utility', 'CompositorNodeTree')
+        asset.allow_usage_in_scene_compositor_effect = True
+        asset.asset_mark()
+        asset.asset_data.catalog_id = 'd45c1e49-afbc-446f-a4c8-b07c95404d1f'  # Compositing/Utilities
+        labels = ('Adjust', 'Camera & Lens Effects', 'Creative', 'Utilities')
+        for _ in range(40):
+            area.tag_redraw()
+            yield
+            if all(label in seen.get('photo', '') for label in labels):
+                break
+        assert all(label in seen['photo'] for label in labels), seen
+        assert 'Unassigned' not in seen['photo'] and 'Unassigned' in seen['regular'], seen
+        assert seen['restored'] and non_asset.allow_usage_in_scene_compositor_effect and asset.asset_data
+        seen['menus_checked'] = True
+        print('SYSTEM_EFFECTS_UI_PASS', flush=True)
+
         expected = (('CompositorNodeBrightContrast', 'Contrast'), ('CompositorNodeColorBalance', 'Lift'),
                     ('CompositorNodeColorCorrection', 'Master'), ('CompositorNodeExposure', 'Exposure'),
                     ('ShaderNodeGamma', 'Gamma'), ('CompositorNodeHueCorrect', 'Edit Curve Map'),

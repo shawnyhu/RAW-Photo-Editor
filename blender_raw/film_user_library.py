@@ -62,7 +62,7 @@ def _read(path):
         doc = json.load(stream)
     if (not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1
             or not isinstance(doc.get("settings"), dict)):
-        raise ValueError("Unsupported Spektrafilm Lite user preset")
+        raise ValueError("Unsupported Film Simulation user preset")
     return _name(doc.get("name")), doc["settings"]
 
 
@@ -85,7 +85,7 @@ def _write(preset_id, name, settings):
     if any(other != preset_id and label.casefold() == name.casefold() for other, label in list_presets()):
         raise ValueError("A preset with this name already exists")
     if not isinstance(settings, dict):
-        raise ValueError("Expected a dictionary of Spektrafilm Lite settings")
+        raise ValueError("Expected a dictionary of Film Simulation settings")
     doc = {"version": 1, "name": name, "settings": settings}
     data = json.dumps(doc, ensure_ascii=False, indent=2, allow_nan=False)
     path = _path(preset_id)

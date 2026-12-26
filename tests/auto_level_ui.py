@@ -5,6 +5,7 @@ blender --enable-event-simulate --factory-startup --offline-mode -P tests/auto_l
 Installed copy: omit --factory-startup and append -- --installed.
 """
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import os
 import sys
 import time
@@ -83,7 +84,9 @@ def run():
     for _ in range(4):yield
     helpers=runpy.run_path(str(Path(__file__).with_name('auto_level.py')),run_name='levels_helpers')
     yield from helpers['viewer_pixels_matches'](scene,helpers['reference'](pixels))
-    yield from click(window,area.x+48,window.height-236)
+    scale = bpy.context.preferences.system.ui_scale
+    top = area.y+area.height
+    yield from click(window,area.x+35*scale,top-165*scale)
     for _ in range(20):
         area.tag_redraw();yield
         if ui._cache.get(ui.key(target)) and ui._cache[ui.key(target)].sample:
@@ -92,6 +95,29 @@ def run():
     assert ui._cache[ui.key(target)].sample.low==float(np.float32(.12))
     for _ in range(5):yield
     shot('01-card-auto')
+    # Simulate an initial read delayed by a busy compositor past the old
+    # interest timeout, followed by one temporary file access error.
+    ident=ui.key(target)
+    ui._cache.pop(ident)
+    ui._interests[ident]=(scene.name,target.id_data.name,target.name,time.monotonic()-4.)
+    capture=levels.capture
+    attempts=[]
+    def interrupted(*args):
+        attempts.append(time.monotonic())
+        if len(attempts)==1:
+            raise OSError('Temporary input failure')
+        return capture(*args)
+    levels.capture=interrupted
+    try:
+        for _ in range(50):
+            yield
+            entry=ui._cache.get(ident)
+            if entry and entry.sample:
+                break
+        assert len(attempts)==2 and entry.sample.low==float(np.float32(.12))
+        print('PASS delayed histogram retries a transient read without user action',flush=True)
+    finally:
+        levels.capture=capture
     # An in-place image edit must invalidate a previously stable scope. Once
     # updated, an idle card must not keep capturing its whole input every tick.
     calls=[]
@@ -155,57 +181,113 @@ def run():
             break
     with bpy.context.temp_override(window=window,area=area,region=region):
         bpy.ops.ed.undo_push(message='Levels UI fixture')
-    # Enter from the actual card button while a different card is active.
-    yield from click(window,area.x+125,window.height-550)
-    for _ in range(4):yield
-    assert ui._active and target.auto_level
-    shot('02-histogram-auto')
-    g=ui._active.geometry
-    x,y,w,h=g['input']
-    # Start precisely on the computed black marker, then drag along the input histogram.
-    yield from event(window,'MOUSEMOVE','NOTHING',region.x+x+.12*w,region.y+y-5)
-    yield from event(window,'LEFTMOUSE','PRESS',region.x+x+.12*w,region.y+y-5)
-    yield from event(window,'MOUSEMOVE','NOTHING',region.x+x+.22*w,region.y+y-5)
-    yield from event(window,'LEFTMOUSE','RELEASE',region.x+x+.22*w,region.y+y-5)
-    assert not target.auto_level and abs(target.black_point-.22)<.01
+    # The card is deliberately not the active effect. Drag each native handle
+    # without opening an editor, using the factory workspace's control rows.
+    chart_width=min(480.,max(128.,region.width/scale-37.))
+    w=(chart_width-7.)*15/16*scale
+    x=region.x+(region.width-w)/2
+    y=top-(214+chart_width/2)*scale
+    ax,ay=region.x+.78*region.width,top-194*scale
+    first_name=first.name
+    baseline=np.linspace(.12,.58,5)
+    np.testing.assert_allclose([getattr(target,p) for p in ui._FIELDS],baseline,atol=1.e-6)
+
+    def drag(start,end,cancel=False):
+        yield from event(window,'MOUSEMOVE','NOTHING',x+start*w,y)
+        yield from event(window,'LEFTMOUSE','PRESS',x+start*w,y)
+        assert ui._dragging==ui.key(target),(start,x+start*w,y,ui._dragging)
+        yield from event(window,'MOUSEMOVE','NOTHING',x+end*w,y)
+        if cancel:
+            yield from event(window,'ESC','PRESS',x+end*w,y)
+            yield from event(window,'ESC','RELEASE',x+end*w,y)
+        yield from event(window,'LEFTMOUSE','RELEASE',x+end*w,y)
+        assert ui._dragging is None
+
+    yield from drag(.12,.22,cancel=True)
+    assert target.auto_level and target.black_point==0 and target.white_point==1
+    yield from drag(.12,.22)
+    assert not target.auto_level and abs(target.black_point-.22)<.01,levels.handles(target)
     assert abs(target.white_point-.58)<1e-5
     assert other.auto_level and other.black_point==0 and other.white_point==1
     assert scene.compositor_effects.active==second
-    shot('03-histogram-manual')
-    # Auto ON immediately restores the dynamically measured markers.
-    ax,ay,aw,ah=g['auto']
-    yield from click(window,region.x+ax+aw/2,region.y+ay+ah/2)
-    assert target.auto_level
-    # Toggle back to manual retains the measured input endpoints.
-    yield from click(window,region.x+ax+aw/2,region.y+ay+ah/2)
-    assert not target.auto_level and abs(target.black_point-.12)<1e-5 and abs(target.white_point-.58)<1e-5
-    # Esc rolls this whole interaction back, including mode.
-    yield from event(window,'ESC','PRESS')
-    yield from event(window,'ESC','RELEASE')
-    assert ui._active is None and target.auto_level and target.black_point==0 and target.white_point==1
-    with bpy.context.temp_override(window=window,area=area,region=region):
-        bpy.ops.blender_raw.edit_levels('INVOKE_DEFAULT',tree_name=target.id_data.name,node_name=target.name)
-    yield;yield
-    g=ui._active.geometry;x,y,w,h=g['input']
-    yield from event(window,'LEFTMOUSE','PRESS',region.x+x+.58*w,region.y+y-5)
-    yield from event(window,'MOUSEMOVE','NOTHING',region.x+x+.72*w,region.y+y-5)
-    yield from event(window,'LEFTMOUSE','RELEASE',region.x+x+.72*w,region.y+y-5)
-    assert not target.auto_level and abs(target.white_point-.72)<.01
-    dx,dy,dw,dh=g['done']
-    yield from click(window,region.x+dx+dw/2,region.y+dy+dh/2)
-    assert ui._active is None and not target.auto_level
-    shot('04-card-manual')
-    first_name=first.name
+    shot('02-black')
     with bpy.context.temp_override(window=window,area=area,region=region):
         assert bpy.ops.ed.undo()=={'FINISHED'}
-    # Undo replaces RNA; locate the target again.
     target=effects.effect_node(window.scene.compositor_effects[first_name])
     assert target.auto_level
-    print('PASS native Levels card, real black/white drags, Auto toggle, explicit target, cancel and Undo',flush=True)
+    for _ in range(35):
+        area.tag_redraw()
+        yield
+        entry=ui._cache.get(ui.key(target))
+        if entry and entry.sample and not entry.dirty:
+            break
+    yield from drag(.58,.72)
+    assert not target.auto_level and abs(target.white_point-.72)<.01
+    yield from click(window,ax,ay)
+    assert target.auto_level
+    yield from click(window,ax,ay)
+    assert not target.auto_level
+    np.testing.assert_allclose(levels.handles(target),baseline,atol=1.e-6)
+    def with_midpoint(values, middle):
+        black,shadow,previous,highlight,white=values
+        return (black,np.interp(shadow,[black,previous],[black,middle]),
+                middle,np.interp(highlight,[previous,white],[middle,white]),white)
+
+    for i, end in ((1,.20),(2,.39),(3,.51)):
+        before=np.asarray(levels.handles(target))
+        yield from drag(before[i],end)
+        actual=levels.handles(target)
+        assert abs(actual[i]-end)<.006
+        if i==2:
+            np.testing.assert_allclose(actual,with_midpoint(before,actual[2]),atol=1.e-6)
+        else:
+            before[i]=actual[i]
+            np.testing.assert_allclose(actual,before,atol=1.e-6)
+    shot('03-handles')
+    before=levels.handles(target)
+    yield from drag(before[2],.33,cancel=True)
+    np.testing.assert_array_equal(levels.handles(target),before)
+    # Type a precise value in the native middle field on the row below.
+    fx,fy=region.x+region.width/2,y-37*scale
+    yield from click(window,fx,fy)
+    for kind,char in zip(('PERIOD','THREE','SIX','FIVE'),'.365'):
+        window.event_simulate(type=kind,value='PRESS',x=round(fx),y=round(fy),unicode=char)
+        window.event_simulate(type=kind,value='RELEASE',x=round(fx),y=round(fy))
+        yield
+    yield from event(window,'RET','PRESS',fx,fy)
+    yield from event(window,'RET','RELEASE',fx,fy)
+    assert abs(target.level_midtones-.365)<1.e-6,levels.handles(target)
+    np.testing.assert_allclose(levels.handles(target),with_midpoint(before,.365),atol=1.e-6)
+    shot('04-numeric-entry')
+    # Switching back to Auto always restores the original two-point graph.
+    yield from click(window,ax,ay)
+    assert target.auto_level
+    np.testing.assert_allclose([getattr(target,p) for p in ui._FIELDS],baseline,atol=1.e-6)
+    target.level_midtones=.32
+    assert not target.auto_level
+    np.testing.assert_allclose(levels.handles(target),with_midpoint(baseline,.32),atol=1.e-6)
+    print('PASS inline Levels card, five drags, numeric entry, Auto toggle, explicit target, cancel and Undo',flush=True)
+    # Loading a .blend clears non-persistent timers. An open Levels card
+    # must resume without clicking, editing or manually calling refresh.
+    with TemporaryDirectory(prefix='levels-reopened-') as folder:
+        filepath=str(Path(folder)/'levels.blend')
+        assert bpy.ops.wm.save_as_mainfile(filepath=filepath)=={'FINISHED'}
+        assert bpy.ops.wm.open_mainfile(filepath=filepath)=={'FINISHED'}
+        yield
+        assert bpy.app.timers.is_registered(ui._tick)
+        window=bpy.context.window_manager.windows[0]
+        target=effects.effect_node(window.scene.compositor_effects[first_name])
+        for _ in range(45):
+            yield
+            entry=ui._cache.get(ui.key(target))
+            if entry and entry.sample:
+                break
+        assert entry and entry.sample and abs(entry.sample.low-.12)<1.e-5
+        print('PASS automatic scope resumes after reopening the saved project',flush=True)
 
 
 steps=run()
-deadline=time.monotonic()+90
+deadline=time.monotonic()+180
 
 
 def tick():
@@ -220,4 +302,4 @@ def tick():
     return None
 
 
-bpy.app.timers.register(tick,first_interval=.5)
+bpy.app.timers.register(tick,first_interval=.5,persistent=True)

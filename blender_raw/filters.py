@@ -6,11 +6,15 @@ from pathlib import Path
 
 import bpy
 from bpy.app.handlers import persistent
+from . import raster
 
 
 RAW_SUFFIXES = frozenset("dng nef nrw arw sr2 srf cr2 cr3 crw raf rw2 orf ori pef 3fr fff iiq mos mef erf x3f rwl mrw dcr kdc raw srw".split())
+IMAGE_SUFFIXES = frozenset(ext[1:] for ext in raster.EXTENSIONS)
+PHOTO_SUFFIXES = RAW_SUFFIXES | IMAGE_SUFFIXES
+# Blender saves the enum index. Append formats to preserve saved RAW filters.
 FORMAT_ITEMS = [("ALL", "All Formats", "Show all original file formats")] + [
-    (ext.upper(), ext.upper(), f"Show .{ext} originals") for ext in sorted(RAW_SUFFIXES)
+    (ext.upper(), ext.upper(), f"Show .{ext} originals") for ext in sorted(RAW_SUFFIXES) + sorted(IMAGE_SUFFIXES)
 ]
 _pending = deque()
 

@@ -130,9 +130,9 @@ def test():
     a.grain = True
     a.grainAmount = .37
     a.halationStrength = (.01, .02, .03)
-    b.scannerEnabled = True
-    b.show_scanner = True
-    assert not b.grain and not a.scannerEnabled
+    b.cameraDiffusionEnabled = True
+    b.show_camera = True
+    assert not b.grain and not a.cameraDiffusionEnabled
     assert b.grainAmount != a.grainAmount
     # Section state and settings belong to the node and survive .blend storage.
     with tempfile.TemporaryDirectory(prefix='native-film-panels-') as directory:
@@ -145,7 +145,7 @@ def test():
                     for tree in target.node_groups]
         assert [film_node.recipe(n) for n in restored] == [film_node.recipe(a), film_node.recipe(b)]
         assert [tuple(getattr(n, 'show_' + key) for key, *_ in film_node.FLOW_SECTIONS) for n in restored] == [
-            (True, True, True, True), (False, False, False, True)]
+            (True, True, True), (False, False, True)]
     # Node drawing runs through a canvas-safe fallback, including all expanded
     # controls, rather than calling region-wide panels from an inline node.
     viewer = next(area for area in window.screen.areas if area.type == 'IMAGE_EDITOR')

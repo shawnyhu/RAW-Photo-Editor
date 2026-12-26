@@ -8,8 +8,8 @@ from bpy_extras.io_utils import ImportHelper
 from . import catalog, compositor, filters, import_preview, jobs, naming
 
 
-RAW_SUFFIXES = filters.RAW_SUFFIXES
-RAW_FILTER = ";".join("*." + ext for ext in sorted(RAW_SUFFIXES))
+PHOTO_SUFFIXES = filters.PHOTO_SUFFIXES
+PHOTO_FILTER = ";".join("*." + ext for ext in sorted(PHOTO_SUFFIXES))
 
 
 def _selected(context):
@@ -18,12 +18,12 @@ def _selected(context):
 
 class BR_OT_import_photos(bpy.types.Operator, ImportHelper):
     bl_idname = "blender_raw.import_photos"
-    bl_label = "Import RAW Photos"
-    bl_description = "Add camera originals to Photo Gallery"
+    bl_label = "Import Photos"
+    bl_description = "Add RAW and standard image files to Photo Gallery"
     bl_options = {"REGISTER", "UNDO"}
     files: CollectionProperty(type=bpy.types.OperatorFileListElement, options={"HIDDEN", "SKIP_SAVE"})
     directory: StringProperty(subtype="DIR_PATH")
-    filter_glob: StringProperty(default=RAW_FILTER, options={"HIDDEN"})
+    filter_glob: StringProperty(default=PHOTO_FILTER, options={"HIDDEN"})
     pack: BoolProperty(name="Embed Originals", description="Store the original file bytes inside the Blender project")
 
     def invoke(self, context, event):
@@ -45,15 +45,15 @@ class BR_OT_import_photos(bpy.types.Operator, ImportHelper):
         if not paths and self.filepath:
             paths = [catalog.resolved(self.filepath)]
         if not paths:
-            self.report({"ERROR"}, "Choose at least one RAW file")
+            self.report({"ERROR"}, "Choose at least one photo")
             return {"CANCELLED"}
         added = existing = 0
         errors = []
         path_index = catalog.photo_path_index(catalog.library(context).photos) if len(paths) > 1 else None
         for path in paths:
             try:
-                if path.suffix.lower().lstrip(".") not in RAW_SUFFIXES:
-                    raise ValueError(f"Unrecognized RAW extension: {path.suffix}")
+                if path.suffix.lower().lstrip(".") not in PHOTO_SUFFIXES:
+                    raise ValueError(f"Unsupported photo extension: {path.suffix}")
                 photo, new = catalog.add_photo(context, path, self.pack, path_index=path_index)
                 compositor.ensure_photo_scene(context, photo)
                 jobs.thumbnail_later(photo)
@@ -127,13 +127,13 @@ class BR_OT_relink_photo(bpy.types.Operator, ImportHelper):
     bl_label = "Locate Original"
     bl_options = {"REGISTER", "UNDO"}
     uid: StringProperty(options={"HIDDEN"})
-    filter_glob: StringProperty(default=RAW_FILTER, options={"HIDDEN"})
+    filter_glob: StringProperty(default=PHOTO_FILTER, options={"HIDDEN"})
 
     def execute(self, context):
         photo = catalog.lookup_photo(context.scene, self.uid)
         path = catalog.resolved(self.filepath)
-        if not photo or not path.is_file() or path.suffix.lower().lstrip(".") not in RAW_SUFFIXES:
-            self.report({"ERROR"}, "Choose an existing RAW file")
+        if not photo or not path.is_file() or path.suffix.lower().lstrip(".") not in PHOTO_SUFFIXES:
+            self.report({"ERROR"}, "Choose an existing photo file")
             return {"CANCELLED"}
         if photo.packed:
             self.report({"ERROR"}, "This original is already embedded")

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""White-balanced camera RGB to scene-linear Rec.709 through an ICC input profile."""
+"""Convert camera RGB and profiled raster samples to scene-linear Rec.709."""
 from contextlib import contextmanager, ExitStack
 import ctypes as ct
 from functools import lru_cache
@@ -9,7 +9,8 @@ import sys
 import numpy as np
 
 
-# Little CMS pixel format constants from lcms2.h (interleaved, 3-channel float32).
+# Little CMS pixel format constants from lcms2.h (interleaved float32).
+_GRAY_FLOAT = (1 << 22) | (3 << 16) | (1 << 3) | 4
 _RGB_FLOAT = (1 << 22) | (4 << 16) | (3 << 3) | 4
 _XYZ_FLOAT = (1 << 22) | (9 << 16) | (3 << 3) | 4
 _RELATIVE_COLORIMETRIC = 1
@@ -34,6 +35,10 @@ def _library():
         lib = ct.CDLL(str(Path(__file__).parent / 'vendor' / 'lcms2' / filename))
     except OSError as exc:
         raise ValueError("Could not load the bundled Little CMS color engine") from exc
+    return _configure_library(lib)
+
+
+def _configure_library(lib):
     ptr, uint = ct.c_void_p, ct.c_uint32
     for name, result, args in (
         ('cmsOpenProfileFromMem', ptr, (ptr, uint)),
@@ -65,13 +70,8 @@ def _profile_data(path):
 
 
 @contextmanager
-def open_transform(path):
-    """Yield an RGB-array transform. Input is normalized, white-balanced camera RGB.
-
-    Supply a camera profile authored for this linear RAW input encoding. The
-    relative-colorimetric input transform may contain an A2B LUT or matrix/TRCs.
-    """
-    profile_data = _profile_data(path)
+def _open_profile(profile_data, *, gray=False):
+    """Convert normalized profile samples to scene-linear Rec.709, without clipping."""
     lib = _library()
     with ExitStack() as cleanup:
         profile = lib.cmsOpenProfileFromMem(profile_data, len(profile_data))
@@ -82,12 +82,31 @@ def open_transform(path):
         if not xyz:
             raise ValueError("Little CMS could not create its XYZ working profile")
         cleanup.callback(lib.cmsCloseProfile, xyz)
-        transform = lib.cmsCreateTransform(profile, _RGB_FLOAT, xyz, _XYZ_FLOAT,
+        transform = lib.cmsCreateTransform(profile, _GRAY_FLOAT if gray else _RGB_FLOAT, xyz, _XYZ_FLOAT,
                                            _RELATIVE_COLORIMETRIC, _NO_OPTIMIZE)
         if not transform:
-            raise ValueError("The camera ICC has no usable RGB input transform")
+            raise ValueError("The ICC profile has no usable input transform")
         cleanup.callback(lib.cmsDeleteTransform, transform)
 
+        def convert(samples):
+            samples = np.ascontiguousarray(samples, dtype=np.float32)
+            if samples.shape[-1] != (1 if gray else 3):
+                raise ValueError("Image channels do not match the ICC profile")
+            pcs = np.empty((*samples.shape[:-1], 3), dtype=np.float32)
+            lib.cmsDoTransform(transform, samples.ctypes.data, pcs.ctypes.data, pcs.size // 3)
+            return pcs @ _PCS_TO_709.T
+
+        yield convert
+
+
+@contextmanager
+def open_transform(path):
+    """Yield an RGB-array transform. Input is normalized, white-balanced camera RGB.
+
+    Supply a camera profile authored for this linear RAW input encoding. The
+    relative-colorimetric input transform may contain an A2B LUT or matrix/TRCs.
+    """
+    with _open_profile(_profile_data(path)) as convert:
         def apply(camera_rgb):
             # Camera ICCs define RGB inside the unit cube. Preserve values above
             # sensor white by mapping chromaticity at the boundary and restoring
@@ -98,9 +117,6 @@ def open_transform(path):
             offset = np.minimum(samples.min(axis=-1, keepdims=True), 0)
             nonnegative = samples - offset
             scale = np.maximum(nonnegative.max(axis=-1, keepdims=True), 1)
-            bounded = np.ascontiguousarray(nonnegative / scale)
-            pcs = np.empty_like(bounded)
-            lib.cmsDoTransform(transform, bounded.ctypes.data, pcs.ctypes.data, bounded.size // 3)
-            return (pcs @ _PCS_TO_709.T) * scale + offset
+            return convert(nonnegative / scale) * scale + offset
 
         yield apply

@@ -5,7 +5,7 @@ from contextlib import ExitStack
 
 import bpy
 from bpy.app.handlers import persistent
-from bpy.props import StringProperty
+from bpy.props import EnumProperty, StringProperty
 import gpu
 from gpu_extras.batch import batch_for_shader
 import numpy as np
@@ -15,7 +15,14 @@ from . import crop_node, crop_geometry as geom, crop_detect
 _active = None
 
 
-def detection(image, direction='BOTH'):
+def oriented_pixels(pixels, orientation):
+    # Blender image rows start at the bottom, so positive k turns clockwise.
+    if orientation >= 4:
+        pixels = pixels[:, ::-1]
+    return np.rot90(pixels, orientation % 4)
+
+
+def detection(image, direction='BOTH', orientation=0):
     # Blender image copies need not preserve an unsaved buffer. Sample the actual input.
     w,h = image.size
     scale = min(1.,512/max(w,h))
@@ -24,7 +31,7 @@ def detection(image, direction='BOTH'):
         small = image.copy()
         try:
             small.scale(sw,sh)
-            return detection(small, direction)
+            return detection(small, direction, orientation)
         finally:
             bpy.data.images.remove(small)
     data = np.empty(w*h*image.channels,dtype=np.float32)
@@ -34,7 +41,8 @@ def detection(image, direction='BOTH'):
     iy = np.minimum(h-1, ((np.arange(sh)+.5)*h/sh).astype(int))
     rgb = pixels[iy[:,None],ix]
     gray = rgb[:,:,:3] @ np.array((.2126,.7152,.0722),dtype=np.float32) if image.channels>=3 else rgb[:,:,0]
-    return crop_detect.detect(gray, direction)
+    # Rotate the small luminance sample only. Auto Detect needs no full-size copy.
+    return crop_detect.detect(oriented_pixels(gray, orientation), direction)
 
 
 def draw_overlay():
@@ -79,9 +87,63 @@ def stop(*_args):
         _active.cancel(None)
 
 
+class BR_OT_orient(bpy.types.Operator):
+    bl_idname = 'blender_raw.orient'
+    bl_label = 'Transform'
+    bl_options = {'UNDO', 'INTERNAL'}
+    tree_name: StringProperty(options={'HIDDEN'})
+    node_name: StringProperty(options={'HIDDEN'})
+    action: EnumProperty(items=[(key, *labels) for key, labels in crop_node.ORIENT_LABELS.items()])
+
+    @classmethod
+    def description(cls, context, properties):
+        return crop_node.ORIENT_LABELS[properties.action][1]
+
+    def execute(self, context):
+        tree = bpy.data.node_groups.get(self.tree_name)
+        node = tree.nodes.get(self.node_name) if tree and tree.is_editable else None
+        if not node or node.bl_idname != crop_node.TYPE:
+            return {'CANCELLED'}
+        stop()
+        try:
+            p = geom.reorient(crop_node.parameters(node), self.action)
+            crop_node.apply(node, context, p, node.reference_aspect)
+            if self.action in {'CW', 'CCW'}:
+                node.edit_direction = geom.swap_direction(node.edit_direction)
+        except ValueError as exc:
+            self.report({'WARNING'}, str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+def oriented_image(source, orientation, resources):
+    """Match the working UV axes for guide detection and editing. Never edit the input."""
+    if not orientation:
+        return source
+    w, h = source.size
+    data = np.empty(w*h*source.channels, dtype=np.float32)
+    source.pixels.foreach_get(data)
+    pixels = oriented_pixels(data.reshape(h, w, source.channels), orientation)
+    h, w = pixels.shape[:2]
+    if source.channels != 4:
+        rgba = np.ones((h, w, 4), dtype=np.float32)
+        rgba[:, :, :3] = pixels[:, :, :3] if source.channels == 3 else pixels[:, :, :1]
+        if source.channels == 2:
+            rgba[:, :, 3] = pixels[:, :, 1]
+        pixels = rgba
+    flat = pixels.ravel()
+    del pixels, data
+    image = bpy.data.images.new('.Transform Reference', width=w, height=h, alpha=True, float_buffer=True)
+    resources.callback(bpy.data.images.remove, image)
+    image.use_view_as_render = source.use_view_as_render
+    image.pixels.foreach_set(flat)
+    image.update()
+    return image
+
+
 class BR_OT_edit_crop(bpy.types.Operator):
     bl_idname = 'blender_raw.edit_crop'
-    bl_label = 'Edit Crop & Perspective'
+    bl_label = 'Edit Transform'
     bl_options = {'UNDO','BLOCKING'}
     tree_name: StringProperty(options={'HIDDEN'})
     node_name: StringProperty(options={'HIDDEN'})
@@ -112,14 +174,19 @@ class BR_OT_edit_crop(bpy.types.Operator):
         self.original_type = None
         self.handle = None
         try:
-            self.image = self.resources.enter_context(crop_node.reference(context.scene,self.node))
-            self.aspect = self.image.size[0]/self.image.size[1]
+            inputs = self.resources.enter_context(ExitStack())
+            source = inputs.enter_context(crop_node.reference(context.scene,self.node))
+            self.source_aspect = source.size[0]/source.size[1]
             if self.action=='AUTO':
-                self.p.update(guides=detection(self.image,self.p.get('direction','BOTH')),mode='AUTO')
-                crop_node.apply(self.node,context,self.p,self.aspect)
+                self.p.update(guides=detection(source, self.p['direction'], self.p['orientation']), mode='AUTO')
+                crop_node.apply(self.node,context,self.p,self.source_aspect)
                 self.resources.close()
                 self.report({'INFO'},'Guides applied. Use Edit Guides to refine them')
                 return {'FINISHED'}
+            self.image = oriented_image(source, self.p['orientation'], self.resources)
+            if self.image != source:
+                inputs.close()  # Release the unrotated capture before opening the editor.
+            self.aspect = self.image.size[0]/self.image.size[1]
             areas = [a for a in context.screen.areas if a.type=='IMAGE_EDITOR']
             if areas:
                 self.area = max(areas,key=lambda a:a.width*a.height)
@@ -159,9 +226,9 @@ class BR_OT_edit_crop(bpy.types.Operator):
             self.area.tag_redraw()
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
-        except (RuntimeError, ValueError, OSError, ZeroDivisionError) as exc:
+        except (RuntimeError, ValueError, OSError, ZeroDivisionError, MemoryError) as exc:
             self.cancel(context)
-            self.report({'WARNING'},str(exc))
+            self.report({'WARNING'},str(exc) or 'Could not open the editor. Try a smaller preview size')
             return {'CANCELLED'}
 
     def cancel(self, context):
@@ -246,7 +313,7 @@ class BR_OT_edit_crop(bpy.types.Operator):
                 self.cancel(context)
                 return {'CANCELLED'}
             if event.type in {'RET','NUMPAD_ENTER'} and event.value=='PRESS':
-                crop_node.apply(self.node,context,self.p,self.aspect)
+                crop_node.apply(self.node,context,self.p,self.source_aspect)
                 self.cancel(context)
                 return {'FINISHED'}
             if self.action=='CROP' and event.type in {'LEFT_BRACKET','RIGHT_BRACKET'} and event.value=='PRESS':
@@ -282,6 +349,7 @@ class BR_OT_edit_crop(bpy.types.Operator):
 
 def register():
     bpy.utils.register_class(crop_node.BR_NODE_crop)
+    bpy.utils.register_class(BR_OT_orient)
     bpy.utils.register_class(BR_OT_edit_crop)
     for handlers in (bpy.app.handlers.load_pre,bpy.app.handlers.undo_pre,bpy.app.handlers.redo_pre):
         handlers.append(stop)
@@ -292,4 +360,5 @@ def unregister():
     for handlers in (bpy.app.handlers.load_pre,bpy.app.handlers.undo_pre,bpy.app.handlers.redo_pre):
         handlers.remove(stop)
     bpy.utils.unregister_class(BR_OT_edit_crop)
+    bpy.utils.unregister_class(BR_OT_orient)
     bpy.utils.unregister_class(crop_node.BR_NODE_crop)

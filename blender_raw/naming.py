@@ -6,15 +6,36 @@ import ntpath
 import os
 from pathlib import Path
 import re
+from unicodedata import normalize
 
 import bpy
 from .catalog import original_filename
 
 
+def _name_key(name):
+    return normalize("NFC", str(name)).casefold()
+
+
+def _original_names(lib, directory):
+    """Reserve originals, including unselected photos and embedded originals' paths."""
+    target = _name_key(directory.resolve())
+    names = set()
+    parents = {}
+    for photo in lib.photos:
+        for path in (photo.filepath, photo.source_absolute):
+            if path:
+                source = Path(bpy.path.abspath(path))
+                if source.parent not in parents:
+                    parents[source.parent] = _name_key(source.parent.resolve())
+                if parents[source.parent] == target:
+                    names.add(_name_key(source.name))
+    return names
+
+
 def export_items(photos, directory, ext, lib):
     """Resolve collisions in Gallery order, using identical names for preview and export."""
     project = Path(bpy.data.filepath).stem or "Untitled"
-    used = set()
+    used = _original_names(lib, directory) if lib.overwrite_exports else set()
     next_suffix = {}
     items = []
     extensions = ext if isinstance(ext, Mapping) else None
@@ -26,17 +47,17 @@ def export_items(photos, directory, ext, lib):
             stem = f"{project}_{stem}_{number:03d}"
         if not stem.strip() or re.search(r'[<>:"/\\|?*\x00-\x1f]', stem) or ntpath.isreserved(stem + ext):
             raise ValueError(f"Invalid export filename: {stem + ext!r}")
-        folded = (stem + ext).casefold()
+        folded = _name_key(stem + ext)
         suffix = next_suffix.get(folded, 1)
         while True:
             basename = (stem if suffix == 1 else f"{stem}-{suffix}") + ext
             if len(basename.encode("utf-16-le")) > 510:
                 raise ValueError("Export filename exceeds 255 characters")
             dest = directory / basename
-            if basename.casefold() not in used and (not os.path.lexists(dest) or (lib.overwrite_exports and dest.is_file())):
+            if _name_key(basename) not in used and (not os.path.lexists(dest) or (lib.overwrite_exports and dest.is_file())):
                 break
             suffix += 1
-        used.add(basename.casefold())
+        used.add(_name_key(basename))
         next_suffix[folded] = suffix + 1
         items.append(dict(uid=photo.uid, name=photo.name, path=str(dest)))
     return items

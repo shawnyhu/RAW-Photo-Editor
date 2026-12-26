@@ -98,7 +98,7 @@ with TemporaryDirectory() as tmp:
         assert (dev.camera_input, film.film, film.paper) == (decoder, "kodak_portra_800", "kodak_2383")
         assert dev.auto_exposure == "GLOBAL" and dev.exposure == 0
     dev.auto_exposure, dev.exposure = "AS_SHOT", REFERENCE_EV
-    assert film.scannerEnabled and film.cameraDiffusionEnabled and film.grain and film.grain_model == "Production"
+    assert not film.scannerEnabled and film.cameraDiffusionEnabled and film.grain and film.grain_model == "Production"
     verify_preview(photo, dev)
     scene = bpy.context.scene
     assert scene.view_settings.view_transform == "Standard" and scene.display_settings.display_device == "sRGB"

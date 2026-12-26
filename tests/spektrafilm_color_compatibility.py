@@ -80,9 +80,18 @@ def compare(path):
     tree = bpy.data.node_groups[tree_name]
     for name, values in expected.items():
         node = tree.nodes[name]
+        # Old presets keep their other parameters. The new node deliberately
+        # retires Scanner and selects Production for every stored grain mode.
+        if hasattr(film_node, 'LEGACY_SCANNER'):
+            for key in film_node.LEGACY_SCANNER:
+                values["recipe"]["effects"].pop(key, None)
+                values["settings"]["controls"].pop(key, None)
+            values["recipe"]["effects"]["scannerEnabled"] = False
+            values["recipe"]["grain_model"] = 1
+            values["settings"]["controls"]["grain_model"] = "Production"
         assert canonical(film_node.recipe(node)) == canonical(values["recipe"]), name
         assert canonical(film_user_settings.snapshot(node)) == canonical(values["settings"]), name
-    print(f"PASS 672 exact beta.5 GPU pairs; {len(expected)} saved nodes including applied built-ins unchanged", flush=True)
+    print(f"PASS 672 exact beta.5 GPU pairs and {len(expected)} saved node migrations", flush=True)
 
 
 mode, filename = sys.argv[sys.argv.index("--") + 1:]

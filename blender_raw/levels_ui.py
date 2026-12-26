@@ -1,22 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Input/output scopes and draggable black/white points for native Auto Level."""
+"""RGB scopes and five draggable input levels for native Auto Level."""
 import time
 from dataclasses import dataclass
 
 import bpy
 import bpy.utils.previews
 from bpy.app.handlers import persistent
-from bpy.props import StringProperty
+from bpy.props import EnumProperty, FloatProperty, StringProperty
 import numpy as np
 
-from . import levels_math, levels_node
+from . import levels_math, levels_node, preview_guard
 
 _cache = {}
 _interests = {}
 _previews = None
-_active = None
 _registered = False
+_dragging = None
+_items = []
 _capturing = False
+_needs_redraw = False
 
 
 @dataclass
@@ -28,6 +30,9 @@ class Scope:
     dirty: bool = False
     scene_uid: int = 0
     retry_at: float = 0.
+    retry_delay: float = 0.
+    plot_key: object = None
+    plot: object = None
 
 
 def key(node):
@@ -50,18 +55,85 @@ def domain(sample, black, white):
     return min(0., black), max(1., white)
 
 
-def histogram(values, limits, bins=256):
-    counts = np.histogram(np.clip(values, *limits), bins=bins, range=limits)[0]
-    # Square-root height makes the tails visible without changing their x positions.
-    return np.sqrt(counts / max(1, counts.max()))
+_LABELS = ('Black', 'Shadows', 'Midtones', 'Highlights', 'White')
+_FIELDS = ('level_black', 'level_shadows', 'level_midtones', 'level_highlights', 'level_white')
+_COLORS = ((1., .33, .31), (.22, .86, .52), (.24, .60, 1.))
+_SCOPES = ('RGB', 'Red', 'Green', 'Blue')
 
 
-def distributions(node, sample, bins=256):
-    black, white = points(node, sample)
-    limits = domain(sample, black, white)
-    output = (sample.values if node.auto_level and levels_math.auto_points(sample.low, sample.high) is None else
-              np.clip((sample.values.astype(np.float64) - black) / (white - black), 0., 1.))
-    return histogram(sample.values, limits, bins), histogram(output, (0., 1.), bins), limits
+def handles(node, sample):
+    # Auto is still a single black/white stretch. Interior points only become
+    # independent when the user explicitly moves them in Manual.
+    if node.auto_level:
+        return levels_math.even_points(*points(node, sample))
+    return levels_node.handles(node)
+
+
+def _move_handle(node, original, index, value):
+    """Keep local proportions when moving a boundary, including the midpoint."""
+    if not np.isfinite(value) or value == float(np.float32(original[index])):
+        return
+    black, white = original[0], original[-1]
+    gap = max(1e-7, (white-black)*1e-6)
+    if index in (0, 4):
+        start = min(value, white-gap) if index == 0 else black
+        end = max(value, black+gap) if index == 4 else white
+        if original == levels_math.even_points(black, white):
+            levels_node.apply_points(node, start, end)
+        else:
+            slope = (end-start)/(white-black)
+            inner = (start+(point-black)*slope for point in original[1:-1])
+            levels_node.apply_handles(node, (start, *inner, end))
+        return
+    if index == 2:
+        # The two sides may have been edited independently. Retain each
+        # handle's position within its own half, including on a drag back.
+        if white-black <= 4*gap:
+            return
+        middle = max(black+2*gap, min(value, white-2*gap))
+        shadow = black + (original[1]-black)/(original[2]-black)*(middle-black)
+        highlight = white - (white-original[3])/(white-original[2])*(white-middle)
+        levels_node.apply_handles(node, (black, shadow, middle, highlight, white))
+        return
+    values = list(original)
+    left, right = values[index-1], values[index+1]
+    if right-left <= 2*gap:
+        return
+    values[index] = max(left+gap, min(value, right-gap))
+    levels_node.apply_handles(node, values)
+
+
+def _handle_property(index, label):
+    # Transient proxies show the live automatic values without writing preview
+    # measurements into the recipe or changing what a pasted Auto node measures.
+    def get(node):
+        entry = _cache.get(key(node))
+        return handles(node, entry.sample if entry else None)[index]
+
+    def set_value(node, value):
+        entry = _cache.get(key(node))
+        if node.auto_level and (not entry or not entry.sample or entry.error or entry.dirty):
+            return
+        try:
+            _move_handle(node, handles(node, entry.sample if entry else None), index, value)
+        except ValueError:
+            return  # Invalid or unrepresentable float32 range. Keep the last valid curve.
+
+    return FloatProperty(name=label, precision=3, step=.1, soft_min=0., soft_max=1.,
+                         options={'SKIP_SAVE'}, get=get, set=set_value,
+                         description=f'Input mapped to {index*25}% in all RGB channels. Editing switches Auto off')
+
+
+def _curves(node, sample, limits, bins=256):
+    """Keep the three source distributions on a shared scale, independent of edits."""
+    channels = range(3) if node.level_scope == 'RGB' else (_SCOPES.index(node.level_scope)-1,)
+    raw = {}
+    for channel in channels:
+        values = sample.rgb[:, channel] if sample.rgb is not None else sample.values
+        counts = np.histogram(np.clip(values, *limits), bins=bins, range=limits)[0]
+        raw[channel] = np.convolve(counts, (.15, .7, .15), mode='same')
+    peak = max(1., max(c.max() for c in raw.values()))
+    return tuple((i, np.sqrt(counts / peak)) for i, counts in raw.items())
 
 
 def _scene(context, node):
@@ -70,11 +142,22 @@ def _scene(context, node):
     return owner[0] if owner else context.scene
 
 
-def refresh(scene, node):
+def _store(ident, scope):
+    _cache.pop(ident, None)
+    _cache[ident] = scope
+    # Bound memory when browsing a large photo library, including failed reads.
+    while len(_cache) > 8:
+        stale = next(iter(_cache))
+        del _cache[stale]
+        if _previews is not None and str(stale) in _previews:
+            del _previews[str(stale)]
+
+
+def refresh(scene, node, *, input_state=None):
     """Refresh display data only. Automatic processing lives in the native graph."""
     global _capturing
     from . import film_node, film_preview, retouch_node, scene_pipeline
-    sig, missing = signature(scene, node)
+    sig, missing = input_state or signature(scene, node)
     if missing:
         raise ValueError('Waiting for the input preview')
     effect, parents = scene_pipeline.instance_for_node(scene, node, 'PREVIEW')
@@ -83,31 +166,31 @@ def refresh(scene, node):
     for _, upstream, _ in scene_pipeline.upstream(scene, (node.inputs['Image'],), effect=effect, parents=parents):
         if (upstream.bl_idname == retouch_node.TYPE and upstream.selection != 'COLOR'
                 and (retouch_node.enabled(upstream) or upstream.outputs['Skin Mask'].is_linked)
-                and not film_preview._result_image(upstream)):
+                and not film_preview._result_image(upstream)
+                and film_preview.preview_status(upstream)[0] != 'ERROR'):
             raise ValueError('Waiting for the upstream skin selection')
         if upstream.bl_idname in film_node.FILM_TYPES and upstream.live_preview:
             state, _ = film_preview.preview_status(upstream)
-            if state in {'QUEUED', 'PROCESSING', 'ERROR'}:
+            # After a long composite the image can be decoded one tick before
+            # Film's worker observes it. Do not render the temporary bypass.
+            if state in {'QUEUED', 'PROCESSING'} or (
+                    state == 'IDLE' and upstream.status == film_preview._WAITING_RAW):
                 raise ValueError('Waiting for the upstream film preview')
     _capturing = True
     try:
         sample = levels_node.capture(scene, node)
     finally:
         _capturing = False
-    _cache[key(node)] = Scope(sig, sample, scene_uid=scene.session_uid)
-    # Bound memory when browsing a large photo library. These are disposable scopes.
-    while len(_cache) > 8:
-        stale = next(iter(_cache))
-        del _cache[stale]
-        if _previews is not None and str(stale) in _previews:
-            del _previews[str(stale)]
+    _store(key(node), Scope(sig, sample, scene_uid=scene.session_uid))
     return sample
 
 
 def current(scene, node):
     cached = _cache.get(key(node))
     sig, missing = signature(scene, node)
-    return cached.sample if cached and cached.signature == sig and not cached.dirty and not missing and not cached.error else refresh(scene, node)
+    if cached and cached.signature == sig and not cached.dirty and not missing and not cached.error:
+        return cached.sample
+    return refresh(scene, node, input_state=(sig, missing))
 
 
 def _redraw():
@@ -118,145 +201,253 @@ def _redraw():
 
 
 def _tick():
+    global _needs_redraw
     if not _registered:
         return None
-    if _active or bpy.app.is_job_running('RENDER') or bpy.app.is_job_running('COMPOSITE'):
-        return .4
+    if preview_guard.busy():
+        return .25
+    if _needs_redraw:
+        _needs_redraw = False
+        _redraw()
     now = time.monotonic()
-    for ident, (scene, node, seen) in list(_interests.items()):
+    for ident, (scene_name, tree_name, node_name, seen) in list(_interests.items()):
+        cached = _cache.get(ident)
+        # A slow decode or composite can keep the UI busy for several seconds.
+        # Recheck visible pending cards after the stall instead of losing them.
+        if now - seen > 2.:
+            _interests.pop(ident, None)
+            if not cached or cached.dirty or cached.error:
+                _redraw()
+            continue
+        # Never keep RNA objects across timer ticks, deletions or file loads.
+        scene = bpy.data.scenes.get(scene_name)
+        tree = bpy.data.node_groups.get(tree_name)
+        node = tree.nodes.get(node_name) if tree else None
+        if (not scene or not node or key(node) != ident
+                or not any(window.scene == scene for window in bpy.context.window_manager.windows)):
+            _interests.pop(ident, None)
+            continue
         sig = None
+        if cached and cached.signature is None and now < cached.retry_at:
+            continue
         try:
-            if now - seen > 2. or not node.id_data or not scene.name:
-                del _interests[ident]
-                continue
             sig, missing = signature(scene, node)
-            cached = _cache.get(ident)
-            if cached and cached.signature == sig and not cached.dirty:
+            if cached and cached.signature == sig and not cached.dirty and not missing:
                 if not cached.error or now < cached.retry_at:
                     continue
-            if missing:
+            if missing and cached and cached.error and now < cached.retry_at:
                 continue
-            refresh(scene, node)
+            refresh(scene, node, input_state=(sig, missing))
         except ReferenceError:
             _interests.pop(ident, None)
             _cache.pop(ident, None)
             continue
-        except (RuntimeError, ValueError, OSError) as exc:
-            message = str(exc)
-            _cache[ident] = Scope(sig, None, message,
-                                  scene_uid=scene.session_uid,
-                                  retry_at=now+1. if message.startswith('Waiting') else float('inf'))
+        except Exception as exc:
+            # An exception escaping a Blender timer would disable all scopes
+            # for the rest of this session. Report unexpected failures once.
+            message = str(exc) or 'Could not read histogram input'
+            repeated = cached and cached.error == message and cached.signature == sig
+            if not repeated and not isinstance(exc, (RuntimeError, ValueError, OSError)):
+                import traceback
+                traceback.print_exc()
+            # Errors may be transient even when the input signature is stable.
+            # Back off on repeated failures, but keep polling an upstream job.
+            delay = min(8., cached.retry_delay * 2) if repeated else 1.
+            if message.startswith('Waiting'):
+                delay = .5
+            _store(ident, Scope(sig, None, message, scene_uid=scene.session_uid,
+                                retry_at=time.monotonic()+delay, retry_delay=delay))
+        if ident in _interests:
+            _interests[ident] = _interests.pop(ident)  # Fair to other waiting cards.
         _redraw()
         break  # At most one whole-frame scope capture per timer tick.
-    return .5
+    return .25 if _interests else .5
 
 
 @persistent
 def _composited(scene, *_args):
+    global _needs_redraw
     # Generated/painted image buffers have no stable file identity. A completed
     # native recomposition is their invalidation signal; never poll pixels at idle.
     if _capturing:
         return
-    changed = False
     for cached in _cache.values():
         if cached.scene_uid == scene.session_uid and cached.signature and not cached.signature[1]:
             cached.dirty = True
-            changed = True
-    if changed:
-        _redraw()
+            _needs_redraw = True
 
 
 @persistent
 def _images_changed(_scene, graph):
+    global _needs_redraw
     if not _capturing and any(isinstance(update.id, bpy.types.Image) for update in graph.updates):
         for cached in _cache.values():
             cached.dirty = True
         if _cache:
-            _redraw()
+            _needs_redraw = True
+
+
+def _histogram_image(node, sample, values, width, height):
+    """The fixed output marks connect to the five moving input positions."""
+    entry = _cache.get(key(node))
+    limits = domain(sample, values[0], values[-1])
+    margin = width // 32
+    w, h = width - 2*margin, height - 6
+    plot_key = (node.level_scope, limits, width, height)
+    if entry and entry.sample is sample and entry.plot_key == plot_key:
+        pixels = entry.plot.copy()
+    else:
+        pixels = np.zeros((height, width, 4), dtype=np.float32)
+        graph = pixels[:h, margin:margin+w]
+        graph[:] = (.235, .235, .235, 1.)
+        yy = np.arange(h, dtype=np.float32)[:, None]
+        lines = np.zeros_like(graph[:, :, :3])
+        for channel, curve in _curves(node, sample, limits):
+            # The same amount of each primary adds up to translucent white
+            # wherever all three overlap, regardless of their drawing order.
+            top = np.interp(np.linspace(0, len(curve)-1, w), np.arange(len(curve)), curve)*(h-14)
+            graph[..., channel] += np.clip(top-yy+.5, 0., 1.)*.265
+            prev, after = np.r_[top[0], top[:-1]], np.r_[top[1:], top[-1]]
+            lower = (top + np.minimum(top, np.minimum(prev, after)))*.5
+            upper = (top + np.maximum(top, np.maximum(prev, after)))*.5
+            stroke = np.clip(2.1 - np.maximum(yy-upper, lower-yy), 0., 1.)
+            np.maximum(lines, stroke[..., None]*_COLORS[channel], out=lines)
+        np.maximum(graph[..., :3], lines, out=graph[..., :3])
+        if entry and entry.sample is sample:
+            entry.plot_key, entry.plot = plot_key, pixels.copy()
+    # Draw anti-aliased lines over the source, independent of metering. The
+    # bottom is input, the top is output, so untouched levels are vertical.
+    x = np.arange(w, dtype=np.float32)[None, :]
+    graph = pixels[:h, margin:margin+w, :3]
+    for i, value in enumerate(values):
+        start = (w-1)*(value-limits[0])/(limits[1]-limits[0])
+        end = (w-1)*i*.25
+        cursor = np.linspace(start, end, h, dtype=np.float32)[:, None]
+        weight = np.clip(1.7-np.abs(x-cursor), 0., 1.)[..., None]*.34
+        graph += (.62-graph)*weight
+        if i in (1, 2, 3):
+            center = margin + round(end)
+            for d in range(16):
+                half = round(.6*d)
+                pixels[h-13+d, center-half:center+half+1] = (.44, .44, .44, 1.)
+    return pixels
+
+
+def _make_handles():
+    """Transient icons for the five separate native buttons below the plot."""
+    _items[:] = [('IDLE', 'Levels', '', 0, 0)]
+    y, x = np.ogrid[:32, :32]
+    for i, name in enumerate(_LABELS):
+        icon = _previews.new(name)
+        image = np.zeros((32, 32, 4), dtype=np.float32)
+        radius = 13 if i == 2 else 11
+        r = np.hypot(x-15.5, y-12)
+        image[(r <= radius) | ((y >= 14) & (abs(x-15.5) <= (31-y)*.63))] = (.58, .58, .58, 1.)
+        if i in (0, 4):
+            image[r <= 6] = (i*.25, i*.25, i*.25, 1.)
+        icon.icon_size = icon.image_size = (32, 32)
+        icon.icon_pixels_float = icon.image_pixels_float = image.ravel()
+        _items.append((name, name, f'Drag to set {name}. Shift for precision, Esc to cancel', icon.icon_id, i+1))
+
+
+def _draw_handles(layout, context, node, sample, width, axis):
+    """Split the native row at the marker positions, retaining five hit targets."""
+    values = handles(node, sample)
+    low, high = domain(sample, values[0], values[-1])
+    button = min(20., width/5)
+    # Spread only the hit targets of near-coincident handles. The chart and
+    # readouts always show the exact values, even with a narrow input range.
+    centers = []
+    for i, value in enumerate(values):
+        x = .5*width + ((value-low)/(high-low)-.5)*axis
+        centers.append(min(width-(4.5-i)*button, max(x, centers[-1]+button if i else button/2)))
+    row = layout.row(align=True)
+    row.alignment = 'CENTER'
+    row.emboss = 'NONE'
+    row.context_pointer_set('photo_levels_owner', node)
+    row.context_string_set('photo_levels_width', str(axis))
+    row.scale_y = .85
+
+    def space(distance):
+        if distance > .5:
+            blank = row.column(align=True)
+            blank.ui_units_x = distance/20.
+            blank.label(text='')
+
+    left = 0.
+    for i, x in enumerate(centers):
+        space(x - button/2 - left)
+        item = row.column(align=True)
+        item.ui_units_x = button/20.
+        if _dragging == key(node):
+            # Replace the pressed control during a gesture so Blender releases
+            # its pending enum selection before the next press.
+            item.label(text='', icon_value=_items[i+1][3])
+        else:
+            item.prop_enum(context.window_manager, 'photo_levels_handle', _LABELS[i], text='')
+        left = x + button/2
+    space(width-left)
 
 
 def _preview(node, sample):
-    """Raster scopes for the native card. The expanded editor handles dragging."""
-    if _previews is None:
-        return 0
-    ident = str(key(node))
     entry = _cache[key(node)]
-    drawing = (node.auto_level, *points(node, sample))
-    preview = _previews.get(ident) or _previews.new(ident)
-    if entry.drawing == drawing:
-        return preview.icon_id
-    size = 320
-    pixels = np.full((size, size, 4), (.055, .055, .055, 1.), dtype=np.float32)
-    before, after, limits = distributions(node, sample, 288)
-    for values, base in ((before, 180), (after, 26)):
-        for x in (16, 88, 160, 232, 303):
-            pixels[base:base+116, x, :3] = .17
-        for y in (base, base+58, base+115):
-            pixels[y, 16:304, :3] = .17
-        for x, value in enumerate(values, 16):
-            pixels[base:base+max(1, int(value*110)), x, :3] = (.57, .64, .71)
-    black, white = points(node, sample)
-    for value, shade in ((black, .06), (white, .95)):
-        x = int(16 + 287 * np.clip((value-limits[0])/(limits[1]-limits[0]), 0., 1.))
-        pixels[180:296, max(0, x-1):x+2, :3] = (.95, .60, .20)
-        for dy in range(9):
-            pixels[171+dy, max(0,x-9+dy):min(size,x+10-dy), :3] = .7
-        for dy in range(6):
-            pixels[173+dy, max(0,x-6+dy):min(size,x+7-dy), :3] = shade
-    # Distinguish the two graphs without embedding fonts in preview images.
-    pixels[160:162, 16:304, :3] = .22
-    preview.image_size = (size, size)
-    preview.image_pixels_float = pixels.ravel()
-    entry.drawing = drawing
-    return preview.icon_id
-
-
-def _button(layout, node, action, text, icon='NONE', **kwargs):
-    op = layout.operator('blender_raw.edit_levels' if action == 'EDIT' else 'blender_raw.levels_action',
-                         text=text, icon=icon, **kwargs)
-    op.tree_name, op.node_name = node.id_data.name, node.name
-    if action != 'EDIT':
-        op.action = action
+    values = handles(node, sample)
+    drawing = (node.level_scope, *values)
+    name = str(key(node))
+    image = _previews.get(name) or _previews.new(name)
+    if entry.drawing != drawing:
+        # Blender reserves a square for a native preview. Keep the lower
+        # portion transparent and reuse it for the controls in the next rows.
+        size = 512
+        pixels = np.zeros((size, size, 4), dtype=np.float32)
+        pixels[size//2:] = _histogram_image(node, sample, values, size, size//2)
+        image.image_size = (size, size)
+        image.image_pixels_float = pixels.ravel()
+        entry.drawing = drawing
+    return image.icon_id
 
 
 def draw(layout, node, context):
     scene = _scene(context, node)
-    _interests[key(node)] = scene, node, time.monotonic()
-    row = layout.row()
-    row.use_property_split = False
-    _button(row, node, 'TOGGLE', 'Auto Level', 'CHECKBOX_HLT' if node.auto_level else 'CHECKBOX_DEHLT',
-            depress=node.auto_level)
+    _interests[key(node)] = scene.name, node.id_data.name, node.name, time.monotonic()
+    layout = layout.column(align=True)
+    layout.use_property_split = False
+    layout.use_property_decorate = False
+    row = layout.row(align=True)
+    row.prop(node, 'level_scope', text='')
+    toggle = row.operator('blender_raw.levels_action', text='Auto', depress=node.auto_level,
+                          icon='CHECKBOX_HLT' if node.auto_level else 'CHECKBOX_DEHLT')
+    toggle.tree_name, toggle.node_name = node.id_data.name, node.name
     entry = _cache.get(key(node))
     sample = entry.sample if entry else None
-    if sample:
-        row = layout.row()
+    ui_scale = context.preferences.system.ui_scale
+    available = node.width-16. if context.area.type == 'NODE_EDITOR' else context.region.width/ui_scale-33.
+    if sample and _previews is not None:
+        width = min(480., max(128., available-4.))
+        row = layout.row(align=True)
         row.alignment = 'CENTER'
-        row.label(text='Input (top) / Output (bottom)')
-        row = layout.row()
-        row.alignment = 'CENTER'
-        ui_scale = context.preferences.system.ui_scale
-        width = min(280., max(150., context.region.width / ui_scale - 74.))
-        row.template_icon(icon_value=_preview(node, sample), scale=width / 20.)
+        row.ui_units_y = width/40.
+        row.template_icon(icon_value=_preview(node, sample), scale=width/20.)
+        _draw_handles(layout, context, node, sample, width, (width-7.)*15/16)
     else:
-        layout.label(text=(entry.error if entry and entry.error else 'Reading input histogram…'), icon='INFO')
-    row = layout.row(align=True)
-    row.use_property_split = False
-    _button(row, node, 'EDIT', 'Edit Histogram', 'FCURVE')
-    _button(row, node, 'REFRESH', '', 'FILE_REFRESH')
-    if node.auto_level:
-        black, white = points(node, sample)
-        for label, value in (('Black Point', black), ('White Point', white)):
-            row = layout.split(factor=.4)
-            left = row.row(); left.alignment = 'RIGHT'; left.label(text=label)
-            right = row.row(); right.enabled = False
-            right.label(text=f'{value:.5g}' if sample else 'Auto')
-    else:
-        layout.prop(node, 'black_point')
-        layout.prop(node, 'white_point')
+        if preview_guard.busy():
+            message = 'Waiting for the input preview…'
+        else:
+            message = entry.error if entry and entry.error else 'Reading input histogram…'
+        layout.label(text=message, icon='INFO')
+    fields = layout.row(align=True)
+    fields.enabled = not node.auto_level or bool(sample and not entry.dirty)
+    labels = _LABELS if available >= 286 else ('Black', 'Darks', 'Mid', 'Lights', 'White')
+    weights = (18, 20, 21, 23, 18) if labels is _LABELS else (20,)*5
+    for field, label, weight in zip(_FIELDS, labels, weights):
+        cell = fields.column(align=True)
+        cell.ui_units_x = weight/7
+        heading = cell.row()
+        heading.alignment = 'CENTER'
+        heading.label(text=label)
+        cell.prop(node, field, text='', slider=True)
     if sample and node.auto_level and levels_math.auto_points(sample.low, sample.high) is None:
         layout.label(text='No visible range — kept unchanged', icon='INFO')
-    row = layout.row(); row.enabled = False
-    row.label(text='Linear RGB · Input preview scope')
 
 
 def _target(op):
@@ -275,23 +466,107 @@ def _toggle(scene, node):
         node.auto_level = True
 
 
+def _press(wm, context):
+    name = wm.photo_levels_handle
+    if name == 'IDLE':
+        return
+    wm.photo_levels_handle = 'IDLE'
+    node = getattr(context, 'photo_levels_owner', None)
+    if node and _dragging is None:
+        bpy.ops.blender_raw.drag_level('INVOKE_DEFAULT', tree_name=node.id_data.name,
+                                       node_name=node.name, handle=name)
+
+
+class BR_OT_drag_level(bpy.types.Operator):
+    """Adjust one input by dragging its marker, without leaving the card."""
+    bl_idname = 'blender_raw.drag_level'
+    bl_label = 'Drag Level'
+    bl_options = {'UNDO', 'BLOCKING', 'INTERNAL'}
+    tree_name: StringProperty(options={'HIDDEN'})
+    node_name: StringProperty(options={'HIDDEN'})
+    handle: StringProperty(options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        global _dragging
+        if event.type != 'LEFTMOUSE' or event.value != 'PRESS' or self.handle not in _LABELS:
+            return {'CANCELLED'}
+        node = _target(self)
+        entry = _cache.get(key(node))
+        if not entry or not entry.sample or entry.error or (node.auto_level and entry.dirty):
+            return {'CANCELLED'}
+        self.initial = handles(node, entry.sample)
+        self.previous = levels_node.handles(node)
+        self.auto = node.auto_level
+        self.index = _LABELS.index(self.handle)
+        self.bounds = domain(entry.sample, self.initial[0], self.initial[-1])
+        width = float(context.photo_levels_width)*context.preferences.system.ui_scale
+        if context.area.type == 'NODE_EDITOR':
+            view = context.region.view2d
+            width *= view.view_to_region(100., 0., clip=False)[0] - view.view_to_region(0., 0., clip=False)[0]
+            width /= 100.
+        self.speed = (self.bounds[1]-self.bounds[0])/max(1., width)
+        self.x = event.mouse_x
+        self.value = self.initial[self.index]
+        self.moved = False
+        _dragging = key(node)
+        context.window_manager.modal_handler_add(self)
+        context.area.tag_redraw()
+        return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        global _dragging
+        _dragging = None
+        if self.moved:
+            try:
+                node = _target(self)
+                levels_node.apply_handles(node, self.previous)
+                if self.auto:
+                    node.auto_level = True
+            except (ReferenceError, ValueError):
+                pass
+        _redraw()
+
+    def modal(self, context, event):
+        global _dragging
+        if event.type in {'ESC', 'RIGHTMOUSE', 'WINDOW_DEACTIVATE'}:
+            self.cancel(context)
+            return {'CANCELLED'}
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            if self.moved and levels_node.handles(_target(self)) == self.initial:
+                self.cancel(context)
+                return {'CANCELLED'}
+            _dragging = None
+            _redraw()
+            return {'FINISHED'} if self.moved else {'CANCELLED'}
+        if event.type == 'MOUSEMOVE' and event.mouse_x != self.x:
+            self.value += (event.mouse_x-self.x)*self.speed*(.1 if event.shift else 1.)
+            self.x = event.mouse_x
+            self.value = max(self.bounds[0], min(self.bounds[1], self.value))
+            try:
+                node = _target(self)
+                if self.moved and np.float32(self.value) == np.float32(self.initial[self.index]):
+                    levels_node.apply_handles(node, self.initial)
+                else:
+                    _move_handle(node, self.initial, self.index, self.value)
+                self.moved = self.moved or not node.auto_level
+            except ValueError:
+                pass
+            _redraw()
+        return {'RUNNING_MODAL'}
+
+
 class BR_OT_levels_action(bpy.types.Operator):
     bl_idname = 'blender_raw.levels_action'
     bl_label = 'Auto Level'
-    bl_description = 'Toggle automatic levels, or drag black and white points over the input histogram'
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_description = 'Fit black and white to each photo. Turn off to keep the current levels for manual edits'
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
     tree_name: StringProperty(options={'HIDDEN'})
     node_name: StringProperty(options={'HIDDEN'})
-    action: StringProperty(options={'HIDDEN'})
 
     def execute(self, context):
         try:
             node = _target(self)
-            scene = _scene(context, node)
-            if self.action == 'TOGGLE':
-                _toggle(scene, node)
-            elif self.action == 'REFRESH':
-                refresh(scene, node)
+            _toggle(_scene(context, node), node)
             _redraw()
             return {'FINISHED'}
         except (ValueError, RuntimeError, OSError) as exc:
@@ -299,208 +574,39 @@ class BR_OT_levels_action(bpy.types.Operator):
             return {'CANCELLED'}
 
 
-def editor_geometry(width, height):
-    """Local region pixels, also used by the real-window interaction regression."""
-    w = min(540., width-24.)
-    h = min(440., height-32.)
-    x, y = (width-w)/2., (height-h)/2.
-    return dict(panel=(x,y,w,h), input=(x+22,y+h*.53,w-44,h*.28),
-                output=(x+22,y+h*.16,w-44,h*.23),
-                auto=(x+16,y+12,w*.48-16,27), done=(x+w*.54,y+12,w*.46-16,27))
-
-
-def _inside(rect, x, y):
-    rx, ry, w, h = rect
-    return rx <= x <= rx+w and ry <= y <= ry+h
-
-
-def _draw_editor():
-    import blf
-    import gpu
-    from gpu_extras.batch import batch_for_shader
-    op = _active
-    if not op or bpy.context.area != op.area or bpy.context.region != op.region:
-        return
-    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
-
-    def shape(vertices, color, kind='TRIS'):
-        shader.bind(); shader.uniform_float('color', color)
-        batch_for_shader(shader, kind, {'pos': vertices}).draw(shader)
-
-    def rect(box, color):
-        x,y,w,h = box
-        shape(((x,y),(x+w,y),(x+w,y+h),(x,y),(x+w,y+h),(x,y+h)), color)
-
-    def text(x,y,label,size=12,color=(.82,.82,.82,1)):
-        blf.size(0,size); blf.position(0,x,y,0); blf.color(0,*color); blf.draw(0,label)
-
-    g = editor_geometry(op.region.width, op.region.height)
-    op.geometry = g
-    x,y,w,h = g['panel']
-    gpu.state.blend_set('ALPHA')
-    rect((x-2,y-2,w+4,h+4),(.05,.05,.05,1))
-    rect(g['panel'],(.13,.13,.13,1))
-    text(x+18,y+h-26,'Auto Level' if op.node.auto_level else 'Manual Levels',16,(.96,.96,.96,1))
-    text(x+18,y+h-45,'Drag a point to switch to Manual',11)
-    before, after, limits = distributions(op.node,op.sample)
-    for name, values, axis, title in (('input',before,limits,'Input · Linear RGB'),
-                                       ('output',after,(0.,1.),'Output')):
-        rx,ry,rw,rh = g[name]
-        rect(g[name],(.045,.045,.045,1))
-        for fraction in (0.,.25,.5,.75,1.):
-            rect((rx+fraction*rw,ry,1,rh),(.2,.2,.2,1))
-        vertices=[]
-        for i,value in enumerate(values):
-            a,b=rx+i*rw/len(values),rx+(i+1)*rw/len(values)
-            top=ry+float(value)*(rh-3)
-            vertices.extend(((a,ry),(b,ry),(b,top),(a,ry),(b,top),(a,top)))
-        shape(vertices,(.58,.67,.75,1))
-        text(rx,ry+rh+7,title)
-        text(rx,ry-17,f'{axis[0]:.4g}',10)
-        label=f'{axis[1]:.4g}'
-        text(rx+rw-7*len(label),ry-17,label,10)
-    black,white=points(op.node,op.sample)
-    rx,ry,rw,rh=g['input']
-    for value,label,shade in ((black,'B',.05),(white,'W',.95)):
-        px=rx+rw*float(np.clip((value-limits[0])/(limits[1]-limits[0]),0.,1.))
-        rect((px-.7,ry,1.4,rh),(1,.62,.22,1))
-        shape(((px,ry+1),(px-8,ry-11),(px+8,ry-11)),(.75,.75,.75,1))
-        shape(((px,ry-2),(px-5,ry-9),(px+5,ry-9)),(shade,shade,shade,1))
-    text(rx,ry-35,f'Black {black:.5g}    White {white:.5g}',11)
-    for name,label in (('auto','Auto Level: ON' if op.node.auto_level else 'Auto Level: OFF'),('done','Done')):
-        rect(g[name],(.21,.38,.53,1) if name=='auto' and op.node.auto_level else (.23,.23,.23,1))
-        bx,by,bw,bh=g[name]; text(bx+9,by+8,label,11)
-    gpu.state.blend_set('NONE')
-
-
-class BR_OT_edit_levels(bpy.types.Operator):
-    bl_idname = 'blender_raw.edit_levels'
-    bl_label = 'Edit Levels Histogram'
-    bl_description = 'Drag the black or white point; Enter applies and Esc restores the previous settings'
-    bl_options = {'UNDO', 'BLOCKING'}
-    tree_name: StringProperty(options={'HIDDEN'})
-    node_name: StringProperty(options={'HIDDEN'})
-
-    def invoke(self, context, event):
-        global _active
-        self.handle = None
-        try:
-            stop()
-            self.node = _target(self)
-            self.scene = _scene(context,self.node)
-            self.sample = current(self.scene,self.node)
-            self.original = self.node.auto_level,self.node.black_point,self.node.white_point
-            self.area,self.region = context.area,context.region
-            if self.region.type != 'WINDOW':
-                self.region = next(r for r in self.area.regions if r.type=='WINDOW')
-            self.space_type = getattr(bpy.types, {'PROPERTIES':'SpaceProperties','NODE_EDITOR':'SpaceNodeEditor',
-                                                'IMAGE_EDITOR':'SpaceImageEditor'}.get(self.area.type,''),None)
-            if self.space_type is None:
-                raise ValueError('Open Levels from its effect card or compositor node')
-            self.drag = None
-            self.geometry = editor_geometry(self.region.width,self.region.height)
-            self.handle = self.space_type.draw_handler_add(_draw_editor,(),'WINDOW','POST_PIXEL')
-            _active = self
-            context.window_manager.modal_handler_add(self)
-            self.area.tag_redraw()
-            return {'RUNNING_MODAL'}
-        except (ValueError,RuntimeError,OSError) as exc:
-            self.report({'WARNING'},str(exc))
-            return {'CANCELLED'}
-
-    def finish(self, restore=False):
-        global _active
-        if restore:
-            try:
-                auto,black,white=self.original
-                levels_node.apply_points(self.node,black,white)
-                self.node.auto_level=auto
-            except (ReferenceError, RuntimeError):
-                pass
-        if self.handle is not None:
-            self.space_type.draw_handler_remove(self.handle,'WINDOW')
-            self.handle=None
-        if _active is self:
-            _active=None
-        _redraw()
-
-    def cancel(self, context):
-        self.finish(restore=True)
-
-    def modal(self, context, event):
-        try:
-            if context.scene != self.scene or _target(self) != self.node:
-                self.finish(restore=True)
-                return {'CANCELLED'}
-            if event.type in {'ESC','RIGHTMOUSE'} and event.value=='PRESS':
-                self.finish(restore=True)
-                return {'CANCELLED'}
-            if event.type in {'RET','NUMPAD_ENTER'} and event.value=='PRESS':
-                self.finish()
-                return {'FINISHED'}
-            x,y=event.mouse_x-self.region.x,event.mouse_y-self.region.y
-            if event.type=='LEFTMOUSE' and event.value=='PRESS':
-                if _inside(self.geometry['done'],x,y):
-                    self.finish()
-                    return {'FINISHED'}
-                if _inside(self.geometry['auto'],x,y):
-                    _toggle(self.scene,self.node)
-                else:
-                    rx,ry,rw,rh=self.geometry['input']
-                    if rx-10<=x<=rx+rw+10 and ry-18<=y<=ry+rh:
-                        black,white=points(self.node,self.sample)
-                        limits=domain(self.sample,black,white)
-                        candidates=[rx+rw*(v-limits[0])/(limits[1]-limits[0]) for v in (black,white)]
-                        self.drag=int(np.argmin(np.abs(np.asarray(candidates)-x)))
-                        self.drag_domain=limits
-                        levels_node.apply_points(self.node,black,white)
-                        self.move(x)
-            elif event.type=='MOUSEMOVE' and self.drag is not None:
-                self.move(x)
-            elif event.type=='LEFTMOUSE' and event.value=='RELEASE':
-                self.drag=None
-            self.area.tag_redraw()
-            return {'RUNNING_MODAL'}
-        except (ReferenceError,ValueError,RuntimeError):
-            self.finish()
-            return {'CANCELLED'}
-
-    def move(self,x):
-        rx,ry,rw,rh=self.geometry['input']
-        low,high=self.drag_domain
-        value=low+float(np.clip((x-rx)/rw,0.,1.))*(high-low)
-        if self.drag==0:
-            self.node.black_point=value
-        else:
-            self.node.white_point=value
-
-
-@persistent
-def stop(*_args):
-    if _active:
-        _active.finish(restore=True)
-
-
 @persistent
 def clear(*_args):
-    stop()
+    global _dragging, _needs_redraw
+    _dragging = None
+    _needs_redraw = False
     _cache.clear()
     _interests.clear()
     if _previews is not None:
-        _previews.clear()
+        for name in list(_previews):
+            if name not in _LABELS:
+                del _previews[name]
 
 
 def register():
-    global _previews,_registered
-    for cls in (BR_OT_levels_action,BR_OT_edit_levels):
-        bpy.utils.register_class(cls)
+    global _previews, _registered
+    cls = levels_node.BR_NODE_auto_level
+    for index, (field, label) in enumerate(zip(_FIELDS, _LABELS)):
+        setattr(cls, field, _handle_property(index, label))
+    cls.level_scope = EnumProperty(
+        name='Histogram', items=[(name, name, f'Display {name} in the scope. The five levels affect RGB together')
+                                 for name in _SCOPES], options={'SKIP_SAVE'})
+    bpy.utils.register_class(BR_OT_levels_action)
     if not bpy.app.background:
-        _previews=bpy.utils.previews.new()
-        _registered=True
-        bpy.app.timers.register(_tick,first_interval=.5)
+        _previews = bpy.utils.previews.new()
+        _make_handles()
+        bpy.utils.register_class(BR_OT_drag_level)
+        bpy.types.WindowManager.photo_levels_handle = EnumProperty(
+            items=lambda wm, context: _items, default=0, update=_press, options={'HIDDEN', 'SKIP_SAVE'})
+        _registered = True
+        # load_pre clears the old graph references. Keep the reader running
+        # for the new file even when the extension stays enabled.
+        bpy.app.timers.register(_tick, first_interval=.25, persistent=True)
     bpy.app.handlers.load_pre.append(clear)
-    bpy.app.handlers.undo_pre.append(stop)
-    bpy.app.handlers.redo_pre.append(stop)
     bpy.app.handlers.undo_post.append(clear)
     bpy.app.handlers.redo_post.append(clear)
     bpy.app.handlers.composite_post.append(_composited)
@@ -508,20 +614,22 @@ def register():
 
 
 def unregister():
-    global _previews,_registered
-    _registered=False
+    global _previews, _registered
+    _registered = False
     clear()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     if _previews is not None:
+        del bpy.types.WindowManager.photo_levels_handle
+        bpy.utils.unregister_class(BR_OT_drag_level)
+        _items.clear()
         bpy.utils.previews.remove(_previews)
-        _previews=None
-    bpy.app.handlers.redo_pre.remove(stop)
+        _previews = None
     bpy.app.handlers.undo_post.remove(clear)
     bpy.app.handlers.redo_post.remove(clear)
     bpy.app.handlers.composite_post.remove(_composited)
     bpy.app.handlers.depsgraph_update_post.remove(_images_changed)
-    bpy.app.handlers.undo_pre.remove(stop)
     bpy.app.handlers.load_pre.remove(clear)
-    for cls in (BR_OT_edit_levels,BR_OT_levels_action):
-        bpy.utils.unregister_class(cls)
+    bpy.utils.unregister_class(BR_OT_levels_action)
+    for field in (*_FIELDS, 'level_scope'):
+        delattr(levels_node.BR_NODE_auto_level, field)

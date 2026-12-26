@@ -108,7 +108,8 @@ def check_stocks(tree, node):
     copy.film = SLIDE
     close(copy.halationStrength, (.015, .005, 0))
     close(copy.grainAmount, 1.)
-    close(copy.grainParticleAreaUm2, (.09479919 + 1.593925 + .25421191) / 3)
+    # Provia 400X stores a triplet of layers for each colour channel.
+    close(copy.grainParticleAreaUm2, (.36766874 + .12185079 + .12990614) / 3)
     close(node.grainParticleAreaUm2, .31)
     close(node.halationStrength, (.3, .23, .015))
     copy.process = "Print only"

@@ -18,6 +18,7 @@ class LevelSample:
     width: int
     height: int
     count: int
+    rgb: np.ndarray | None = None
 
 
 def _rgba(pixels):
@@ -40,6 +41,46 @@ def points(black, white):
     if white - black > limit:
         raise ValueError('The levels range exceeds the supported range')
     return black, white
+
+
+def even_points(black, white):
+    """Return five evenly spaced handles without rounding the inner samples.
+
+    Very narrow legacy ranges may have fewer than five distinct float32
+    samples. The linear renderer only needs their two original endpoints.
+    """
+    points(black, white)
+    black, white = float(black), float(white)
+    step = (white - black) * .25
+    return black, black + step, black + 2*step, black + 3*step, white
+
+
+def validate_handles(values):
+    """Validate and quantize a manual curve before changing any node settings."""
+    values = tuple(float(v) for v in values)
+    if len(values) != 5:
+        raise ValueError('Levels requires five input points')
+    black, white = points(values[0], values[-1])
+    if not all(a < b for a, b in zip(values, values[1:])):
+        raise ValueError('The five input points must be strictly increasing')
+    linear = even_points(black, white)
+    # RNA round-trips each handle independently. An evenly spaced range
+    # must keep the historical single divide even after a numeric UI edit.
+    tolerance = (white - black) * (2 * np.finfo(np.float32).eps)
+    expected = even_points(values[0], values[-1])
+    if all(abs(a - b) <= tolerance for a, b in zip(values, expected)):
+        return linear
+    rounded = tuple(float(v) for v in np.asarray(values, dtype=np.float32))
+    if not all(a < b for a, b in zip(rounded, rounded[1:])):
+        raise ValueError('The input points are too close together for the compositor')
+    if rounded == tuple(np.asarray(linear, dtype=np.float32)):
+        return linear
+    return rounded
+
+
+def map_values(values, points):
+    """Map straight RGB samples through the same clamped intervals as the compositor."""
+    return np.interp(values, validate_handles(points), (0., .25, .5, .75, 1.))
 
 
 def auto_points(low, high):
@@ -66,7 +107,10 @@ def analyze(rgba, max_values=1_000_000):
         raise ValueError('The histogram sample limit must be positive')
     height, width = rgba.shape[:2]
     pixels = rgba.reshape(-1, 4)
-    step = max(1, math.ceil(pixels.shape[0] * 3 / max_values)) if max_values else 1
+    # Sample complete pixels, so a stride divisible by three cannot select a
+    # single channel throughout the photograph. The limit counts channels.
+    limit = min(1_000_000, int(max_values)) if max_values is not None else 1_000_000
+    step = max(1, math.ceil(len(pixels) / max(1, limit // 3)))
     low, high, count = math.inf, -math.inf, 0
     histogram = []
     for start in range(0, len(pixels), _BLOCK_PIXELS):
@@ -83,15 +127,24 @@ def analyze(rgba, max_values=1_000_000):
             low = min(low, float(np.min(rgb, where=valid, initial=np.inf)))
             high = max(high, float(np.max(rgb, where=valid, initial=-np.inf)))
             count += size
-        offset = (-start * 3) % step
-        selected = rgb.reshape(-1)[offset::step]
-        keep = valid.reshape(-1)[offset::step]
+        offset = (-start) % step
+        keep = visible[offset::step]
         if np.any(keep):
-            histogram.append(selected[keep])
+            histogram.append(rgb[offset::step][keep])
     if not count:
         raise ValueError('The image has no visible finite RGB values to measure')
-    values = np.concatenate(histogram) if histogram else np.empty(0, dtype=np.float32)
-    return LevelSample(low, high, values, width, height, count)
+    rgb = np.concatenate(histogram) if histogram else np.empty((0, 3), dtype=np.float32)
+    # Keep the legacy scalar distribution as a view of the same samples.
+    # On damaged pixels retain finite channels in it, but no partial triplets.
+    finite = np.isfinite(rgb)
+    if finite.all():
+        values = rgb.ravel()
+    else:
+        values = rgb[finite]
+        rgb = rgb[finite.all(axis=1)]
+    if limit < 3:
+        values, rgb = values[:limit], rgb[:0]
+    return LevelSample(low, high, values, width, height, count, rgb)
 
 
 def samples(rgba, max_values=1_000_000):

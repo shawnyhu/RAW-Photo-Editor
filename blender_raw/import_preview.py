@@ -15,7 +15,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from gpu_extras.presets import draw_texture_2d
 
-from . import catalog, filters, jobs
+from . import catalog, filters, jobs, raster
 
 
 _sessions = {}
@@ -95,7 +95,7 @@ def _entries(directory, search, hidden, sort, reverse, depth):
                         folder = child.is_dir()
                         if folder and level < depth and not child.is_symlink():
                             todo.append((Path(child.path), level + 1))
-                        if not folder and Path(child.name).suffix.lower()[1:] not in filters.RAW_SUFFIXES:
+                        if not folder and Path(child.name).suffix.lower()[1:] not in filters.PHOTO_SUFFIXES:
                             continue
                         if search and not fnmatch(child.name.casefold(), '*' + search.casefold() + '*'):
                             continue
@@ -121,10 +121,12 @@ def _entries(directory, search, hidden, sort, reverse, depth):
 class _Session:
     def __init__(self):
         try:
-            self.cache = catalog.cache_dir() / 'import-previews-v1'
+            self.gallery_cache = catalog.cache_dir()
+            self.cache = self.gallery_cache / catalog.IMPORT_THUMBNAILS
             self.cache.mkdir(exist_ok=True)
             self.folder = TemporaryDirectory(prefix='.session-', dir=self.cache)
         except OSError:
+            self.gallery_cache = None
             self.folder = TemporaryDirectory(prefix='BlenderPhotoEditor-import-')
             self.cache = Path(self.folder.name) / 'cache'
             self.cache.mkdir()
@@ -196,6 +198,8 @@ class _Session:
         return True
 
     def key(self, entry):
+        if raster.is_raster(entry.name):
+            return catalog.image_thumbnail_key(self.directory / entry.name, entry.size, entry.modified)
         path = os.path.normcase(os.path.abspath(self.directory / entry.name))
         return catalog._digest(f'{path}:{entry.size}:{entry.modified}')
 
@@ -262,23 +266,24 @@ class _Session:
         for key, entry in entries.items():
             if key in self.failed or key in self.icons:
                 continue
+            image_input = raster.is_raster(entry.name)
             path = self.cache / (key + '.jpg')
             staging = Path(self.folder.name) / (key + '.jpg')
-            if path.is_file():
+            cached = path.is_file()
+            if image_input and not cached and self.gallery_cache and key not in self.repair_attempted:
+                # A Gallery thumbnail may already exist from a direct import.
+                gallery = self.gallery_cache / path.name
+                if gallery.is_file():
+                    path, cached = gallery, True
+            if cached:
                 if loaded >= 4 and (loaded >= 12 or time.monotonic() >= deadline):
                     self.pending_icons = True
                     continue
                 try:
                     if len(self.icons) >= capacity:
                         evict_offscreen()
-                    # Also check the JPEG on disk: Blender can have its own
-                    # valid thumbnail of a cache file that was later truncated.
-                    with path.open('rb') as file:
-                        if file.read(2) != b'\xff\xd8':
-                            raise ValueError("Invalid thumbnail")
-                        file.seek(-2, os.SEEK_END)
-                        if file.read(2) != b'\xff\xd9':
-                            raise ValueError("Incomplete thumbnail")
+                    if not catalog.complete_thumbnail(path):
+                        raise ValueError("Incomplete thumbnail")
                     preview = self.icons.load(key, str(path), 'IMAGE', force_reload=True)
                     if not all(preview.image_size):
                         del self.icons[key]
@@ -289,16 +294,17 @@ class _Session:
                     if key in self.repair_attempted:
                         self.failed.add(key)
                     self.repair_attempted.add(key)
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError:
-                        self.failed.add(key)
+                    if path.parent == self.cache:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            self.failed.add(key)
                 changed = True
             elif staging.with_suffix('.failed').exists():
                 self.failed.add(key)
                 changed = True
             else:
-                wanted[key] = dict(mode='import_thumb', source=str(self.directory / entry.name),
+                wanted[key] = dict(mode='thumb' if image_input else 'import_thumb', source=str(self.directory / entry.name),
                                    output=str(staging), cache=str(path), size=entry.size, modified=entry.modified)
         if wanted and self.job is None:
             # Keep one decoder alive for a small batch. Reprioritize the visible page after scrolling.
@@ -417,7 +423,7 @@ def _draw():
                 _outline(shader, x, y, w, h, max(2, round(2*scale)), edge)
                 _selection_mark(shader, x + 3*scale, y + h - 21*scale, scale, edge)
         if not session.entries:
-            _label(session.error or 'No RAW files or folders', 14*scale, region.height-26*scale, 13*scale, ink)
+            _label(session.error or 'No photos or folders', 14*scale, region.height-26*scale, 13*scale, ink)
         if session.maximum:
             thumb = max(20*scale, region.height**2/(region.height+session.maximum))
             top = region.height - session.offset / session.maximum * (region.height-thumb)
@@ -457,7 +463,7 @@ def _apply_selection(context, previous, names, active=None):
 
 class BR_OT_import_grid_events(bpy.types.Operator):
     bl_idname = 'blender_raw.import_grid_events'
-    bl_label = 'Browse RAW thumbnails'
+    bl_label = 'Browse photo thumbnails'
     bl_options = {'INTERNAL'}
 
     def invoke(self, context, event):

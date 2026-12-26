@@ -44,6 +44,10 @@ def run(folder):
         assert request['mode'] == 'preview' and Path(request['source']).samefile(selected.filepath), request
         raw_backend._write_image(request['output'], np.full((4, 4, 3), .25, dtype=np.float32))
         process.returncode = 0
+        with patch.object(jobs.preview_guard, 'busy', return_value=True), \
+                patch.object(jobs, '_applied', side_effect=AssertionError('Rebound an in-use Image')):
+            jobs.tick()
+            assert any(worker == process for worker, _, _ in jobs._active.values())
         jobs.tick()
 
     with (patch.object(jobs, '_start', side_effect=start),
@@ -82,7 +86,13 @@ def run(folder):
         assert next_thumb['mode'] == 'thumb' and Path(next_thumb['source']).samefile(lib.photos[2].filepath)
         jobs.stop_previews()
         count = len(starts)
+        with patch.object(jobs.preview_guard, 'busy', return_value=True), \
+                patch.object(catalog, 'apply_image', side_effect=AssertionError('Rebound a cached Image')):
+            jobs.open_preview(selected)
+            jobs.tick()
+            assert jobs.preview_phase(selected) == 'QUEUED'
         jobs.tick()
+        assert not jobs.preview_phase(selected)
         assert len(starts) == count
 
 

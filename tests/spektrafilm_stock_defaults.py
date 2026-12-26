@@ -51,12 +51,15 @@ def recommended(node, stock, choices=None):
     assert not node.scanNegativeInvert and not node.preset_name, stock
     for key in ("grain", "halation"):
         assert getattr(node, key) == settings[key] == choices.get(key, False), (stock, key)
-    assert node.grain_model == choices.get("grain_model", "Preview"), stock
-    assert settings["grain_model"] == GRAIN_MODELS.index(node.grain_model), stock
+    assert node.grain_model == choices.get("grain_model", "Production"), stock
+    assert settings["grain_model"] == GRAIN_MODELS.index("Production"), stock
     assert settings["exposure"] == settings["print_exposure"] == 0.0, stock
     assert settings["parameters"]["process"] == (1 if record["type"] == "positive" else 0), stock
     assert settings["parameters"]["scanNegativeInvert"] is False, stock
     for key, effect in BY_KEY.items():
+        if key in film_node.LEGACY_SCANNER:
+            assert key not in settings["effects"] or (key == "scannerEnabled" and not settings["effects"][key])
+            continue
         expected = record["parameters"].get(key, effect.default)
         if type(effect.default) is int:
             expected = FAMILIES[expected]
@@ -111,7 +114,7 @@ def check_catalog_and_selection(tree):
         edit_every_effect(node)
         choices = {
             "grain": bool(index & 1), "halation": bool(index & 2),
-            "cameraDiffusionEnabled": bool(index & 4), "scannerEnabled": bool(index & 8),
+            "cameraDiffusionEnabled": bool(index & 4),
             "printDiffusionEnabled": bool(index & 16),
             "grain_model": GRAIN_MODELS[index % len(GRAIN_MODELS)],
             "cameraDiffusionFamily": FAMILIES[index % len(FAMILIES)],
@@ -175,6 +178,11 @@ def check_dir_visibility(node):
     node.film = "kodak_portra_400"
     probe = LayoutProbe()
     node._draw_effects(probe, native_panels=True)
+    assert [label for _, label, *_ in film_node.FLOW_SECTIONS] == ["Grain", "Halation", "Diffusion"]
+    assert not (film_node.LEGACY_SCANNER | {"grain_model", "show_scanner"}).intersection(probe.properties)
+    assert {"grainAmount", "grainParticleAreaUm2", "grainSaturation"} <= set(probe.properties)
+    for key in (*film_node.LEGACY_SCANNER, "grain_model"):
+        assert node.bl_rna.properties[key].is_hidden
     assert not ({effect.key for effect in GROUPS["dir"]} | {"show_dir"}).intersection(probe.properties)
     assert not any("DIR" in label for label in probe.labels), probe.labels
     for effect in GROUPS["dir"]:
@@ -207,11 +215,13 @@ def check_old_personal_recipe(tree, node):
             node.film = BW_NEGATIVES[0]
             node.live_preview = live
             film_user_settings.apply(node, settings)
-            assert film_user_settings.snapshot(node) == old
+            normalized = deepcopy(old)
+            normalized["controls"].pop("scannerEnabled")
+            assert film_user_settings.snapshot(node) == normalized
             assert node.live_preview == live and film_user_settings.snapshot(other) == untouched
             for key, value in OLD_CUSTOM_DIR.items():
                 equal(film_node.recipe(node)["effects"][key], value, "old personal " + key)
-            assert node.paper == "kodak_2383" and node.grain and node.scannerEnabled
+            assert node.paper == "kodak_2383" and node.grain and not node.scannerEnabled
             film_node.apply_stock_defaults(node)
             recommended(node, "kodak_portra_800")
             assert node.live_preview == live
@@ -228,8 +238,11 @@ def chart():
     return image
 
 
-def render_checked(node, image, *, gray_tolerance=None):
-    pixels = engine.render(image, **film_node.recipe(node))
+def render_checked(node, image, *, gray_tolerance=None, native_model=None):
+    recipe = film_node.recipe(node)
+    if native_model is not None:
+        recipe["grain_model"] = GRAIN_MODELS.index(native_model)
+    pixels = engine.render(image, **recipe)
     assert pixels.shape == image.shape and np.isfinite(pixels).all(), (node.film, node.paper)
     assert np.ptp(pixels[0].mean(axis=-1)) > .01, (node.film, node.paper, "flat gray ramp")
     if gray_tolerance is not None:
@@ -287,7 +300,8 @@ def check_pixels(node):
         node.grain, node.grainAmount = True, .65
         for model in GRAIN_MODELS:
             node.grain_model = model
-            grain = render_checked(node, image, gray_tolerance=5e-5)
+            assert film_node.recipe(node)["grain_model"] == GRAIN_MODELS.index("Production")
+            grain = render_checked(node, image, gray_tolerance=5e-5, native_model=model)
             assert np.max(np.abs(grain - clean)) > 1e-7, (stock, model, "grain had no effect")
             count += 1
         print(f"Rendered B&W grain models: {stock}", flush=True)

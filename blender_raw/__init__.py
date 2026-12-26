@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import bpy
 
-from . import crop_editor, levels_node, levels_ui, retouch_node, viewer_background
+from . import crop_editor, levels_node, levels_ui, preview_guard, retouch_node, viewer_background
 from . import catalog, compositor, film_preview, filters, gallery, jobs, native_effects, node_recovery, node_status, operators
 
 
@@ -21,6 +21,7 @@ def register():
     node_recovery.register()
     jobs.register()
     film_preview.register()
+    preview_guard.register()
     filters.register()
     viewer_background.register()
 
@@ -33,6 +34,7 @@ def unregister():
     filters.unregister()
     film_preview.unregister()
     jobs.unregister()
+    preview_guard.unregister()
     node_recovery.unregister()
     node_status.unregister()
     gallery.unregister()

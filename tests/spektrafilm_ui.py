@@ -153,7 +153,7 @@ def run(folder):
     while "Live preview · Ready" not in overlay or {"WINDOW", "UI"} - layouts.keys():
         yield
     for region_type, drawn in layouts.items():
-        assert "Camera Diffusion" in drawn and "Particle Area" not in drawn
+        assert "Diffusion" in drawn and "Camera Diffusion" not in drawn and "Particle Area" not in drawn
         assert "Presets" in drawn and "Import .sfpreset" not in drawn
         assert {(region_type, False, "PLAY"), (region_type, True, "PAUSE")} <= icons, icons
 
@@ -178,18 +178,22 @@ def run(folder):
     assert first != second
 
     # Pause a real in-flight worker and hold the previous completed image.
-    film.scannerEnabled = True
+    # Use a cold worker here. A warm 64x48 render may start and finish
+    # between two UI timer events, before the test can press Pause.
+    if film_preview._session:
+        film_preview._session.close()
+        film_preview._session = None
+    film.cameraDiffusionEnabled = True
     while not film_preview._job:
         yield
     assert film_preview._job.key == film_preview._key(film)
     film.live_preview = False
     started = len(starts)
-    film.scannerWhiteCorrection = True
-    film.scannerWhiteLevel = 0.3
+    film.cameraDiffusionStrength = 0.3
     dev.exposure = 0.75
     yield from assert_paused(1.5, second, started)
     film.live_preview = True
-    film.scannerWhiteLevel = 0.8
+    film.cameraDiffusionStrength = 0.8
     third = yield from ready(second)
     assert len(starts) == started + 1 and set(starts) == {film_preview._key(film)}, starts
     assert not sibling.live_preview and not sibling.node_tree.nodes["Film Result"].image
@@ -200,10 +204,10 @@ def run(folder):
     with closing(oiio.ImageInput.open(third)) as reader:
         np.testing.assert_allclose(reader.read_image(format=oiio.FLOAT)[..., :3],
                                    expected, rtol=1e-3, atol=4e-4)
-    visible = ("Grain Model", "Saturation", "Particle Area", "Strength RGB", "Boost EV",
-               "Camera Diffusion", "Halo Warmth", "White Correction", "Black Level",
-               "Live Preview")
-    hidden = ("Film Exposure", "Print Exposure", "Print Diffusion", "Unsharp Amount",
+    visible = ("Saturation", "Particle Area", "Strength RGB", "Boost EV",
+               "Diffusion", "Halo Warmth", "Live Preview")
+    hidden = ("Grain Model", "Camera Diffusion", "Scanner", "White Correction", "Black Level",
+              "Film Exposure", "Print Exposure", "Print Diffusion", "Unsharp Amount",
               "Glare Roughness", "Spatial Scale", "Refresh Preview", "Live preview · Ready")
     for drawn in layouts.values():
         assert all(name in drawn for name in visible) and not any(name in drawn for name in hidden), drawn

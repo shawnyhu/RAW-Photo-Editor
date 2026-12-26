@@ -333,3 +333,71 @@ Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未
 修复后同一安装包的 SHA-256 为 `bd6742965f5ec9287d24662ecb8090962c32574035de0944dd08f5dc41e7d630`。在 Blender 5.3.0 上，[Windows 综合](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51633775996/job/159599406823)和[胶片专项](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51633775996/job/159599406773)分别通过 22 和 6 项。[Mac Apple Silicon](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/51634726941/job/159602632516)在 macOS 26.7.3 使用 Metal 通过同样的 28 项。macOS 15 的备用任务因机器容量不足未启动。Windows 使用 Mesa llvmpipe。两平台各自的 15 组原生渲染和 6 次高清预览对照最大差均为 0。Linux 干净测试副本通过 23 项及临时路径别名条件下的实拍 DNG 中断恢复对照。详见[正式版核验记录](render-audit.md)。
 
 发布包含对应源码、两份 ZIP 和各自的 SHA-256 文件。安装包在同包验收后保持原样。Windows 构建补丁按 LF 检出，以匹配上游源码。升级前应在原来的版本上完成未结束的恢复任务。旧 OFX 工程仍应保留原版备份。
+
+## 2026-12-25 · 1.4.0-beta.1 · 混合导入、Transform 与卡片内五点色阶
+
+这次开发解决三个使用问题。已经显影的照片需要和 RAW 共用工作区。常用的曝光、转向和翻转操作要能在卡片上直接完成。色阶调整要能从直方图看出移动幅度，且自动模式必须保持原有的亮度关系。
+
+### 图库与工作区
+
+- [raster.py](../blender_raw/raster.py) 与 [raw_backend.py](../blender_raw/raw_backend.py) 按原片格式选择输入路径。JPEG、PNG、TIFF、BMP、WebP 沿用 Reader → Developer。处理方向、透明度、色彩和白平衡时无需运行 RAW 解码器。嵌入的 RGB 或灰度 ICC 使用现有 Little CMS，未添加二进制依赖。混合粘贴时由目的原片决定可用设置。[naming.py](../blender_raw/naming.py) 在允许覆盖时也保护图库里的原片。
+- [spot_meter.py](../blender_raw/spot_meter.py) 把三档手动补偿快捷按钮与数值框放在同一列。[crop_geometry.py](../blender_raw/crop_geometry.py) 和 [crop_node.py](../blender_raw/crop_node.py) 保留原节点类型，界面使用 Transform，提供两种 90° 旋转和两个翻转方向。方向校正后的坐标同时用于裁切、透视参考和导出。
+- [native_effects.py](../blender_raw/native_effects.py) 在照片工作区并排显示 Add Scene Effect 和 Compositor。插件七个入口按处理顺序排列，System Effects 收纳 Blender 的分类，Adjust 仍与原生 Color → Adjust 对齐。局部非资产节点组通过 Custom Compositor 使用。已有组和用户的真实资产库保持原状，未分类的真实资产仍可能形成系统分类。
+
+### Auto Level
+
+[levels_ui.py](../blender_raw/levels_ui.py) 用一张原生预览显示半透明 RGB 分布，重叠处为中性灰白。顶部的输出位置固定在 0%、25%、50%、75%、100%。五条连线的下端跟随输入手柄。拖动时复用直方图底图，按住 Shift 可微调，Esc 恢复按下前的模式及数值。原生数值框横向排布，标签在上。临时手柄只在按下到松开之间接收拖动事件。所有图形由插件绘制，没有引入外部界面素材。
+
+[levels_node.py](../blender_raw/levels_node.py) 的 Auto 继续对可见像素求全图共享的黑白端点，三个中间点严格等距。关闭 Auto 时冻结当前预览，带 Auto 复制到其他照片时重新测量。只有手动改变中间点才使用分段映射。对已有端点关键帧的旧节点，非等距手动分支使用 Blender 原生驱动。脚本若在建好分支后直接替换整套 Action，需再次同步节点才会检测到新动画。
+
+### 核验与边界
+
+- Linux Blender 5.3.0 的隔离测试包使用相同的插件代码和针对 Linux 的测试依赖。扩展管理器首装、原生菜单、Transform 编辑、五杆拖动、数值输入、撤销及 Esc 取消均在窗口中验证。[色阶像素测试](../tests/auto_level.py) 抽查每条斜线在三个高度的位置、RGB 叠加颜色、透明度、保存和重开。旧工程动画另做两帧 EXR 对比。
+- 与 1.3.0 对照，Auto 及关闭后的等距手动映射匹配全部 38,908 个 RGBA 分量。手动非等距映射另与独立分段插值参考对比。真实混合批次含 DNG、Sony HQ ARW、JPEG 和 PNG。DNG 的 Smart Exposure 输出与原基准一致，JPEG 旋转和 PNG 镜像的浮点结果逐像素一致。测试照片未放入分发包。
+- 本轮 GPU 合成测试使用 Linux OpenGL 软件实现。Windows x64、Apple Silicon 和硬件 GPU 还需用同一份双平台 ZIP 验收。本版本尚未发布。
+
+## 2026-12-26 · 1.4.0-beta.2 · 加快 JPEG 导入和首次打开
+
+用户反馈导入 JPEG 后读取慢。分别测量了建立照片场景、等待缩略图、首次打开到解码就绪及缓存切换。主要开销出现在重复解码、为每张缩略图重启 Python、全图浮点转换和重复排队。
+
+- [文件选择器](../blender_raw/import_preview.py) 与[图库](../blender_raw/catalog.py) 对链接的标准图片共用 320 像素缓存，保留 RAW 的旧行为。键包括路径、大小及修改时间，旧 256 像素缓存和打包原片单独处理。[调度器](../blender_raw/jobs.py) 在图库中优先提交可见照片，每批最多 12 张，完成一张即可显示。保留一个工作进程位置给交互预览。错误文件单独报告，删除批内照片时重新排队其余工作。
+- [输入处理](../blender_raw/raster.py) 在需要缩小时，先保留整数 RGB，再按条带转换至线性光。每条带包含三角滤波所需的相邻行，保留原图坐标。白平衡和胶片测光仍在原图采样。独立解码进程对大幅 ICC 输入最多同时处理三条带，分别建立 Little CMS 变换。1600 像素代理使用低压缩级别的无损浮点 EXR，完整导出不经过代理。
+- [合成器](../blender_raw/compositor.py) 在每次刷新时构建一次 Developer 实例索引。仅在文件路径、像素和配置键一致且未打包时直接复用 Reader 图像。已测试上游曝光调整、跨照片来源、嵌套组、重复实例和预览禁用状态。
+- 验证使用 Linux Blender 5.3.0 的独立安装配置和 Linux 测试依赖。12 张合成 JPEG 交替使用 4000×3000 和 6000×4000 两种图案，每轮使用新的插件缓存。三轮中位数为图库缩略图 6.61 → 2.53 秒，工作进程启动数 12 → 1。每种尺寸每轮打开两张，计至默认 Proxy 的 Reader 和 Developer 都就绪，1200 万像素 1.80 → 1.01 秒，2400 万像素 2.52 → 1.47 秒。以上不含 Viewer 绘制，系统磁盘页缓存未清空。另在实际窗口中核对两张照片切换两轮的 Viewer 像素。文件选择器完成同批缩略图后再导入，图库没有启动新的缩略图解码进程。
+- 7 组新旧解码对照包含全尺寸、代理、半尺寸、嵌入 ICC、自动和取样白平衡，浮点 RGB、测光和白平衡元数据一致。新增[图库队列测试](../tests/gallery_thumbnail_batch.py)与[开发器刷新测试](../tests/developer_refresh.py)。可在安装扩展的空白配置下用[计时脚本](../tests/jpeg_preview_benchmark.py)复测同一组 JPEG。Windows x64 和 Apple Silicon 尚未使用双平台包实测，当前为未发布测试版。
+
+## 2026-12-26 · 1.4.0-beta.3 · 一键补齐当前照片的六个节点
+
+用户希望在照片效果列表上方增加一个入口，按给定顺序补齐六个节点，并保留已有调整。
+
+- [照片效果菜单](../blender_raw/native_effects.py) 的 **Add Photo Workflow** 位于 **Raw Reader** 上方。菜单和批量操作共用同一顺序，即 Raw Reader → Raw Developer → Retouch → Transform → Spektrafilm Lite → Auto Level。命令只处理当前照片场景的顶层效果，按组的类型标记匹配。保留重命名、禁用、已有重复项、原生属性和选中项。同类项按原有顺序相邻排列。其余效果保留相对顺序，排在六类之后。不会自动添加 Custom Compositor 或改写它的内部节点。
+- 新增卡片沿用逐一添加时的默认设置。新建 Developer 跟随已有 Reader 的来源。缺少 Spektrafilm Lite 时先检查后端，无法加载则不更改照片。补齐和移动共用一个撤销步骤。模拟移动中断时，发现 Blender 5.3 移除父组后，内部节点组的用户计数仍可为 1。失败路径通过实际引用检查，仅清理本次新增且已无引用的组，再恢复原顺序和选中项。
+- [菜单测试](../tests/adjust_effect_cards.py) 与[工作流测试](../tests/photo_workflow.py) 覆盖空栈、缺项、仅排序、重名、重复点击、禁用、已有重复项、跨照片来源、错误回滚及保存重开。已将工作流测试加入 Windows 和 macOS 的安装包检查。Linux Blender 5.3.0 使用独立配置安装带本地测试依赖的扩展，实际窗口点击以及单步撤销和重做通过。另通过 Developer 刷新、混合格式导入导出、原生场景管线、Transform 和 Auto Level 回归。
+- 使用 Linux 的 Spektrafilm 测试构建和软件 Vulkan 运行 `--real-film`。将 144×96 合成 JPEG 的手动曝光设为 −0.5 EV，逐一添加与一键补齐导出的 32 位浮点 EXR 共 55,296 个 RGBA 分量完全相同。Windows x64 和 Apple Silicon 尚未使用双平台 ZIP 实测。本测试版未发布。
+
+## 2026-12-26 · 1.4.0-beta.4 · JPEG 性能、胶片颗粒、直方图与预览稳定性
+
+用户反馈大图仍慢、部分富士胶片打开 Production 变色、Auto Level 停在读取提示，并提交两份 Apple Silicon 上 Blender 5.3.1 的崩溃报告。本次为未发布测试版。
+
+### JPEG
+
+- [解码器](../blender_raw/raster.py) 保留整数码值到使用时再转换。后台按带重叠边缘的图像条带并行处理。大幅嵌 ICC 的 8 位 RGB 图像在重复颜色多时，按 24 位原码精确复用色彩变换。颜色过多则回到逐像素转换。全尺寸开发按行写入 32 位浮点 EXR，保留 EXIF 方向、测光和白平衡处理。见[后端](../blender_raw/raw_backend.py)和[像素测试](../tests/raster_pixels.py)。
+- Linux Blender 5.3.0，同机合成 JPEG，beta.3 与本版交替三轮的中位数。2400 万像素到长边 1600 的代理 EXR，普通 sRGB 2.664 → 1.878 秒，内嵌 RGB ICC 5.435 → 1.929 秒。1200 万像素默认 Reader 和 Developer 的 Blender CPU 合成及质量 95 的 JPEG 导出，普通图 8.107 → 5.305 秒，内嵌 ICC 8.121 → 3.930 秒。两种导出的 RGB 哈希一致。计时不含进程启动、工程快照和界面显示，也没有计入其他四个效果。可用[计时脚本](../tests/jpeg_preview_benchmark.py)复测。
+- 2400 万像素代理进程的峰值内存分别从 243 和 255 MiB 上升到 270 和 325 MiB，完整开发时测得的峰值分别从 371 和 372 MiB 降至 183 和 245 MiB。收益受颜色分布、CPU 和磁盘缓存影响。
+
+### Film Simulation
+
+- 64 款胶片中 23 款彩色资料的分层密度排列为曝光、通道、乳剂层。旧着色器按曝光、乳剂层、通道读取，分层插值与最大密度的通道错配，造成有方向的偏色。涉及富士 18 款、柯达 3 款、爱克发和柯尼卡各 1 款。[轴顺序检查](../blender_raw/vendor/spektrafilm/grain_layout.py) 对两种可能的层和分别与实测曲线比较，无法区分时停止构建。Metal 与 Vulkan 使用相同的逐胶片判断，粒径按修正后的层顺序重新标定。构建、上游许可和补丁见[说明](../blender_raw/vendor/spektrafilm/NOTICE.md)。
+- Linux 软件 Vulkan 实际渲染 64 款 × 两个版本 × 颗粒开关。输入为 5 组灰阶和 3 组彩色块，取各色块内部的线性 RGB 均值，记录开关之间最大通道差。23 款的差值中位数从 0.470171 降至 0.000116，最大值从 0.959675 降至 0.003422。Eterna 250 的 18% 灰在关闭颗粒时为 (0.17617, 0.17837, 0.17896)，旧版开启后为 (0.63640, 0.09558, −0.01319)，修正后为 (0.17627, 0.17845, 0.17893)。全部关闭颗粒的均值和其余 41 款的 Production 均值与旧版一致。上述色块测试不覆盖所有照片、分辨率和显影设置。见[布局、粒径和实际渲染测试](../tests/film_grain_layout.py)。
+- [节点](../blender_raw/film_node.py) 的预览、预设与导出统一用 Production。Preview 简化分层模型，Grain Synthesis 对单个颗粒做采样，在当前默认采样量下实测有较强的彩色噪声，选择 Production 兼顾分层细节和色彩稳定性。节点显示为 Film Simulation，Camera Diffusion 简称 Diffusion。Scanner 不再参与渲染和新预设。保留原节点类型、旧属性路径与预设目录供旧工程加载。原先使用 Scanner 或其他颗粒模式的成片可能变化。暂停的预览需开启 Live Preview 更新，已保存的手动粒径保持原值。
+
+### Auto Level
+
+- 重开工程会移除旧计时器，慢速上游和临时读取错误也可能使采样请求失效。[界面](../blender_raw/levels_ui.py) 使用持久计时器，等待上游并自动重试。稳定时停止重复采样，移除刷新按钮。六节点 JPG 实际窗口中，等待 Film 完成后读取一次，没有额外渲染。验证了重开、慢输入、模拟 I/O 失败、色域、负值、透明像素和撤销。
+- [手柄逻辑](../blender_raw/levels_ui.py) 在移动中间调时保持阴影在黑点至中间调、高光在中间调至白点之间各自的相对位置。单独调整阴影或高光不会带动其他点。Auto 仍只确定黑白端点并使用线性映射。见[数值测试](../tests/auto_level.py)和[窗口拖动、输入与重开](../tests/auto_level_ui.py)。
+
+### 两份崩溃报告的证据和处理
+
+- 20:29:57 的合成线程在 `image_acquire_ibuf` 访问无效地址 0x28。调用栈经过 ImageOperation 和场景合成。替换或释放正在使用的图像是一种可能的触发条件，无法定位到具体图片或节点。[预览保护](../blender_raw/preview_guard.py) 配合[任务队列](../blender_raw/jobs.py)和[预览调度](../blender_raw/film_preview.py)在合成或渲染期间推迟重新绑定和回收。空闲后按会话标识和引用计数复核，撤销、重做和读档之前清理待回收记录。
+- 20:33:20 的主线程从 Python 计时器进入 `wm_save_as_mainfile_exec`，在 `ZstdWriteWrap::close` 等待压缩任务时收到 SIGSEGV。该路径与旧胶片及 Retouch 后台预览保存整个工程副本的逻辑吻合。报告没有保留最初非法访问的指令，无法确认 Zstd 或某个 Python 函数为根因。后台预览现只用 `bpy.data.libraries.write` 写入当前照片场景及其依赖，不压缩，不调用全工程另存。显式导出保留工程副本并禁用该临时副本的压缩。用户手动保存设置不变。
+- Linux Blender 5.3.0 独立安装配置使用 Linux 测试依赖和软件 Vulkan。已通过[预览保护与场景隔离](../tests/preview_guard.py)、[优先级与延后绑定](../tests/preview_scheduling.py)、[后台快照、主线程绑定与完整导出](../tests/native_scene_pipeline.py)、[交互缓存](../tests/film_interactive.py)以及预览暂停和恢复的窗口测试。两份报告都不足以认定颗粒算法造成崩溃。未在原 Mac 上复现，Windows x64 和 Apple Silicon 的实际渲染与崩溃回归仍需用目标平台安装包验证。

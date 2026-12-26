@@ -1,3 +1,16 @@
+2026-12-26 — RAW Photo Editor 1.4.0-beta.4 RGB grain correction
+
+Recognize channel-first layer curves for 23 CC BY-SA colour stocks from the
+Negs data archive. Recalculate the RMS-based particle areas and read both
+layer densities and maxima on the matching axes in Metal and Vulkan.
+
+Agfa Portrait XPS 160
+Fujifilm 64T Type II, Eterna 250, 250D, 400, Eterna Vivid 160 and 250D,
+Pro 160C, 160S and 800Z, Provia 400F and 400X, Reala Ace, Sensia 100, 200 and
+400, Superia 1600, True Definition 400 and Velvia 100F
+Kodak EXR 100T, Portra 400NC and 400VC
+Konica Professional 160
+
 2026-11-27 — Beta.6 B&W materials and film-selection recommendations
 
 The existing 56 colour film and 12 colour print indices, profile bytes,

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from . import spektrafilm_engine as engine
-from .film_effects import BY_KEY, DIR_MATRIX_PARAMETERS, FAMILIES, FIXED_EXPOSURES, GRAIN_MODELS, PROCESS_MODES
+from .film_effects import BY_KEY, DIR_MATRIX_PARAMETERS, FAMILIES, FIXED_EXPOSURES, LEGACY_SCANNER, PROCESS_MODES
 
 
 NODE_PROPERTIES = {
@@ -58,7 +58,7 @@ def read(path):
                 raise ValueError("This node supports SDR presets with Rec.709 or sRGB output primaries")
             if key == "printTiming" and value == 1:
                 raise ValueError("APD printer density requires SMPTE calibration data unavailable in this build")
-            if key in engine.HOST_PARAMETERS:
+            if key in engine.HOST_PARAMETERS or key in LEGACY_SCANNER or key == "grainModel":
                 continue
             # Keep imported stock calibration distinct from subsequent manual RNA edits.
             if key not in NODE_PROPERTIES or key in DIR_MATRIX_PARAMETERS:
@@ -66,8 +66,6 @@ def read(path):
                 continue
             if key in ("film", "paper"):
                 value = engine.stocks()[0 if key == "film" else 1][value]
-            elif key == "grainModel":
-                value = GRAIN_MODELS[value]
             elif key == "process":
                 value = PROCESS_MODES[value]
             elif key in ("cameraDiffusionFamily", "printDiffusionFamily"):

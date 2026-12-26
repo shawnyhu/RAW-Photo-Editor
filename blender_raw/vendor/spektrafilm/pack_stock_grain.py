@@ -14,6 +14,7 @@ import tomllib
 import numpy as np
 from scipy.special import ndtr
 
+from grain_layout import channel_first
 from pack_stock_data import DYEFILMS, NEGS_REVISION, reference_time
 
 
@@ -52,6 +53,9 @@ def calibration_for(profile, presets):
         sigmas = np.asarray(model["sigmas"][index], dtype=float)
         sign = -1.0 if info["type"] == "positive" else 1.0
         layers = (amplitudes * ndtr(sign * (exposure - centers) / sigmas))[:, :, None]
+    elif channel_first(profile):
+        # RMS inversion needs the same [layer, channel] layout as the shader.
+        layers = layers.swapaxes(1, 2)
     maxima = np.nanmax(layers, axis=0)
     fractions = maxima / maxima.sum(axis=0)
     floor = fractions * grain["density_min"]

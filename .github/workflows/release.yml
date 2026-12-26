@@ -92,6 +92,13 @@ jobs:
           done
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/batch_export_format.py -- --installed
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/import_batch_paths.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/raster_pixels.py -- --installed
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/photo_import.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/gallery_thumbnail_batch.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/developer_refresh.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/photo_workflow.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/preview_guard.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_grain_layout.py
           "$BLENDER" -b --factory-startup --offline-mode --python-exit-code 1 --python tests/preview_scheduling.py
           "$BLENDER" -b --factory-startup --offline-mode --python-exit-code 1 --python tests/native_source_binding.py
       - name: Exercise installed crop node and pixel output
@@ -101,6 +108,7 @@ jobs:
           "$BLENDER" -b --factory-startup --offline-mode --python-exit-code 1 --python tests/crop_detection_confidence.py
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/crop_axis_geometry.py
           "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/crop_perspective.py
+          "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/transform.py
       - name: Compare all beta.5 color recipes with the previous Metal renderer
         run: |
           set -euo pipefail
@@ -117,6 +125,7 @@ jobs:
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_color_compatibility.py -- compare "$baseline"
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_added_calibration.py -- --pixels
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_stock_defaults.py -- --pixels
+            "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_grain_layout.py -- --pixels
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/spektrafilm_processing.py -- --pixels
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_export_session.py
             "$BLENDER" -b --offline-mode --python-exit-code 1 --python tests/film_worker_render.py
@@ -276,6 +285,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $blender -b --offline-mode --python-exit-code 1 --python tests/import_batch_paths.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in 'raster_pixels', 'photo_import', 'gallery_thumbnail_batch', 'developer_refresh', 'photo_workflow', 'preview_guard', 'film_grain_layout', 'transform') {
+            & $blender -b --gpu-backend opengl --offline-mode --python-exit-code 1 --python "tests/$test.py" -- --installed
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           & $blender -b --factory-startup --offline-mode --python-exit-code 1 --python tests/preview_scheduling.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $blender -b --factory-startup --offline-mode --python-exit-code 1 --python tests/native_source_binding.py

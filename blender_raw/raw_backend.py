@@ -16,12 +16,13 @@ import numpy as np
 import OpenImageIO as oiio
 
 if __package__:
-    from . import base_look, camera_profiles, canon_wb, metering
+    from . import base_look, camera_profiles, canon_wb, metering, raster
 else:
     import base_look
     import camera_profiles
     import canon_wb
     import metering
+    import raster
 
 
 # All matrices operate on XYZ and camera samples as column vectors.
@@ -583,7 +584,7 @@ class _CameraHighlights:
 
 
 def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_name=None, *, film_meter=None, wb=None,
-                 temporary=False):
+                 temporary=False, alpha=False, fast_preview=False):
     height, width = pixels.shape[:2]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -592,26 +593,40 @@ def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_
     try:
         output = oiio.ImageOutput.create(tmp)
         linear = matrix is not None
-        spec = oiio.ImageSpec(width, height, 3, oiio.FLOAT if linear else oiio.UINT8)
+        spec = oiio.ImageSpec(width, height, 4 if alpha else 3, oiio.FLOAT if linear else oiio.UINT8)
         spec.attribute('oiio:ColorSpace', 'Linear Rec.709' if linear else 'sRGB')
         if linear:
-            spec.attribute('compression', 'none' if temporary else 'zip')
+            # Keep the interactive proxy lossless, but spend less time on deflate.
+            compression = 'zip:1' if fast_preview else 'zip'
+            spec.attribute('compression', 'none' if temporary else compression)
             if input_name:
                 spec.attribute(_CAMERA_INPUT_ATTRIBUTE, input_name)
             if wb and all(math.isfinite(v) for v in wb) and wb[0] > 0:
                 spec.attribute('PhotoEditor:Temperature', float(wb[0]))
                 spec.attribute('PhotoEditor:Tint', float(wb[1]))
-            metering.write_exr_metadata(spec, pixels, matrix, divisor, appearance, film_meter=film_meter)
+            metering.write_exr_metadata(spec, pixels, matrix, divisor, appearance, film_meter=film_meter, alpha=alpha)
         if not output or not output.open(tmp, spec):
             raise OSError(output.geterror() if output else oiio.geterror())
         try:
+            # Deferred RGB sources already deliver float32 linear samples.
+            # Stream them to EXR without a full float frame or identity matrix.
+            direct = ((fast_preview or isinstance(pixels, raster._EncodedRGB))
+                      and not alpha and not (appearance and appearance.enabled)
+                      and divisor == 1. and np.array_equal(matrix, np.eye(3)))
             lines = 32 if appearance and appearance.enabled else 128
+            if direct and fast_preview:
+                lines = height
             for y in range(0, height, lines):
                 chunk = pixels[y:y+lines, :, :3]
-                if linear:
+                if linear and not direct:
                     chunk = (chunk.astype(np.float32) / divisor) @ matrix.T
                     if appearance and appearance.enabled:
                         chunk = appearance.apply(chunk)
+                    if alpha:
+                        # LUTs and WB operate on straight RGB. Blender's linear EXRs
+                        # carry associated alpha, including at transparent edges.
+                        opacity = pixels[y:y+lines, :, 3:4]
+                        chunk = np.concatenate((chunk * opacity, opacity), axis=-1)
                 if not output.write_scanlines(y, y + len(chunk), 0, np.ascontiguousarray(chunk)):
                     raise OSError(output.geterror())
         finally:
@@ -964,6 +979,69 @@ def _decode_apple(source, output_path, settings):
                             temporary=settings.get('temporary_output', False))
 
 
+def _image_white_balance(pixels, settings):
+    """Adjust rendered RGB relative to the existing Developer neutral (5500 K, 0)."""
+    mode = settings.get('white_balance', 'CAMERA')
+    identity = np.eye(3, dtype=np.float32)
+    if mode == 'CAMERA':
+        # The illuminant used by the original processor is unknown.
+        return identity, None
+    reference = _white_xyz(5500, 0)
+    if mode == 'CUSTOM':
+        wb = settings['temperature'], settings['tint']
+        if wb == (5500, 0):
+            return identity, wb
+        illuminant = _adapt(reference, _D65) @ _white_xyz(*wb)
+        illuminant /= illuminant[1]
+    else:
+        height, width = pixels.shape[:2]
+        if mode == 'SAMPLE':
+            x = round(float(np.clip(settings['neutral_x'], 0, 1)) * (width - 1))
+            y = round(float(np.clip(settings['neutral_y'], 0, 1)) * (height - 1))
+            r = max(1, round(min(width, height) * .004))
+            patch = pixels[max(0, y-r):y+r+1, max(0, x-r):x+r+1]
+        else:
+            stride = max(1, max(width, height) // 256)
+            patch = pixels[::stride, ::stride]
+        values = patch.reshape(-1, pixels.shape[-1])
+        rgb = values[:, :3]
+        valid = (rgb.min(axis=1) > .001) & (rgb.max(axis=1) < .98)
+        alpha = values[:, 3] if values.shape[1] == 4 else None
+        if alpha is not None:
+            valid &= alpha > 0
+        if mode == 'SAMPLE' and valid.sum() * 2 < len(values):
+            raise ValueError("Choose a visible, well-exposed neutral area for white balance")
+        if not valid.any():
+            return identity, None
+        neutral = np.average(rgb[valid].astype(np.float64), axis=0,
+                             weights=alpha[valid] if alpha is not None else None)
+        if mode == 'AUTO':
+            # A colored subject occupying the whole frame is a poor gray card.
+            neutral = np.clip(neutral, neutral[1] * .5, neutral[1] * 2)
+        illuminant = np.linalg.solve(_XYZ_TO_709, neutral)
+        illuminant /= illuminant[1]
+        wb = _white_controls(_adapt(_D65, reference) @ illuminant)
+    matrix = _XYZ_TO_709 @ _adapt(illuminant, _D65) @ np.linalg.inv(_XYZ_TO_709)
+    return matrix.astype(np.float32), wb
+
+
+def _decode_image(source, output_path, settings):
+    percent = settings.get('preview_percent', 100)
+    resizing = bool(settings.get('preview') or percent != 100)
+    jpeg = Path(source).suffix.lower() in raster.JPEG_EXTENSIONS
+    pixels, name = raster.read(source, for_resize=resizing or jpeg)
+    matrix, wb = _image_white_balance(pixels, settings)
+    appearance = _Rendering({}, 0, 1.0, settings)
+    alpha = pixels.shape[2] == 4
+    film_meter = None
+    if resizing:
+        film_meter = metering.film_metadata(pixels, matrix, appearance=appearance, alpha=alpha)
+        pixels = raster.resize(pixels, 1600 if settings.get('preview') else None, percent=percent)
+    return _write_image(output_path, pixels, matrix, appearance=appearance, input_name=name, wb=wb,
+                        alpha=alpha, film_meter=film_meter, temporary=settings.get('temporary_output', False),
+                        fast_preview=bool(settings.get('preview')))
+
+
 def decode(source_path, output_path, settings):
     """Decode to a scene-linear Rec.709 float EXR and return (width, height).
 
@@ -971,6 +1049,8 @@ def decode(source_path, output_path, settings):
     the resulting negative and super-white values without clipping them.
     """
     source = str(source_path)
+    if raster.is_raster(source):
+        return _decode_image(source, output_path, settings)
     input_kind = settings.get('camera_input')
     # A worker request saved by an older version can still carry APPLE_AUTO.
     if input_kind in {'APPLE', 'APPLE_AUTO'}:
@@ -1172,6 +1252,8 @@ def _rawpy_thumbnail(source_path, import_preview):
 
 def thumbnail(source_path, output_path, *, import_preview=False):
     """Write an upright JPEG using the camera's embedded data when available."""
+    if raster.is_raster(source_path):
+        return bool(_write_image(output_path, raster.thumbnail(source_path, 256 if import_preview else 320)))
     import rawpy
     try:
         pixels = _rawpy_thumbnail(source_path, import_preview)

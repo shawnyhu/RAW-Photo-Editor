@@ -50,6 +50,16 @@ On December 24, 2026, RAW Photo Editor added the separate
 An isolated preview worker may reuse compiled pipelines between recipes for the
 same size and frame. Export sessions retain their original recipe checks.
 
+On December 26, 2026, RAW Photo Editor corrected RGB grain lookup and
+particle area calibration for 23 film profiles with channel-first emulsion
+tables. Both builds apply `grain-layout.patch` and run `grain_layout.py`
+to identify the layout from the measured density and its fitted components.
+The shaders use the resulting per-stock masks for both layer interpolation
+and layer maxima. The same test selects the axes in `pack_stock_grain.py`.
+The source profile JSON, compiled library tables and stock indices are unchanged.
+The shipped Vulkan grain shader was rebuilt with glslangValidator 15.2.0
+using `glslangValidator -V shaders/vulkan/SpektraGrain.comp -o shaders/SpektraGrain.comp.spv`.
+
 Additional colour film and motion-picture print stocks come from
 [Negs by Noah Haasis](https://github.com/noahhaasis/negs/tree/2f5b5703d807e9490801d9155ac30b2c19460551/data).
 Their profiles and calibration data are CC BY-SA 4.0. They include work by Noah
@@ -110,11 +120,9 @@ The source RMS inversion and grain defaults follow Negs; Verita 200D has no
 stock-specific RMS preset and is explicitly marked as using the upstream
 generic schema defaults. Recommendations use the original 20 profiles' matching
 legacy DIR matrices, and the remaining profiles' corresponding source matrices.
-The former 36 added stocks' particle areas and all former colour profile/filter
-values remain unchanged. Existing saved recipe values are independent of these
-selection-time recommendations. Stock-specific grain and halation values are
-loaded with their effects initially disabled; diffusion and scanner effects
-start disabled as well.
+Existing saved recipe values are independent of these selection-time
+recommendations. Stock-specific grain and halation values load with their
+effects initially disabled. Diffusion starts disabled as well.
 
 For the four original slide stocks, the Python adapter supplies the stock-specific DIR
 matrices from the pinned table generator's `_dir_coupler_defaults()` when the

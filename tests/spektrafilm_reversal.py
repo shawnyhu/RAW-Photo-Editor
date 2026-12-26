@@ -58,6 +58,8 @@ def check_persistence(folder):
 
     # Earlier releases stored these imported controls solely in JSON. Reading an
     # old file must expose the original values; later manual edits take priority.
+    node.property_unset("process")
+    node.property_unset("scanNegativeInvert")
     node.preset_parameters = json.dumps({"process": 1, "scanNegativeInvert": True, "filmGamma": 1.1})
     assert not node.is_property_set("process") and not node.is_property_set("scanNegativeInvert")
     assert_controls(node, 1, True)
@@ -111,7 +113,8 @@ def check_persistence(folder):
     assert_controls(duplicate, 2, True)
     film_node.reset_recipe(duplicate)
     assert_controls(duplicate, 0, False)
-    assert not duplicate.preset_parameters and not duplicate.film
+    assert duplicate.film == spektrafilm_engine.default_film() and duplicate.use_stock_calibration
+    assert json.loads(duplicate.preset_parameters) == spektrafilm_engine.stock_defaults(duplicate.film)["parameters"]
     assert_controls(node, 1, True)
     print("PASS Lite modes: legacy presets, explicit override, partial import, duplicate, .blend, reset", flush=True)
     return node

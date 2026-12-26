@@ -178,6 +178,27 @@ def run():
     assert abs(node.angle-np.radians(1))<1e-5
     assert tuple(node.center)!=(.5,.5)
     assert invoke('FIT')=={'FINISHED'} and abs(node.crop_size-1)<1e-6
+    # Turn the line chart in display space. Detection and both modal editors
+    # must follow the new view, leaving the source image untouched on exit.
+    crop_node.reset(node,bpy.context)
+    line_chart('VERTICAL')
+    node.edit_direction='VERTICAL'
+    assert bpy.ops.blender_raw.orient(tree_name=node.id_data.name, node_name=node.name,
+                                      action='CW')=={'FINISHED'}
+    assert node.edit_direction=='HORIZONTAL'
+    assert invoke('AUTO')=={'FINISHED'} and node.direction=='HORIZONTAL'
+    for action in ('GUIDES','CROP'):
+        assert invoke(action)=={'RUNNING_MODAL'}
+        yield
+        ref=crop_editor._active.image
+        assert ref!=image and tuple(ref.size)==(200,320)
+        if action=='CROP':
+            corners=crop_node.geom.project(crop_editor._active.frame.inverse,crop_node.geom.UNIT)
+            yield from drag(corners[2],corners[2]-(.08,.08))
+        yield from finish('RET' if action=='CROP' else 'ESC')
+        assert not any(i.name.startswith('.Transform Reference') for i in bpy.data.images)
+    assert node.orientation==1 and tuple(image.size)==(320,200) and node.crop_size<1.
+    print('PASS rotated auto-detection, guide cancellation, crop edit and reference cleanup',flush=True)
     print('PASS upward lower-left drag, grab offset, release position, independent guide directions, weak detection preservation, commit/cancel, resize/move frame, keyboard rotation, fit and editor restoration',flush=True)
 
 

@@ -132,6 +132,9 @@ def run(folder, graph_only):
     parameters = spektrafilm_engine.stock_defaults(node.film)["parameters"]
     default_effects = film_node.recipe(node)["effects"]
     for key, effect in film_effects.BY_KEY.items():
+        if key in film_effects.LEGACY_SCANNER:
+            assert node.bl_rna.properties[key].is_hidden
+            continue
         assert node.is_property_set(key), key  # New nodes persist the stock's recommended settings.
         np.testing.assert_allclose(default_effects[key], parameters.get(key, effect.default), atol=1e-6, err_msg=key)
     assert node.inputs[0].links[0].from_node == dev
@@ -187,6 +190,8 @@ def run(folder, graph_only):
     node.scannerWhiteCorrection = True
     node.scannerWhiteLevel = 0.87
     persisted = film_node.recipe(node)
+    assert not persisted["effects"]["scannerEnabled"]
+    assert "scannerWhiteLevel" not in persisted["effects"]
     node.live_preview = True
     assert film_node.recipe(node) == persisted
     assert persisted["effects"]["cameraDiffusionFamily"] == 3

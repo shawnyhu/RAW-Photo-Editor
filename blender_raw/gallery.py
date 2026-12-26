@@ -470,7 +470,10 @@ def _draw_canvas():
     try:
         gpu.state.blend_set('ALPHA')
         _rectangle(_solid, (0, 0, context.region.width, height), (.065, .07, .075, 1))
-        for _, photo, x, y in _visible_cards(shown, layout):
+        from . import jobs
+        visible = list(_visible_cards(shown, layout))
+        jobs.prioritize_thumbnails(visible)
+        for _, photo, x, y in visible:
             if photo.uid == displayed_uid:
                 border = (.28, .76, .42, 1)
             elif photo.selected:

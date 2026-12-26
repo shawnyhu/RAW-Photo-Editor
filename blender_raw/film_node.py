@@ -8,7 +8,8 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
 
 from . import spektrafilm_engine
-from .film_effects import BY_KEY, DIR_MATRIX_PARAMETERS, FAMILIES, FIXED_EXPOSURES, FLOW_SECTIONS, GRAIN_MODELS, GROUPS, PROCESS_MODES
+from .film_effects import (BY_KEY, DIR_MATRIX_PARAMETERS, FAMILIES, FIXED_EXPOSURES, FLOW_SECTIONS,
+                           GRAIN_MODEL, GRAIN_MODELS, GROUPS, LEGACY_SCANNER, PROCESS_MODES)
 from .film_processing import FILM_FORMATS, PARAMETERS as PROCESSING_PARAMETERS, RGB_TO_RAW_METHODS, explicit_parameters
 
 
@@ -22,9 +23,13 @@ def recipe(node):
     settings = {key: getattr(node, key) for key in
                 ("film", "paper", "grain", "halation")}
     settings.update(exposure=0.0, print_exposure=0.0)
-    settings["grain_model"] = GRAIN_MODELS.index(node.grain_model)
-    effects = {}
+    # Preserve old RNA paths for existing files and animations, but use one
+    # recipe for all node previews and exports, including imported presets.
+    settings["grain_model"] = GRAIN_MODELS.index(GRAIN_MODEL)
+    effects = {"scannerEnabled": False}
     for key, effect in BY_KEY.items():
+        if key in LEGACY_SCANNER:
+            continue
         value = getattr(node, key)
         if isinstance(effect.default, tuple):
             value = tuple(value)
@@ -34,7 +39,7 @@ def recipe(node):
     settings["effects"] = effects
     parameters = _stored_parameters(node.preset_parameters) if node.preset_parameters else {}
     settings["parameters"] = {k: v for k, v in parameters.items()
-                              if k not in effects and k not in FIXED_EXPOSURES}
+                              if k not in BY_KEY and k not in FIXED_EXPOSURES and k != "grainModel"}
     calibration = spektrafilm_engine.added_stock_calibration(node.film)
     if calibration:
         for key, value in calibration.parameters.items():
@@ -230,7 +235,7 @@ def apply_stock_defaults(node, film=None, *, preserve_effect_choices=False):
         node.scanNegativeInvert = False
         if not preserve_effect_choices:
             node.grain = node.halation = False
-            node.grain_model = GRAIN_MODELS[0]
+            node.grain_model = GRAIN_MODEL
         node.preset_name = ""
         # Drop the previous look's hidden gamma, filters and process overrides.
         node.preset_parameters = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
@@ -243,7 +248,7 @@ def apply_stock_defaults(node, film=None, *, preserve_effect_choices=False):
         for key, effect in BY_KEY.items():
             if preserve_effect_choices and key in {
                 "cameraDiffusionEnabled", "cameraDiffusionFamily",
-                "printDiffusionEnabled", "printDiffusionFamily", "scannerEnabled",
+                "printDiffusionEnabled", "printDiffusionFamily",
             }:
                 continue
             value = parameters.get(key, effect.default)
@@ -273,7 +278,10 @@ def _preset_parameter(key):
 
 def _effect_property(effect, stored_in_old_presets):
     options = dict(name=effect.label, description=effect.description, update=_request)
-    if effect.key in {param.key for param in GROUPS["dir"]}:
+    if effect.key in LEGACY_SCANNER:
+        options["options"] = {"HIDDEN"}
+        del options["update"]
+    elif effect.key in {param.key for param in GROUPS["dir"]}:
         options["options"] = {"HIDDEN"}
     if stored_in_old_presets:
         # Version 0.14 stored these native values in the imported preset JSON.
@@ -334,7 +342,7 @@ def draw_insert(layout, developer):
     if error:
         layout.label(text=error, icon="INFO")
     else:
-        _action(layout, "blender_raw.add_spektrafilm", developer, "Add Spektrafilm Lite", "ADD")
+        _action(layout, "blender_raw.add_spektrafilm", developer, "Add Film Simulation", "ADD")
 
 
 def _operator_node(op, context, node_type):
@@ -350,7 +358,7 @@ def _operator_node(op, context, node_type):
 
 class BR_NODE_spektrafilm(bpy.types.CompositorNodeCustomGroup):
     bl_idname = FILM_TYPE
-    bl_label = "Spektrafilm Lite"
+    bl_label = "Film Simulation"
     bl_description = "Simulate film exposure, development, printing and scanning on the GPU"
     bl_icon = "IMAGE_DATA"
     bl_width_default = 240
@@ -394,9 +402,9 @@ class BR_NODE_spektrafilm(bpy.types.CompositorNodeCustomGroup):
     exposure: FloatProperty(name="Film Exposure", options={"HIDDEN"}, set_transform=_zero_ev)
     print_exposure: FloatProperty(name="Print Exposure", options={"HIDDEN"}, set_transform=_zero_ev)
     grain: BoolProperty(name="Grain", default=False, update=_request)
-    grain_model: EnumProperty(name="Grain Model",
+    grain_model: EnumProperty(name="Grain Model", options={"HIDDEN"},
                               items=[(name, name, "", index) for index, name in enumerate(GRAIN_MODELS)],
-                              default="Preview", update=_request)
+                              default=GRAIN_MODEL)
     halation: BoolProperty(name="Halation", default=False, update=_request)
 
     @classmethod
@@ -491,12 +499,7 @@ class BR_NODE_spektrafilm(bpy.types.CompositorNodeCustomGroup):
                     for i, channel in enumerate("RGB"):
                         channels.prop(self, name, index=i, text=channel)
                 else:
-                    field = controls.row()
-                    if name == "scannerWhiteLevel":
-                        field.active = self.scannerWhiteCorrection
-                    elif name == "scannerBlackLevel":
-                        field.active = self.scannerBlackCorrection
-                    field.prop(self, name)
+                    controls.row().prop(self, name)
 
     def draw_buttons(self, context, layout):
         presets = layout.row()
@@ -596,7 +599,7 @@ def insert_after(developer):
 class BR_OT_restore_film_defaults(bpy.types.Operator):
     bl_idname = "blender_raw.restore_film_defaults"
     bl_label = "Restore Film Defaults"
-    bl_description = "Restore this film's recommended print, development, grain, halation, diffusion and scanner settings"
+    bl_description = "Restore this film's recommended print, development, grain, halation and diffusion settings"
     bl_options = {"REGISTER", "UNDO"}
     tree_name: StringProperty(options={"HIDDEN"})
     node_name: StringProperty(options={"HIDDEN"})
@@ -611,8 +614,8 @@ class BR_OT_restore_film_defaults(bpy.types.Operator):
 
 class BR_OT_add_spektrafilm(bpy.types.Operator):
     bl_idname = "blender_raw.add_spektrafilm"
-    bl_label = "Add Spektrafilm"
-    bl_description = "Insert Spektrafilm after this Developer or select its existing film node"
+    bl_label = "Add Film Simulation"
+    bl_description = "Insert Film Simulation after this Developer or select its existing film node"
     bl_options = {"REGISTER", "UNDO"}
     tree_name: StringProperty(options={"HIDDEN"})
     node_name: StringProperty(options={"HIDDEN"})
@@ -630,8 +633,8 @@ class BR_OT_add_spektrafilm(bpy.types.Operator):
 
 class BR_OT_refresh_spektrafilm(bpy.types.Operator):
     bl_idname = "blender_raw.refresh_spektrafilm"
-    bl_label = "Refresh Spektrafilm Preview"
-    bl_description = "Render the image currently connected to this Spektrafilm node"
+    bl_label = "Refresh Film Simulation Preview"
+    bl_description = "Render the image currently connected to this Film Simulation node"
     tree_name: StringProperty(options={"HIDDEN"})
     node_name: StringProperty(options={"HIDDEN"})
 
@@ -643,7 +646,7 @@ class BR_OT_refresh_spektrafilm(bpy.types.Operator):
             return {"CANCELLED"}
         from . import film_bake
         if not node or not film_bake.active_input_links(node.inputs["Image"]) or node.mute:
-            self.report({"WARNING"}, "Connect an image and enable the Spektrafilm node")
+            self.report({"WARNING"}, "Connect an image and enable the Film Simulation node")
             return {"CANCELLED"}
         if not node.live_preview:
             self.report({"INFO"}, "Play Live Preview to refresh this node")

@@ -147,22 +147,29 @@ def gallery(folder):
     settings=scene.render.image_settings
     settings.file_format,settings.color_mode='PNG','RGBA'
     # The camera RAW is decoded in a separate installed Blender process.
-    out=folder/'gallery'
-    with bpy.context.temp_override(scene=scene):
-        jobs.start_export(bpy.context,[photo],out)
-    deadline=time.monotonic()+120
-    while jobs.export_running():
-        assert time.monotonic()<deadline,jobs.export_status()
-        jobs._poll_export()
-        time.sleep(.06)
-    assert not jobs.export_details(),jobs.export_details()
-    result=next(out.glob('*.png'))
-    with closing(oiio.ImageInput.open(str(result))) as reader:
-        w,h=reader.spec().width,reader.spec().height
-        assert w==h==min(source_dims),(w,h,source_dims)
-        arr=reader.read_image(format=oiio.FLOAT)
-        assert arr[:,:,0].max()>.05 and arr[:,:,3].min()>.99
-    print('PASS RAW Gallery background export',w,h,flush=True)
+    for name, expected in [('gallery', (min(source_dims),)*2), ('rotated', source_dims[::-1])]:
+        if name=='rotated':
+            crop_node.reset(node,bpy.context)
+            assert bpy.ops.blender_raw.orient(tree_name=node.id_data.name, node_name=node.name,
+                                              action='CW')=={'FINISHED'}
+            for mode in ('PREVIEW','RENDER'):
+                assert crop_node.terminal_dimensions(scene,*source_dims,mode)==expected
+        out=folder/name
+        with bpy.context.temp_override(scene=scene):
+            jobs.start_export(bpy.context,[photo],out)
+        deadline=time.monotonic()+120
+        while jobs.export_running():
+            assert time.monotonic()<deadline,jobs.export_status()
+            jobs._poll_export()
+            time.sleep(.06)
+        assert not jobs.export_details(),jobs.export_details()
+        result=next(out.glob('*.png'))
+        with closing(oiio.ImageInput.open(str(result))) as reader:
+            w,h=reader.spec().width,reader.spec().height
+            assert (w,h)==expected,(w,h,expected)
+            arr=reader.read_image(format=oiio.FLOAT)
+            assert arr[:,:,0].max()>.05 and arr[:,:,3].min()>.99
+        print('PASS RAW Gallery background export',name,w,h,flush=True)
 
 
 geometry()

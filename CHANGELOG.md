@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.4.0
+
+### Film Simulation, previews and stability
+
+- Large JPEG previews convert overlapping image strips in parallel. Large RGB JPEGs with embedded profiles reuse exact color conversions when many pixels share the same value. Full-resolution development writes float EXR scanlines in batches. The preview worker can use more memory.
+- **Film Simulation** replaces the Spektrafilm Lite label. **Camera Diffusion** is now **Diffusion**. Grain uses Production for both previews and exports. The node no longer applies Scanner adjustments. Existing projects and presets still open, but these changes can affect their appearance.
+- Corrected the color channel and emulsion layer order for 23 films including Fujifilm Eterna 250. Recalibrated the recommended grain particle sizes for those films. Saved explicit particle sizes are preserved.
+- **Auto Level** recovers automatically after opening a project, waiting for a preview or encountering a temporary read error. Removed the manual refresh button. Moving Midtones preserves the relative positions of Shadows and Highlights on either side. Moving Shadows or Highlights changes just that control. Auto continues to set only black and white.
+- Preview updates wait for Blender to finish compositing before replacing images. Background previews write the photo scene and its dependencies to an uncompressed snapshot. This avoids saving and compressing the entire project on a preview timer.
+
+### One-click setup
+
+- Choose **Add Scene Effect → Add Photo Workflow** to fill in missing stages and arrange **Raw Reader → Raw Developer → Retouch → Transform → Film Simulation → Auto Level** on the current photo. Existing cards keep their settings and switches. Other effects follow in their previous relative order. Undo restores the previous stack in one step.
+
+### Gallery and image loading
+
+- The file browser and Photo Gallery now share 320 px thumbnails for linked JPEG, PNG, TIFF, BMP and WebP files. The Gallery batches uncached images, prioritizes the visible area and keeps a separate slot available for the photo you open.
+- Large JPEG previews use less memory by converting and filtering overlapping strips in linear light. Embedded ICC profiles are processed in parallel in the background decoder.
+- When Reader and Developer need identical pixels, the Developer uses the loaded image immediately. Switching photos in a large project also avoids repeatedly scanning the same effect stacks.
+
+### Photo workflow
+
+- Import JPEG, PNG, TIFF, BMP and WebP alongside RAW originals. Raw Reader and Raw Developer handle developed images automatically, including orientation, embedded RGB and grayscale ICC profiles, and alpha. Pasting adjustments keeps each destination's source. Export checks protect originals from accidental overwrite.
+- Adjust manual exposure by one third of a stop in either direction or reset compensation to zero with the three buttons under the value.
+- **Transform** replaces the **Crop & Perspective** label. Rotate 90° in either direction, flip horizontally or vertically, and keep using crop and perspective guides. Existing projects keep their node type.
+- In the photo workspace, **Add Scene Effect** and **Compositor** share a row. The seven photo effects follow workflow order. **System Effects** groups Blender’s own categories. **Custom Compositor** is the single entry point for editable local compositor groups.
+
+### Auto Level
+
+- Adjust five input levels directly on the card. Overlaid RGB distributions have a neutral shared fill. Lines connect the fixed output marks to the moving input handles. Drag handles, hold Shift for smaller moves or type precise values below the graph.
+- **Auto** continues to stretch only the visible black and white points. Turning it off freezes the preview values. Moving an inner handle explicitly enables a manual tonal adjustment. Copying with Auto enabled measures each destination independently.
+- Existing animated black and white points continue to drive a manually shaped five-point curve when editing a legacy node.
+
 ## 1.3.0 — 2026-12-24
 
 ### Smart Exposure, interactive previews and export options

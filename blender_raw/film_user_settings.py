@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Transfer a Spektrafilm Lite look between nodes without touching the photo or preview."""
+"""Transfer a Film Simulation look between nodes without touching the photo or preview."""
 import json
 
 from . import film_node, spektrafilm_engine as engine
-from .film_effects import BY_KEY, DIR_MATRIX_PARAMETERS, FAMILIES, FIXED_EXPOSURES, GRAIN_MODELS, PROCESS_MODES
+from .film_effects import (BY_KEY, DIR_MATRIX_PARAMETERS, FAMILIES, FIXED_EXPOSURES, GRAIN_MODEL,
+                           GRAIN_MODELS, LEGACY_SCANNER, PROCESS_MODES)
 from .film_processing import PARAMETERS as PROCESSING_PARAMETERS, explicit_parameters
 
 
@@ -26,8 +27,9 @@ def _value(node, key):
 
 
 def snapshot(node):
-    controls = {key: _value(node, key) for key in _CONTROLS
-                if key not in DIR_MATRIX_PARAMETERS or node.is_property_set(key)}
+    controls = {key: _value(node, key) for key in _CONTROLS if key not in LEGACY_SCANNER
+                and (key not in DIR_MATRIX_PARAMETERS or node.is_property_set(key))}
+    controls["grain_model"] = GRAIN_MODEL
     original = json.loads(node.preset_parameters or "{}")
     if not isinstance(original, dict):
         raise ValueError("Invalid stored Spektrafilm settings")
@@ -44,10 +46,10 @@ def snapshot(node):
 
 def _validated_values(settings):
     if not isinstance(settings, dict):
-        raise ValueError("Invalid Spektrafilm Lite settings")
+        raise ValueError("Invalid Film Simulation settings")
     controls = settings.get("controls")
     if not isinstance(controls, dict) or not set(_BASE).issubset(controls) or controls.keys() - _CONTROLS:
-        raise ValueError("Invalid Spektrafilm Lite controls")
+        raise ValueError("Invalid Film Simulation controls")
     for key, value in controls.items():
         if key in ("film", "paper"):
             choices = engine.stocks()[0 if key == "film" else 1]
@@ -63,17 +65,18 @@ def _validated_values(settings):
 
     parameters = settings.get("parameters")
     if not isinstance(parameters, dict) or _EXCLUDED_NATIVE.intersection(parameters):
-        raise ValueError("Invalid Spektrafilm Lite native parameters")
+        raise ValueError("Invalid Film Simulation native parameters")
     for key, value in parameters.items():
         engine.validate_parameter(key, value)
     if parameters.get("printTiming") == 1:
         raise ValueError("APD printer density requires SMPTE calibration data unavailable in this build")
     film = settings.get("calibration_film")
     if not isinstance(film, str) or "\0" in film or type(settings.get("use_stock_calibration")) is not bool:
-        raise ValueError("Invalid Spektrafilm Lite stock calibration")
+        raise ValueError("Invalid Film Simulation stock calibration")
     film.encode("utf-8")
 
-    values = dict(controls)
+    values = {key: value for key, value in controls.items() if key not in LEGACY_SCANNER}
+    values["grain_model"] = GRAIN_MODEL
     if parameters:
         values["preset_parameters"] = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
     if film:

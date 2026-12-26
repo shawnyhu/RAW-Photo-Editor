@@ -50,4 +50,4 @@ stage, directory = sys.argv[sys.argv.index("--") + 1:]
 with patch.object(film_user_library, "_directory", return_value=Path(directory)), \
      patch.object(spektrafilm_engine, "backend_error", return_value=""):
     run(stage)
-print("PASS installed Spektrafilm Lite user preset library", stage)
+print("PASS installed Film Simulation user preset library", stage)
