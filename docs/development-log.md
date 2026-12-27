@@ -27,7 +27,7 @@
 
 ## 2026-11-23 · 胶片校准、Mac OFX 与批量导出（0.20.0–0.20.3）
 
-**Lite 与 OFX。** 0.20.0 加入独立的 Spektrafilm OFX 节点。Lite 可直接使用捆绑引擎；OFX 经独立 host 调用用户安装的完整官方插件。早期包遗漏了编译后的 Mac host。0.20.3 补齐 arm64 可执行文件，并在 ZIP 安装丢失执行位时恢复文件所有者的执行权限。排查顺序是检查 host 架构与权限、定位完整插件、核对插件版本，再渲染测试图检查曝光与 Alpha。[OFX 适配器](../blender_raw/spektrafilm_ofx_engine.py) · [Mac 运行测试](../tests/ofx_macos_runtime.py) · [实际像素测试](../tests/native_ofx_pipeline.py)
+**Lite 与 OFX。** 0.20.0 加入独立的 Spektrafilm OFX 节点。Lite 可直接使用捆绑引擎；OFX 经独立 host 调用用户安装的完整官方插件。早期包遗漏了编译后的 Mac host。0.20.3 补齐 arm64 可执行文件，并在 ZIP 安装丢失执行位时恢复文件所有者的执行权限。排查顺序是检查 host 架构与权限、定位完整插件、核对插件版本，再渲染测试图检查曝光与 Alpha。[OFX 适配器](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.2.1/blender_raw/spektrafilm_ofx_engine.py) · [Mac 运行测试](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.2.1/tests/ofx_macos_runtime.py) · [实际像素测试](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.2.1/tests/native_ofx_pipeline.py)
 
 **从负片预设切换到反转片。** 含自定义 DIR 耦合系数的 Portra 预设切到 Velvia 后，旧系数可能使画面出现青色反转。0.20.1 调整了反转片的处理模式；0.20.2 又将导入的四组校准系数与来源胶片关联。切换时使用新胶片的校准，切回来源胶片时可恢复预设值。验证要包括一份带完整校准的预设，同时检查颗粒、扩散等独立设置是否保留。[校准用例](../tests/spektrafilm_calibration.py)
 
@@ -87,7 +87,7 @@ Grid 只在创建照片工作区查看器时设置默认值。Windows 5.3.0 窗�
 
 ## 2026-11-27 · Lite 完整内置预设与材料扩充（1.0.2-beta.5）
 
-四份用户保存的 FUJI Pro 400H、FUJI Provia100f、KODAK Ektar 100、KODAK Portra 800 JSON 原样内置，按字节与原件核对。应用时恢复完整配方，保留目标 Live Preview；同名个人副本继续独立保存、重命名和删除。[资源](../blender_raw/assets/film_presets/) · [预设库](../blender_raw/film_user_library.py) · [跨进程验收](../tests/spektrafilm_user_preset_flow.py)
+四份用户保存的 FUJI Pro 400H、FUJI Provia100f、KODAK Ektar 100、KODAK Portra 800 JSON 原样内置，按字节与原件核对。应用时恢复完整配方，保留目标 Live Preview；同名个人副本继续独立保存、重命名和删除。[资源](https://github.com/shawnyhu/RAW-Photo-Editor/tree/bf0247d69bb8091bfcf9fce490e9222b609e1ed2/blender_raw/assets/film_presets) · [预设库](../blender_raw/film_user_library.py) · [跨进程验收](../tests/spektrafilm_user_preset_flow.py)
 
 材料选择器由 20 款胶片、8 款印片扩至 56/12。新增 32 款胶片与四款 Fujifilm Eterna-CP 印片来自固定版本 Negs；Kodak Vision2 50D、100T、500T 和 UltraMax 800 来自 The Dyeworks 2.2.3。仅追加原库缺少且来源、许可和校准完整的数据，保留原索引。新增材料的光谱、特性曲线与印片滤镜编译到两端原生库；选胶片时同步其 DIR、光晕与颗粒参数。新增反转片选中后采用 Negative only，Print only 的独立选择保持。四款 Dyeworks 与四款新印片的 16 对 TH-KG3 滤镜由开源参考程序求解。UltraMax 800 沿用同系列 400 的光谱模型并使用自身特性曲线，来源还含其他继承参数；模型限制及逐款归属见[材料变更记录](../blender_raw/vendor/spektrafilm/CHANGELOG.txt)和归档内 JSON。运行无需安装 OFX。
 
