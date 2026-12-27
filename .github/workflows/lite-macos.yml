@@ -1,4 +1,4 @@
-name: Xcode arm64 Film Simulation cross-build
+name: Build and sign the 1.4.1 native Metal memory guard for Apple Silicon
 
 on:
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
           "$RUNNER_TEMP/lite-python/bin/python" blender_raw/vendor/spektrafilm/build_macos.py
           vendor=blender_raw/vendor/spektrafilm
           git diff --exit-code -- "$vendor/SpektraFilm.metal" "$vendor/SpektraHanatos2025Spectra.f32" "$vendor/SpektraOutputGamutCompression.f32"
-          nm -gU "$vendor/libphoto_film.dylib" | grep photo_film_batch_prepare
+          nm -gU "$vendor/libphoto_film.dylib" | grep photo_film_last_memory_mode
           shasum -a 256 "$vendor/libphoto_film.dylib"
           file "$vendor/libphoto_film.dylib"
           codesign --verify --strict --verbose=2 "$vendor/libphoto_film.dylib"
