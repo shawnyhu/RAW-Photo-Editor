@@ -109,6 +109,32 @@ def check_image(path, width, height, baseline):
                 sha256=hashlib.sha256(pixels).hexdigest())
 
 
+def _pressure():
+    """macOS system-wide paging counters. Sample outside the timed export."""
+    if sys.platform != 'darwin':
+        return {}
+    import re
+    import subprocess
+    out = subprocess.check_output(['/usr/bin/vm_stat'], text=True)
+    page = int(re.search(r'page size of (\d+)', out)[1])
+    counts = dict(re.findall(r'^([^:\n]+):\s*(\d+)', out, re.M))
+    return {k: int(counts[k]) * page for k in ('Compressions', 'Decompressions', 'Swapins', 'Swapouts')
+            if k in counts}
+
+
+def _footprint():
+    """Read the current process via the Darwin rusage_info_v2 ABI, not peak RSS."""
+    import ctypes as ct
+    import os
+    fn = ct.CDLL('/usr/lib/libproc.dylib').proc_pid_rusage
+    fn.argtypes = (ct.c_int, ct.c_int, ct.c_void_p)
+    fields = (ct.c_uint64 * 32)()
+    if fn(os.getpid(), 2, ct.byref(fields)) != 0:
+        raise OSError("proc_pid_rusage failed")
+    # 16-byte UUID, user, system, idle wakeups, interrupts, pageins, wired, RSS, footprint.
+    return dict(rss=fields[8], footprint=fields[9], disk_read=fields[18], disk_write=fields[19])
+
+
 def export(folder, photo, index, batch):
     dest = folder / f'out-{index}.jpg'
     report = folder / f'report-{index}.jsonl'
@@ -119,15 +145,41 @@ def export(folder, photo, index, batch):
     timings = {}
     native = {}
     verify_seconds = 0
+    trace = getattr(options, 'resources', False) and sys.platform == 'darwin'
+    if trace:
+        import resource
+        start_pressure = _pressure()
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        begin = _footprint()
+    capture = film_bake._capture
+
+    def timed_capture(*args, **kwargs):
+        start = perf_counter()
+        result = capture(*args, **kwargs)
+        native['capture_seconds'] = round(perf_counter() - start, 4)
+        return result
 
     def timed_render(*values, **kwargs):
         nonlocal verify_seconds
         start = perf_counter()
+        if trace:
+            native['before_film'] = _footprint()['footprint']
+            native['loaded_decodes'] = sum(image.has_data for image in bpy.data.images
+                                           if image.get('photo_editor_decode_cache'))
+            start = perf_counter()
         result = render(*values, **kwargs)
         native['film_seconds'] = round(perf_counter() - start, 4)
         if sys.platform == 'darwin':
             mode = getattr(engine._library(), 'photo_film_last_memory_mode', None)
             native['metal_mode'] = mode() if mode else None
+            if trace:
+                import ctypes as ct
+                for key in ('scratch_saved_bytes', 'scratch_allocated_bytes'):
+                    getter = getattr(engine._library(), 'photo_film_last_' + key, None)
+                    if getter:
+                        getter.restype = ct.c_uint64
+                        native[key] = getter()
+                native['after_film'] = _footprint()['footprint']
         if options.verify_float:
             start = perf_counter()
             assert result.dtype == np.float32 and result.shape[-1] == 4
@@ -158,10 +210,24 @@ def export(folder, photo, index, batch):
     # Time the actual production paths. The film pass includes capturing the
     # upstream compositor result. No preview buffers or mocked pixels are used.
     before = batch.created + batch.reused
-    with patch.object(film_bake, '_process', timed_process), patch.object(engine, 'render_rgba', timed_render):
+    with (patch.object(film_bake, '_process', timed_process),
+          patch.object(film_bake, '_capture', timed_capture),
+          patch.object(engine, 'render_rgba', timed_render)):
         start = perf_counter()
         worker._export_items(request, addon, batch)
         elapsed = perf_counter() - start
+    if trace:
+        end = _footprint()
+        end_usage = resource.getrusage(resource.RUSAGE_SELF)
+        native.update(after_export=end['footprint'], rss=end['rss'],
+                      disk_read=end['disk_read'] - begin['disk_read'],
+                      disk_write=end['disk_write'] - begin['disk_write'],
+                      cpu_seconds=round(end_usage.ru_utime - usage.ru_utime
+                                        + end_usage.ru_stime - usage.ru_stime, 4),
+                      faults=end_usage.ru_majflt - usage.ru_majflt,
+                      loaded_after=sum(image.has_data for image in bpy.data.images
+                                       if image.get('photo_editor_decode_cache')))
+        native.update({k: v - start_pressure[k] for k, v in _pressure().items()})
     result = json.loads(report.read_text(encoding='utf-8').splitlines()[-1])
     assert result.get('ok'), result
     assert list(timings) == [retouch_node.TYPE, film_node.FILM_TYPE], timings
