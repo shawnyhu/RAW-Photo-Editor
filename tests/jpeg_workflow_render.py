@@ -11,6 +11,8 @@ export can compile shaders. Compare runs on the same host, not across systems.
 Time spent hashing is excluded from both reported durations.
 --portraits processes distinct JPEGs with the repository's portrait fixture.
 It requires a real skin mask and compares mask bytes before the film pass.
+--check-cleanup asserts that only the original node groups survive each export.
+Use --resources to log data-block counts and macOS process peak RSS after export.
 """
 from argparse import ArgumentParser
 from contextlib import closing
@@ -175,10 +177,25 @@ def benchmark(folder, width, repeat, icc):
     version = tomllib.loads(Path(addon.__file__).with_name('blender_manifest.toml').read_text(
         encoding='utf-8'))['version']
     runs = []
+    original_groups = {tree.session_uid for tree in bpy.data.node_groups}
+    image_count = None
     with engine.export_session() as batch:
         for index in range(repeat):
             photo = catalog.lookup_photo(bpy.context.scene, uids[index % len(uids)])
             path, timing = export(folder, photo, index, batch)
+            if options.check_cleanup:
+                assert {tree.session_uid for tree in bpy.data.node_groups} == original_groups
+                if not options.portraits and image_count is not None:
+                    assert len(bpy.data.images) == image_count, (len(bpy.data.images), image_count)
+                image_count = len(bpy.data.images)
+            if options.resources:
+                peak = None
+                if sys.platform == 'darwin':
+                    import resource
+                    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                timing.update(peak_rss_bytes=peak, images=len(bpy.data.images),
+                              groups=len(bpy.data.node_groups), scenes=len(bpy.data.scenes),
+                              scratch_exr=len(list(folder.rglob('*.exr'))))
             # beta.3 has the known Eterna channel error. Report its measurements
             # without treating it as a passing candidate or a pixel reference.
             stats = check_image(path, width, height, version == '1.4.0-beta.3')
@@ -197,7 +214,10 @@ parser = ArgumentParser(description=__doc__)
 parser.add_argument('--installed', action='store_true')
 parser.add_argument('--icc', action='store_true')
 parser.add_argument('--verify-float', action='store_true')
+parser.add_argument('--resources', action='store_true')
 parser.add_argument('--portraits', action='store_true')
+parser.add_argument('--check-cleanup', action='store_true',
+                    help='Check that repeated exports retain no private worker graphs or stale photo images')
 parser.add_argument('--width', type=int, default=1536)
 parser.add_argument('--repeat', type=int, default=3)
 options = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
