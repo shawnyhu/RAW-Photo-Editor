@@ -1,4 +1,4 @@
-name: Control for machine load by alternating installed Metal libraries on different 24 MP images
+name: Control for machine load by alternating installed Metal libraries on the same photo
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,8 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            suite: pairedlarge
+          - os: macos-26
+            suite: paired
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
