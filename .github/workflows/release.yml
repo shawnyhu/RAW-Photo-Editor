@@ -1,4 +1,4 @@
-name: Repeat normal-path Metal exports on two hosts with counterbalanced build order
+name: Confirm ordinary and portrait exports on Windows with reversed process order
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,12 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: windows-2025
             suite: normal
-            order: reverse
-          - os: macos-26
-            suite: normal
-            order: crossover
+          - os: windows-2025
+            suite: portrait
     env:
       ORDER: ${{ matrix.order }}
       SUITE: ${{ matrix.suite }}
