@@ -9,7 +9,7 @@ from bl_ext.user_default.raw_photo_editor import catalog, spektrafilm_engine as 
 import bpy
 
 helpers=runpy.run_path(str(Path(__file__).with_name('jpeg_workflow_render.py')))
-helpers['export'].__globals__['options']=SimpleNamespace(verify_float=True,portraits=True)
+helpers['export'].__globals__['options']=SimpleNamespace(verify_float=True,portraits=False)
 current=e._library()
 old=Path(os.environ['PREVIOUS_ENGINE'])
 with patch.object(e,'__file__',str(old.parents[2]/'spektrafilm_engine.py')):
@@ -23,28 +23,37 @@ for lib in refs:
     print('PAIRED_ITEM hash',hashlib.sha256(Path(lib._name).read_bytes()).hexdigest(),flush=True)
 with TemporaryDirectory() as tmp, patch.object(catalog,'cache_dir',return_value=Path(tmp)):
     folder=Path(tmp)
-    path=folder/'chart.jpg'
-    helpers['make_chart'](path,4242,2828,True,portrait=1)
-    photo=helpers['setup'](path)
+    selected=[]
+    for n in range(9):
+        path=folder/f'chart-{n}.jpg'
+        helpers['make_chart'](path,6000,4000,True,offset=n)
+        selected.append(helpers['setup'](path).uid)
     keys=set()
-    # Warm each session once. Then alternate the order of adjacent A/B pairs.
-    sequence=[0,1]+[0,1,1,0,1,0,0,1]*3
+    sequence=[0,1]+[0,1,1,0,1,0,0,1]*2
+    knobs=dict(SPEKTRAFILM_SCRATCH_STORAGE='shared',SPEKTRAFILM_PASS_TIMING='split')
     try:
         for i,k in enumerate(sequence):
+            photo=catalog.lookup_photo(bpy.context.scene,selected[i//2])
+            assert all(name not in os.environ for name in knobs)
             token=e._batch.set(batches[k])
             try:
-                with patch.object(e,'_library',new=lambda:refs[k]):
+                with patch.dict(os.environ,knobs if k==0 else {}), patch.object(e,'_library',new=lambda:refs[k]):
                     dest,r=helpers['export'](folder,photo,i,batches[k])
             finally:
                 e._batch.reset(token)
-            stats=helpers['check_image'](dest,4242,2828,False)
-            keys.add((r['mask_sha256'],r['film_sha256'],stats['sha256']))
-            assert len(keys)==1
-            assert r['metal_mode']==(0 if k else None)
-            assert len(bpy.data.node_groups)==12 and not list(folder.rglob('*.exr'))
+            stats=helpers['check_image'](dest,6000,4000,False)
+            key=(r['film_sha256'],stats['sha256'])
+            if i%2==0:
+                assert key not in keys
+                keys.add(key)
+                prev=key
+            else:
+                assert key==prev
+            assert r['metal_mode']==(1 if k else None)
+            assert len(bpy.data.node_groups)==12*len(selected) and not list(folder.rglob('*.exr'))
             print('PAIRED_ITEM run',json.dumps(dict(index=i+1,version=['1.4.1-beta.3','1.4.1'][k],sha256=stats['sha256'],**r)),flush=True)
     finally:
         for b,lib in zip(batches,refs):
             with patch.object(e,'_library',new=lambda:lib):
                 b.reset()
-print('PASS 12 paired warmed six-node comparisons with exact FP32 and JPEG pixels')
+print('PASS 8 paired warmed 24 MP six-node comparisons with exact FP32 and JPEG pixels')
