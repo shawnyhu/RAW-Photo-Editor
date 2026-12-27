@@ -69,7 +69,7 @@ if suite=='quality':
         print('GRAIN_PARITY',len(maps[0]),'mismatches',mismatch,flush=True)
         if mismatch or len(maps[0])!=64:failures.append('grain float parity')
     if not win:run('preview_crash_stress',ui=True,limit=690)
-elif suite=='paired':
+elif suite=='pairedportrait':
     previous=next(Path(profiles['1.4.1-beta.3']).rglob('libphoto_film.dylib'))
     os.environ['PREVIOUS_ENGINE']=str(previous.resolve())
     run('paired_control',limit=3000)

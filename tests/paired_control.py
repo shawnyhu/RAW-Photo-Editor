@@ -9,7 +9,7 @@ from bl_ext.user_default.raw_photo_editor import catalog, spektrafilm_engine as 
 import bpy
 
 helpers=runpy.run_path(str(Path(__file__).with_name('jpeg_workflow_render.py')))
-helpers['export'].__globals__['options']=SimpleNamespace(verify_float=True,portraits=False)
+helpers['export'].__globals__['options']=SimpleNamespace(verify_float=True,portraits=True)
 current=e._library()
 old=Path(os.environ['PREVIOUS_ENGINE'])
 with patch.object(e,'__file__',str(old.parents[2]/'spektrafilm_engine.py')):
@@ -24,7 +24,7 @@ for lib in refs:
 with TemporaryDirectory() as tmp, patch.object(catalog,'cache_dir',return_value=Path(tmp)):
     folder=Path(tmp)
     path=folder/'chart.jpg'
-    helpers['make_chart'](path,4242,2828,True)
+    helpers['make_chart'](path,4242,2828,True,portrait=1)
     photo=helpers['setup'](path)
     keys=set()
     # Warm each session once. Then alternate the order of adjacent A/B pairs.
@@ -38,7 +38,7 @@ with TemporaryDirectory() as tmp, patch.object(catalog,'cache_dir',return_value=
             finally:
                 e._batch.reset(token)
             stats=helpers['check_image'](dest,4242,2828,False)
-            keys.add((r['film_sha256'],stats['sha256']))
+            keys.add((r['mask_sha256'],r['film_sha256'],stats['sha256']))
             assert len(keys)==1
             assert r['metal_mode']==(0 if k else None)
             assert len(bpy.data.node_groups)==12 and not list(folder.rglob('*.exr'))
