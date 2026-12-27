@@ -20,7 +20,9 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if not ui:cmd+=['-b']
     if win:cmd+=['--gpu-backend','opengl']
     if ui:cmd+=['--enable-event-simulate','--window-geometry','30','30','1200','850']
-    cmd+=['--offline-mode','--python-exit-code','1','-P','tests/'+test+'.py']
+    cmd+=['--offline-mode','--python-exit-code','1']
+    if tag=='-probe': cmd+=['-P','tests/context_probe.py']
+    cmd+=['-P','tests/'+test+'.py']
     if args:cmd+=['--',*args]
     marker=out/(label+'.json')
     if ui:cmd+=['--',str(marker.resolve())]+(['--baseline'] if tag.startswith('-prev') and test == 'adaptive_preview_ui' else (['--rapid-switch'] if tag=='-fast' else []))
@@ -47,20 +49,9 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('first fit','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
+            if line.startswith(('CONTEXT_PROBE','first fit','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-profiles={'1.5.0-beta.3':new}
-for version,archive in [('1.4.2-beta.1','release.zip')]:
-    previous=str(Path(new).with_name('profile-'+version))
-    Path(previous).mkdir(exist_ok=True)
-    subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
-    profiles[version]=previous
-old=profiles['1.4.2-beta.1']
-for idx,profile in enumerate([old,new,new,old]):
-    tag=('-prev' if old==profile else '-new')+str(idx)
-    run('adaptive_preview_ui',profile,tag,ui=True,limit=750)
-    run('preview_crash_stress',profile,tag,ui=True,limit=690)
-run('adaptive_preview_ui',new,'-fast',ui=True,limit=480)
-if failures:sys.exit('Failed tests '+str(failures))
-print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
+for tag in ('-probe','-a','-b','-c'):
+    run('preview_crash_stress',new,tag,ui=True,limit=610)
+if failures: sys.exit(str(failures))
