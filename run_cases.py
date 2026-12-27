@@ -72,9 +72,9 @@ else:
     candidate,ref='1.4.2-beta.1','1.4.1'
     order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
     if suite=='reverse24':suite='large24'
-    if suite in ('normal','portrait') and not win:order+=order[::-1]
+    order=[candidate,ref,ref,candidate,ref,candidate,candidate,ref]
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
-    repeat={'normal':3 if win else 4,'portrait':2 if win else 3,'large24':2 if win else 7,'large33':4}[suite]
+    repeat={'normal':3,'portrait':2 if win else 3,'large24':2 if win else 7,'large33':4}[suite]
     flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
     captures=[]
     for i,version in enumerate(order):
