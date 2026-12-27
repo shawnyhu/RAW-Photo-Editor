@@ -1,4 +1,4 @@
-name: RAW Photo Editor 1.4.1 full-precision six-node and automatic Metal memory tests
+name: 1.4.1 sustained Metal protection test with reversed build order
 on: workflow_dispatch
 permissions:
   contents: read
@@ -30,24 +30,6 @@ jobs:
         include:
           - os: macos-latest
             suite: large24
-          - os: macos-latest
-            suite: large33
-          - os: macos-latest
-            suite: mixed
-          - os: macos-latest
-            suite: normal
-          - os: macos-latest
-            suite: quality
-          - os: macos-latest
-            suite: portrait
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
-            suite: quality
-          - os: windows-2025
-            suite: large24
-          - os: windows-2025
-            suite: portrait
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
