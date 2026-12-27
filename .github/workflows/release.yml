@@ -1,4 +1,4 @@
-name: Installed 1.4.2-beta.1 six-node render, memory and File New comparison against 1.4.1
+name: Measure independent Metal and EXR changes with 20 real 24 MP renders
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,27 +28,7 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: large24
-          - os: macos-26
-            suite: large33
-          - os: macos-26
-            suite: normal
-          - os: macos-26
-            suite: portrait
-          - os: macos-26
-            suite: quality
-          - os: macos-26
-            suite: mixed
-          - os: macos-latest
-            suite: reverse24
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
-            suite: large24
-          - os: windows-2025
-            suite: portrait
-          - os: windows-2025
-            suite: quality
+            suite: factors
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
