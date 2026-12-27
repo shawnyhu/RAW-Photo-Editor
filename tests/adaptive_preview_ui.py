@@ -6,6 +6,7 @@ blender --offline-mode --enable-event-simulate --window-geometry 20 20 1200 850 
     --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/pass-marker
 Only a local Linux build without a Film backend may append --skip-film.
 Use --baseline with the 1.4.2-beta.1 extension for the manual Full/Proxy comparison.
+Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 """
 from contextlib import closing
 from pathlib import Path
@@ -25,9 +26,11 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch'}
 skip_film = '--skip-film' in args
 baseline = '--baseline' in args
+rapid_switch = '--rapid-switch' in args
+assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = 3600, 2400
@@ -190,6 +193,25 @@ def check(folder):
 
     initial = yield from wait_frame(area, region, red, 'first fit', select(red))
     check_fit(initial, region)
+    if rapid_switch:
+        from bl_ext.user_default.raw_photo_editor import adaptive_preview
+        fitted_key = red.decode_key
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+        deadline = monotonic() + 15
+        while not adaptive_preview.running():
+            assert monotonic() < deadline, 'No pending detail decode'
+            yield
+        switched = yield from wait_frame(area, region, blue, 'switch before full EXR arrives', select(blue))
+        check_fit(switched, region)
+        assert not adaptive_preview.running()
+        assert red.decode_key == fitted_key and max(red.image.size) < WIDTH
+        assert blue.decode_key != red.decode_key
+        switched = yield from wait_frame(area, region, red, 'return after stale decode', select(red))
+        check_fit(switched, region)
+        assert red.decode_key == fitted_key
+        print('PASS stale detail ignored on switch and return', flush=True)
+        return
     start = monotonic()
     if baseline:
         catalog.library(bpy.context).preview_resolution = '100'
