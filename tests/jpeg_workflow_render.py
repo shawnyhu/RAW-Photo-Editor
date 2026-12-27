@@ -9,6 +9,8 @@ snapshot, Gallery previews, chart construction and verification. The first
 export can compile shaders. Compare runs on the same host, not across systems.
 --verify-float hashes the native RGBA result before EXR and JPEG encoding.
 Time spent hashing is excluded from both reported durations.
+--portraits processes distinct JPEGs with the repository's portrait fixture.
+It requires a real skin mask and compares mask bytes before the film pass.
 """
 from argparse import ArgumentParser
 from contextlib import closing
@@ -35,7 +37,7 @@ from bl_ext.user_default.raw_photo_editor import (
 )
 
 
-def make_chart(path, width, height, icc):
+def make_chart(path, width, height, icc, portrait=None):
     # Textured asymmetric ramp with a flat mid-gray patch for Eterna color drift.
     y, x = np.ogrid[:height, :width]
     level = 22 + 211 * x // width + (3*x + 5*y) % 13 - 6
@@ -44,6 +46,12 @@ def make_chart(path, width, height, icc):
     pixels[..., 1] = level - 3
     pixels[..., 2] = level - 12
     pixels[height//3:2*height//3, width//3:2*width//3] = 128
+    if portrait is not None:
+        size = height // 2
+        face = oiio.ImageBuf(str(Path(__file__).with_name('fixtures') / 'astronaut.png'))
+        tile = oiio.ImageBufAlgo.resize(face, filtername='triangle', roi=oiio.ROI(0, size, 0, size))
+        y0, x0 = height // 6 + (portrait * 37) % (height // 4), width // 24
+        pixels[y0:y0+size, x0:x0+size] = tile.get_pixels(oiio.UINT8)
     spec = oiio.ImageSpec(width, height, 3, oiio.UINT8)
     spec.attribute('CompressionQuality', 95)
     if icc:
@@ -114,17 +122,31 @@ def export(folder, photo, index, batch):
         start = perf_counter()
         result = render(*values, **kwargs)
         native['film_seconds'] = round(perf_counter() - start, 4)
-        if args.verify_float:
+        if options.verify_float:
             start = perf_counter()
             assert result.dtype == np.float32 and result.shape[-1] == 4
             native['film_sha256'] = hashlib.sha256(result).hexdigest()
-            verify_seconds = perf_counter() - start
+            verify_seconds += perf_counter() - start
         return result
 
     def timed_process(scene, root, node, *args, **kwargs):
+        nonlocal verify_seconds
+        previous = verify_seconds
         start = perf_counter()
         result = process(scene, root, node, *args, **kwargs)
-        timings[node.bl_idname] = round(perf_counter() - start, 4)
+        timings[node.bl_idname] = round(perf_counter() - start - (verify_seconds - previous), 4)
+        if node.bl_idname == retouch_node.TYPE:
+            native['empty_mask_skipped'] = result is False
+            if options.portraits:
+                start = perf_counter()
+                with closing(oiio.ImageInput.open(str(args[2]))) as mask:
+                    assert mask.spec().get_int_attribute('retouch:faces', 0) > 0
+                    values = mask.read_image(format=oiio.HALF)
+                assert np.any(values[..., 1])
+                native['mask_sha256'] = hashlib.sha256(values).hexdigest()
+                verify_seconds += perf_counter() - start
+        else:
+            native['memory_result'] = isinstance(result, bpy.types.Image)
         return result
 
     # Time the actual production paths. The film pass includes capturing the
@@ -140,19 +162,22 @@ def export(folder, photo, index, batch):
     assert batch.created + batch.reused == before + 1
     assert 'film_seconds' in native
     return dest, dict(seconds=round(elapsed - verify_seconds, 4), retouch_mask=timings[retouch_node.TYPE],
-                      capture_and_film=round(timings[film_node.FILM_TYPE] - verify_seconds, 4), **native)
+                      capture_and_film=timings[film_node.FILM_TYPE], **native)
 
 
 def benchmark(folder, width, repeat, icc):
     height = round(width * 2 / 3)
-    source = folder / 'chart.jpg'
-    make_chart(source, width, height, icc)
+    uids = []
+    for i in range(repeat if options.portraits else 1):
+        source = folder / f'chart-{i}.jpg'
+        make_chart(source, width, height, icc, i if options.portraits else None)
+        uids.append(setup(source).uid)
     version = tomllib.loads(Path(addon.__file__).with_name('blender_manifest.toml').read_text(
         encoding='utf-8'))['version']
-    photo = setup(source)
     runs = []
     with engine.export_session() as batch:
         for index in range(repeat):
+            photo = catalog.lookup_photo(bpy.context.scene, uids[index % len(uids)])
             path, timing = export(folder, photo, index, batch)
             # beta.3 has the known Eterna channel error. Report its measurements
             # without treating it as a passing candidate or a pixel reference.
@@ -162,6 +187,7 @@ def benchmark(folder, width, repeat, icc):
     seconds = [run['seconds'] for run in runs]
     result = dict(version=version, blender=bpy.app.version_string, system=platform.system(),
                   machine=platform.machine(), width=width, height=height, quality=95, icc=icc,
+                  portraits=options.portraits,
                   film='fujifilm_eterna_250', grain='Production', runs=runs,
                   median_seconds=median(seconds), warm_median_seconds=median(seconds[1:]) if repeat > 1 else None)
     print('JPEG_WORKFLOW_RESULT', json.dumps(result), flush=True)
@@ -171,12 +197,13 @@ parser = ArgumentParser(description=__doc__)
 parser.add_argument('--installed', action='store_true')
 parser.add_argument('--icc', action='store_true')
 parser.add_argument('--verify-float', action='store_true')
+parser.add_argument('--portraits', action='store_true')
 parser.add_argument('--width', type=int, default=1536)
 parser.add_argument('--repeat', type=int, default=3)
-args = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
-assert args.width >= 192 and args.repeat >= 1
+options = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
+assert options.width >= 192 and options.repeat >= 1
 assert bpy.app.background and not catalog.library(bpy.context).photos
 assert not engine.backend_error(), engine.backend_error()
 with TemporaryDirectory(prefix='jpg-six-') as root:
     with patch.object(catalog, 'cache_dir', return_value=Path(root)):
-        benchmark(Path(root), args.width, args.repeat, args.icc)
+        benchmark(Path(root), options.width, options.repeat, options.icc)

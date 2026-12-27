@@ -150,7 +150,8 @@ def _capture_scene(scene, root, mode='RENDER'):
         yield
 
 
-def _capture(scene, root, node, parents, folder, mode='RENDER', *, colorspace='Linear Rec.709'):
+def _capture(scene, root, node, parents, folder, mode='RENDER', *, colorspace='Linear Rec.709',
+             record_origin=False):
     links = active_input_links(node.inputs['Image'])
     if not links:
         raise ValueError(f'Connect an image to {node.name} before rendering')
@@ -200,6 +201,14 @@ def _capture(scene, root, node, parents, folder, mode='RENDER', *, colorspace='L
         sink.save_as_render = True
         sink.file_output_items.new('RGBA', 'input')
         connect(center.outputs['Image'], sink.inputs[0])
+        if record_origin:
+            # Sample the actual branch location in this same compositor pass.
+            # A constant socket on its own would expand to the scene dimensions.
+            origin = temporary_node('CompositorNodeBlankImage')
+            origin.inputs['Size'].default_value = (1, 1)
+            connect(info.outputs['Location'], origin.inputs['Color'])
+            sink.file_output_items.new('RGBA', 'origin')
+            connect(origin.outputs['Image'], sink.inputs[1])
         result = bpy.ops.render.render(scene=scene.name, write_still=False)
         path = folder / 'input.exr'
         if 'FINISHED' not in result or not path.is_file():
@@ -298,33 +307,112 @@ def direct_raw_input(scene, film, folder, mode='PREVIEW'):
     return (path, exposure) if path.is_file() else None
 
 
-def _process(scene, root, node, path, folder, output, *, temporary=False, mode='RENDER'):
+def standard_workflow(scene):
+    """Only optimize a static native photo stack with a single film pass."""
+    from . import crop_node, export_memory, levels_node, native_effects
+
+    if bpy.data.colorspace.working_space != 'Linear Rec.709' or not export_memory._independent_reader(scene):
+        return False
+    kinds = []
+    for effect in scene_pipeline.effects(scene, 'RENDER'):
+        root = effect.node_group
+        node = native_effects.effect_node(effect)
+        if (not node or node.mute or len(root.nodes) != 3 or not getattr(node, 'node_tree', None)
+                or {n.type for n in root.nodes if n != node} != {'GROUP_INPUT', 'GROUP_OUTPUT'}):
+            return False
+        # Never suppress extra outputs, nested graphs or render-layer dependencies.
+        if any(n.bl_idname in {'CompositorNodeGroup', 'CompositorNodeOutputFile', 'CompositorNodeViewer'}
+               or getattr(n, 'node_tree', None) for n in node.node_tree.nodes):
+            return False
+        kinds.append(node.bl_idname)
+    if kinds and kinds[-1] == levels_node.TYPE:
+        kinds.pop()
+    return (len(kinds) >= 3 and kinds[:2] == [compositor.READER_TYPE, compositor.DEVELOPER_TYPE]
+            and kinds[-1] in film_node.FILM_TYPES and kinds[2:-1] in (
+                [], [retouch_node.TYPE], [crop_node.TYPE], [retouch_node.TYPE, crop_node.TYPE]))
+
+
+def _centered(folder):
+    """Missing or invalid position data keeps the original live position graph."""
+    from contextlib import closing
+    import OpenImageIO as oiio
+
+    path = folder / 'origin.exr'
+    if not path.is_file():
+        return False
+    reader = oiio.ImageInput.open(str(path))
+    if reader is None:
+        return False
+    with closing(reader):
+        spec = reader.spec()
+        if (spec.width, spec.height, tuple(spec.channelnames)) != (1, 1, ('R', 'G', 'B', 'A')):
+            return False
+        pixels = reader.read_image(format=oiio.FLOAT)
+        return pixels is not None and not pixels[0, 0, :2].any()
+
+
+def _detach_centered(scene, root, node, stack):
+    """A baked, centered film result already owns all upstream image work."""
+    tree = node.node_tree
+    if not tree.is_editable or tree.users != 1 or len(tree.nodes) != 6:
+        return
+    nodes = tree.nodes
+    position = nodes.get('Film Position')
+    info = next((n for n in nodes if n.bl_idname == 'CompositorNodeImageInfo'), None)
+    axes = next((n for n in nodes if n.bl_idname == 'ShaderNodeSeparateXYZ'), None)
+    if (not info or not axes or not position or position.bl_idname != 'CompositorNodeTranslate'
+            or any(n.mute for n in nodes)):
+        return
+    for source, target in (
+            (nodes['Film Input'].outputs['Image'], info.inputs['Image']),
+            (info.outputs['Location'], axes.inputs[0]),
+            (axes.outputs['X'], position.inputs['X']), (axes.outputs['Y'], position.inputs['Y']),
+            (nodes['Film Result'].outputs['Image'], position.inputs['Image'])):
+        links = active_input_links(target)
+        if len(links) != 1 or links[0].from_socket != source:
+            return
+    # The existing apply_result callback also restores the original output link.
+    tree.links.new(nodes['Film Result'].outputs['Image'], nodes['Film Output'].inputs['Image'])
+    for effect in scene_pipeline.effects(scene, 'RENDER'):
+        if effect.node_group == root:
+            break
+        _change(stack, effect, 'enable_for_render', False)
+
+
+def _process(scene, root, node, path, folder, output, *, temporary=False, mode='RENDER',
+             optimize=False, omit_empty=False):
     direct = direct_raw_input(scene, node, folder, mode)
     if node.bl_idname == retouch_node.TYPE:
         from . import portrait_mask
         source, exposure = direct or (_capture(scene, root, node, path, folder, mode), 0.)
-        portrait_mask.process(source, output, raw_exposure=exposure)
-        return
+        return portrait_mask.process(source, output, raw_exposure=exposure, omit_empty=omit_empty)
 
     from . import film_backend
     params = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
     if direct:
         source, exposure = direct
-        film_backend.process(source, output, params, temporary=temporary, raw_exposure=exposure)
-    else:
-        pixels = _capture(scene, root, node, path, folder, mode)
-        film_backend.process(pixels, output, params, temporary=temporary)
+        return film_backend.process(source, output, params, temporary=temporary, raw_exposure=exposure,
+                                    memory=optimize)
+    pixels = _capture(scene, root, node, path, folder, mode, record_origin=optimize)
+    return film_backend.process(pixels, output, params, temporary=temporary, memory=optimize)
 
 
 @contextmanager
-def _materialize(scene, passes, folder, mode='RENDER'):
+def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
     with ExitStack() as stack:
         for index, ((root, node), path) in enumerate(passes.items()):
             work = folder / f'film-{index}'
             work.mkdir()
             output = work / 'result.exr'
-            _process(scene, root, node, path, work, output, temporary=True, mode=mode)
-            image = bpy.data.images.load(str(output), check_existing=False)
+            switch = (retouch_node.empty_mask_switch(node)
+                      if optimize and node.bl_idname == retouch_node.TYPE else None)
+            result = _process(scene, root, node, path, work, output, temporary=True, mode=mode,
+                              optimize=optimize, omit_empty=switch is not None)
+            if switch is not None and result is False:
+                _change(stack, switch, 'default_value', False)
+                continue
+            in_memory = isinstance(result, bpy.types.Image)
+            image = result if in_memory else bpy.data.images.load(str(output), check_existing=False)
             stack.callback(bpy.data.images.remove, image)
             if node.bl_idname == retouch_node.TYPE:
                 retouch_node.configure_image(image, output)
@@ -342,22 +430,25 @@ def _materialize(scene, passes, folder, mode='RENDER'):
                 if mode == 'RENDER' and bpy.app.background:
                     retouch_node.prepare_render(node, stack)
             else:
-                image.colorspace_settings.name = 'Linear Rec.709'
-                image.alpha_mode = 'PREMUL'
+                if not in_memory:
+                    image.colorspace_settings.name = 'Linear Rec.709'
+                    image.alpha_mode = 'PREMUL'
                 stack.callback(film_node.apply_result, node, node.node_tree.nodes['Film Result'].image)
                 film_node.apply_result(node, image)
+                if optimize and _centered(work):
+                    _detach_centered(scene, root, node, stack)
         yield
 
 
 @contextmanager
-def prepared(scene, tree, scratch):
+def prepared(scene, tree, scratch, *, optimize=False):
     """Bind full-resolution results. Only a film pass selects the film JPEG encoder."""
     passes = _scene_film_passes(scene_pipeline.upstream(scene, mode='RENDER'))
     if not passes:
         yield False
         return
     with TemporaryDirectory(dir=scratch, prefix='film-') as folder:
-        with _materialize(scene, passes, Path(folder)):
+        with _materialize(scene, passes, Path(folder), optimize=optimize):
             yield any(node.bl_idname in film_node.FILM_TYPES for _, node in passes)
 
 

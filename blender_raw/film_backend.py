@@ -1,12 +1,57 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Whole-frame, linear Rec.709 EXR exchange with the native film renderer."""
+"""Whole-frame, linear Rec.709 exchange with the native film renderer."""
 from pathlib import Path
 
 import numpy as np
 import OpenImageIO as oiio
 
 
-def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False):
+def _flip_rows(pixels):
+    """Convert top-down EXR to Blender rows in place, with one small scratch strip."""
+    height = len(pixels)
+    half = height // 2
+    rows = min(half, max(1, (1 << 20) // pixels.strides[0]))
+    if not rows:
+        return
+    scratch = np.empty_like(pixels[:rows])
+    for start in range(0, half, rows):
+        end = min(start + rows, half)
+        top = pixels[start:end]
+        bottom = pixels[height - end:height - start]
+        scratch[:len(top)] = top
+        top[:] = bottom[::-1]
+        bottom[:] = scratch[:len(top)][::-1]
+
+
+def _opaque_image(pixels):
+    """Give an isolated CPU compositor its transient float result, without an EXR."""
+    import bpy
+
+    height, width, _ = pixels.shape
+    if not bpy.app.background or bpy.data.colorspace.working_space != 'Linear Rec.709':
+        return None
+    try:
+        image = bpy.data.images.new('.Film Result', width, height, alpha=True, float_buffer=True)
+    except (MemoryError, RuntimeError):
+        return None
+    keep = False
+    try:
+        # Every alpha is exactly one. Blender's default straight and premul
+        # representations coincide. Reassigning properties reloads the buffer.
+        if image.colorspace_settings.name != 'Linear Rec.709' or image.size[:] != (width, height):
+            return None
+        _flip_rows(pixels)
+        image.pixels.foreach_set(pixels.ravel())
+        image.update()
+        keep = True
+        return image
+    finally:
+        if not keep:
+            bpy.data.images.remove(image)
+
+
+def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False):
+    """Return the file domain, or a caller-owned temporary Blender image when requested."""
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
     if engine != 'lite':
@@ -85,9 +130,16 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
             strip[..., 3] = 1
         if not np.isfinite(strip).all():
             raise RuntimeError("Spektrafilm returned invalid pixels")
+    height, width, count = pixels.shape
+    # Bound the extra Blender buffer to 256 MB. Leave transparency and
+    # oversized frames on the established premultiplied EXR path.
+    if (memory and temporary and not draft and count == 4 and alpha is None
+            and width * height <= 16_000_000):
+        image = _opaque_image(pixels)
+        if image is not None:
+            return image
     del alpha
 
-    height, width, count = pixels.shape
     spec = oiio.ImageSpec(width, height, count, oiio.FLOAT)
     spec.attribute("oiio:ColorSpace", "Linear Rec.709")
     spec.attribute("compression", "none" if temporary else "zip")

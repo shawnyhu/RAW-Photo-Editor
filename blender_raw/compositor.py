@@ -1299,11 +1299,12 @@ def export_photo(context, photo, path, scene, *, low_memory=False):
     render.use_file_extension = False
     from contextlib import ExitStack
     with TemporaryDirectory(prefix=".blender-photo-editor-", dir=destination.parent) as folder, ExitStack() as state:
-        if low_memory and bpy.app.background:
+        optimize = bpy.app.background and not low_memory and film_bake.standard_workflow(scene)
+        if bpy.app.background and (low_memory or optimize):
             from . import export_memory
             state.enter_context(export_memory.prepare(scene, photo))
         temporary = Path(folder) / destination.name
-        with film_bake.prepared(scene, None, folder) as has_film:
+        with film_bake.prepared(scene, None, folder, optimize=optimize) as has_film:
             settings = render.image_settings
             full_chroma = (has_film and settings.file_format == 'JPEG'
                            and settings.quality == 100 and settings.color_mode == 'RGB')

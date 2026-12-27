@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1-beta.2 — 2026-12-27
+
+- Background exports with a standard photo workflow capture the film input position once. Centered scans no longer need the upstream effects to run again for placement. Translated scans retain their live position.
+- Retouch processes guided-filter sums in strips. After full detection, an unedited selection with three exactly empty mask channels can skip resizing, writing and applying a blank mask.
+- Opaque temporary RGBA film results up to 16 megapixels can pass directly to Blender in 32-bit float. Transparent images, larger images and low-memory exports keep the file exchange path.
+
 ## 1.4.1-beta.1 — 2026-12-26
 
 - Film Simulation prepares the native renderer while the export worker develops the photo or the preview worker captures its input. Metal prepares 19 common compute pipelines and creates others on demand.
