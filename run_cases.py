@@ -16,16 +16,16 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     test,*args=case.split()
     label=test+tag
     print('RUN',label,flush=True)
-    cmd=[blender]
+    cmd=[blender]+(['--factory-startup'] if test=='context_control' else [])
     if not ui:cmd+=['-b']
     if win:cmd+=['--gpu-backend','opengl']
     if ui:cmd+=['--enable-event-simulate','--window-geometry','30','30','1200','850']
     cmd+=['--offline-mode','--python-exit-code','1']
     if tag=='-probe': cmd+=['-P','tests/context_probe.py']
     cmd+=['-P','tests/'+test+'.py']
-    if args:cmd+=['--',*args]
+    if args and not ui:cmd+=['--',*args]
     marker=out/(label+'.json')
-    if ui:cmd+=['--',str(marker.resolve())]+(['--baseline'] if tag.startswith('-prev') and test == 'adaptive_preview_ui' else (['--rapid-switch'] if tag=='-fast' else []))
+    if ui:cmd+=['--',str(marker.resolve()),*args]+(['--baseline'] if tag.startswith('-prev') and test == 'adaptive_preview_ui' else (['--rapid-switch'] if tag=='-fast' else []))
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -52,6 +52,8 @@ def run(case,profile=new,tag='',ui=False,limit=700):
             if line.startswith(('CONTEXT_PROBE','first fit','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
+run('context_control',new,'-control',ui=True,limit=160)
+run('context_control --native',new,'-native',ui=True,limit=160)
 for tag in ('-probe','-a','-b','-c'):
     run('preview_crash_stress',new,tag,ui=True,limit=610)
 if failures: sys.exit(str(failures))
