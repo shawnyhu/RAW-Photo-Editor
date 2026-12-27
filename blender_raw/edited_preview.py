@@ -14,7 +14,6 @@ import numpy as np
 from . import catalog, compositor, jobs
 
 
-_started = {}
 _finished = None
 _fit_requests = {}
 
@@ -106,28 +105,31 @@ def _signature(scene):
 
 
 @persistent
-def _pre(scene, *_):
+def _cancel(*_):
     global _finished
     _finished = None
-    _started[scene.as_pointer()] = (scene.get(compositor.PHOTO_TAG), _signature(scene))
-
-
-@persistent
-def _cancel(scene, *_):
-    _started.pop(scene.as_pointer(), None)
 
 
 @persistent
 def _post(scene, *_):
     global _finished
-    uid, token = _started.pop(scene.as_pointer(), (None, None))
-    if uid and uid == scene.get(compositor.PHOTO_TAG):
+    # Blender 5.3 can run composite_pre on the compositor thread. Traversing
+    # the stack there invokes Python property callbacks concurrently with the
+    # UI. Observe only completed frames and revalidate on the main timer.
+    _finished = None
+    if bpy.app.background:
+        return
+    uid = scene.get(compositor.PHOTO_TAG)
+    if not uid or not any(w.scene == scene for w in bpy.context.window_manager.windows):
+        return
+    token = _signature(scene)
+    if _fit_requests:
         for key, request in list(_fit_requests.items()):
             if request[1:3] == (scene.session_uid, uid):
                 if not request[3] and token:
                     _fit_requests[key] = (*request[:3], time.monotonic() + .75)
                 _schedule_fit()
-    if token and token == _signature(scene):
+    if token:
         _finished = token
         if not bpy.app.timers.is_registered(_commit):
             bpy.app.timers.register(_commit, first_interval=.35)
@@ -158,7 +160,8 @@ def _commit():
     if not token or bpy.app.is_job_running("COMPOSITE"):
         return
     scene = next((s for s in bpy.data.scenes if s.as_pointer() == token[0]), None)
-    if not scene or token != _signature(scene):
+    if (not scene or not any(w.scene == scene for w in bpy.context.window_manager.windows)
+            or token != _signature(scene)):
         return
     viewer = next((i for i in bpy.data.images if i.type == 'COMPOSITING'), None)
     if not viewer or not viewer.has_data:
@@ -216,13 +219,11 @@ def _commit():
 @persistent
 def _clear(*_):
     global _finished
-    _started.clear()
     _fit_requests.clear()
     _finished = None
 
 
-_handlers = ((bpy.app.handlers.composite_pre, _pre),
-             (bpy.app.handlers.composite_cancel, _cancel),
+_handlers = ((bpy.app.handlers.composite_cancel, _cancel),
              (bpy.app.handlers.composite_post, _post),
              (bpy.app.handlers.load_pre, _clear))
 

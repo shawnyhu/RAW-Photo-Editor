@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0-beta.3 — 2026-12-28
+
+- Zoom and pan to inspect a photo. The editor automatically refines the visible image and keeps the subject in place. Click **1:1** to check focus or fit the photo again. The Gallery no longer asks for Proxy, Half or Full.
+- Opening a photo fits the developed image even when Blender first displays an empty canvas. White balance and LUT variants load with their Reader, and sampling, mask and crop tools can finish before the source changes.
+- Revisiting a view can reuse previously rendered film and skin masks. Pausing Film holds its scan and keeps zoom navigation available. An inactive Developer with an unavailable LUT no longer blocks the active view.
+- Large RAW previews process highlight corrections in strips. The editor limits inactive image buffers by size and count. Exports continue to use full-resolution development.
+
 ## 1.4.2-beta.1 — 2026-12-27
 
 - Choose **File → New → Raw Photo Editor** to create an empty photo project. Blender handles unsaved changes through its usual save prompt. **Window → Open Photo Workspace** still opens the editor in the current project.

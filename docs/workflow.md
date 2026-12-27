@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.4.2-beta.1**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
+This guide covers **RAW Photo Editor 1.5.0-beta.3**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
 
 ## Originals and adjustments
 
@@ -10,7 +10,17 @@ To edit photos in an existing project, choose **Window → Open Photo Workspace*
 
 Click **Import** in **Photo Gallery**. You can select RAW files, JPEG, PNG, TIFF, BMP and WebP images together. Use **File Format** to filter the gallery by extension. Select a thumbnail to activate that photo’s scene. Every photo starts with **Raw Reader → Raw Developer**. The reader chooses the input processing automatically.
 
-Use **Add Scene Effect** above the stack to add a card. In a narrow panel the button reads **Add Effect**. Click **Compositor** beside it to open or close the selected effect’s node group. For interactive edits, **Proxy** limits the long edge to 1600 pixels, **Half** halves both dimensions and **Full** uses the full developed resolution.
+Use **Add Scene Effect** above the stack to add a card. In a narrow panel the button reads **Add Effect**. Click **Compositor** beside it to open or close the selected effect’s node group.
+
+### Viewing and checking focus
+
+Select a photo to fit it in the Viewer. The first image is sized for the editor. Zoom with the mouse wheel or trackpad and pan as usual. Once the view settles, the editor develops more detail if the screen needs it. You can keep moving while **Refining** appears. The viewer keeps your focus point when the new image arrives.
+
+Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button changes magnification. The beta has no preview resolution selector. A previous selection saved in an older project does not lock the Viewer to that size.
+
+Allow Film Simulation and Retouch to finish before judging grain or masking. If you pause Film with a scan already visible, it keeps that scan until you resume live preview. A crop, color sample, mask stroke or level drag can temporarily delay the next resolution change. Zooming out keeps the detailed frame briefly so a quick move back to the subject can use it again.
+
+Keep the full original linked or packed. At high magnification a large photo may need a full decode and another film scan. A smaller image can show different grain, histogram extremes or metering. **Export** always uses full development and the effects enabled for rendering, regardless of the current zoom.
 
 ### RAW files
 

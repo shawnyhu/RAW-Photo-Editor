@@ -102,6 +102,23 @@ python3 tests/metal_scratch.py
 - 在 7 GiB 测试机上可加跑 `tests/film_mixed_batch.py -- --installed --expect-protection`。有更高工作集预算的机器可以省去该断言。用 `tests/metal_batch_factors.py` 做同进程对照时，脚本在 `--` 后只接受已校验的 1.4.1 原生库路径，在同一张照片上分别切换 Metal 缓冲复用与显影缓冲释放及结果交接。只在已触发保护的 Mac 测。
 - 新建入口用独立配置的 Blender 窗口测试，先确保没有正在编辑的工程。执行 `blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/new_photo_editor.py -- /path/to/new-marker.txt`，使用本次专用的全新文件路径，检查标记文件内容为 `PASS`。覆盖原生保存提示、取消、普通新建、连续新建及保存重开。
 
+### 自适应预览和 1:1 检查
+
+在 1.5.0 测试版中，照片库界面已移除分辨率选项。保留隐藏的旧字段供旧工程和后台脚本读取。交互预览选档见 [adaptive_preview.py](../blender_raw/adaptive_preview.py)，视野和画布恢复见 [preview_view.py](../blender_raw/preview_view.py)。仅在主线程切换图像。缩放期间用原先的可用帧。不同尺寸的 Reader 与有独立白平衡或 LUT 的 Developer 需要同时就绪。后台导出仍然请求 `full`，禁止从 Viewer 取样代替原文件。
+
+在临时配置中安装并启用同一份 ZIP 后执行以下测试。每次窗口测试使用不同的、尚不存在的标记路径，检查进程退出码为零、文件内容为 `PASS`，并搜索控制台的异常或上下文错误。窗口脚本会清空当前会话，请用独立 Blender 进程。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/adaptive_preview.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/adaptive_preview_decode.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/sony_arw6_synthetic.py
+blender -b --offline-mode --python-exit-code 1 -P tests/raw_preview_resize.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/preview_view_ui.py -- /path/to/view-marker.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/photo-marker.txt
+```
+
+与 1.4.2-beta.1 对照时，在旧安装包独立配置中运行最后一条命令，在新的标记路径后追加 `--baseline`。对照脚本自动选取旧版分辨率，计时不包含人工操作。两组使用相同的 3600×2400 JPEG 测试图。分别记录首个尺寸和中心像素匹配的画面、六节点就绪并稳定至少 650 毫秒的画面、焦点偏移和切图结果。两组画布缩放和实际处理量可以不同。另用下节的浮点值与输出像素对照验证导出画质。
+
 ### 完整照片工作流的回归测试
 
 在隔离配置中安装扩展，检查控制台中实际调用的版本。将下列命令的 `blender` 换成本机的可执行文件。Windows 托管机需要先按工作流配置 Vulkan。每轮记录相同输入尺寸、首次导出与后续导出的耗时。大图测试使用带 RGB ICC 的 JPEG。程序只计入工作进程从显影至最终 JPEG 保存和元数据写入的时间。
