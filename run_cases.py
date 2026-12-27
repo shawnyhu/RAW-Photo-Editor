@@ -52,7 +52,9 @@ for version,archive in [('1.4.2-beta.1','release.zip')]:
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
-if suite=='preview':
+if suite=='paths':
+    run('adaptive_preview --installed')
+elif suite=='preview':
     run('adaptive_preview_ui',ui=True,limit=1300)
     run('adaptive_preview_ui',profiles['1.4.2-beta.1'],'-previous',ui=True,limit=1300)
     run('preview_view_ui',ui=True,limit=210)

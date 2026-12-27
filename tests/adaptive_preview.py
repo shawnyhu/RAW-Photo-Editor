@@ -131,7 +131,12 @@ def decodes(directory):
         assert photo.decode_key == requests[0]['key']
         assert group['Developed RAW'].image['photo_editor_decode_cache'] == requests[1]['key']
         assert max(group['Developed RAW'].image.size) == max(photo.image.size) == (limit or 420)
-        assert catalog.request(photo, 'full') == full
+        # Blender resolves a previously bound EXR under /private/var on
+        # macOS and may expand an 8.3 path on Windows. Verify file identity
+        # separately while checking every decoder setting and the exact key.
+        current = catalog.request(photo, 'full')
+        assert Path(current['output']).resolve() == Path(full['output']).resolve()
+        assert dict(current, output=full['output']) == full, (current, full)
     with patch.object(engine.scene_pipeline, 'upstream', return_value=()), patch.object(jobs, '_start') as start:
         assert engine._refine(photo, 192, (), 0.) is False
         start.assert_not_called()

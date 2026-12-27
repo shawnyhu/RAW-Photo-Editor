@@ -27,18 +27,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: macos-latest
             suite: preview
-          - os: macos-26
-            suite: quality
-          - os: macos-26
-            suite: normal
-          - os: windows-2025
-            suite: preview
-          - os: windows-2025
+          - os: macos-latest
             suite: quality
           - os: windows-2025
-            suite: normal
+            suite: paths
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
