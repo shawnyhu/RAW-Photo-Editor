@@ -85,6 +85,23 @@ macOS 将命令开头的 `& $blender` 换成 `"$blender"`。这条命令使用�
 
 修改胶片桥接后要重编对应的原生库，按 [Lite 构建说明](../blender_raw/vendor/spektrafilm/NOTICE.md) 检查资源和签名。在每个平台使用[批次对照](../tests/film_export_session.py)核对单帧与批次输出，再运行[后台渲染](../tests/film_worker_render.py)确认照片切换和实际 EXR 写入。Windows 托管机单独使用 Mesa 25.3.6 软件 Vulkan 驱动。验证用的驱动不会随插件分发。
 
+### 连续大图导出和新建菜单
+
+在 1.4.2-beta.1 及后续版本排查单张越来越慢时，先按下面的方法复测。旧版本的对照包也要用同一份测试脚本。两版分别装入干净的 Blender 配置目录，使用同一台设备，交换启动顺序再测一轮。保留首次用时和每个后续样本。命令中的大图为独立的 ICC 测试图，非同一文件的重复导出。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --icc --width 6000 --repeat 7 --sequence --verify-float --resources --check-cleanup
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --icc --width 7008 --repeat 4 --sequence --verify-float --resources --check-cleanup
+python3 tests/metal_scratch.py
+```
+
+- 逐张检查 `film_sha256` 和 `sha256`。前者覆盖原生 RGBA FP32，后者覆盖 JPEG 解码 RGB。人像另用 `--portraits` 代替 `--sequence`，同时核对非空遮罩的 `mask_sha256`。
+- `capture_seconds` 是 Blender 捕获耗时，`film_seconds` 是原生调用耗时，两者均包含在 `capture_and_film` 内。整张计时已扣除像素摘要和测试用的遮罩读取时间。不要把有包含关系的列再相加。
+- Mac 的 `before_film`、`after_film` 和 `after_export` 是进程当前物理内存占用，`peak_rss_bytes` 是历史峰值。已分配临时缓冲、避免的分配量、进程占用和系统可用内存含义不同。系统压缩、解压、换入和换出计数来自每次导出前后的 `vm_stat`，按实际页大小换算为字节，包含其他进程。进程读写计数来自 Darwin 的 `RUSAGE_INFO_V2`，也不能直接当成文件大小。
+- `loaded_decodes` 与 `loaded_after` 只看插件缓存的 `Image.has_data`。在探针里访问 `Image.size` 可能重新加载文件。区分图像 ID 和已加载的像素，检查原始节点组标识和暂存 EXR。清理共享资源前先确认归属。
+- 在 7 GiB 测试机上可加跑 `tests/film_mixed_batch.py -- --installed --expect-protection`。有更高工作集预算的机器可以省去该断言。用 `tests/metal_batch_factors.py` 做同进程对照时，脚本在 `--` 后只接受已校验的 1.4.1 原生库路径，在同一张照片上分别切换 Metal 缓冲复用与显影缓冲释放及结果交接。只在已触发保护的 Mac 测。
+- 新建入口用独立配置的 Blender 窗口测试，先确保没有正在编辑的工程。执行 `blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/new_photo_editor.py -- /path/to/new-marker.txt`，使用本次专用的全新文件路径，检查标记文件内容为 `PASS`。覆盖原生保存提示、取消、普通新建、连续新建及保存重开。
+
 ### 完整照片工作流的回归测试
 
 在隔离配置中安装扩展，检查控制台中实际调用的版本。将下列命令的 `blender` 换成本机的可执行文件。Windows 托管机需要先按工作流配置 Vulkan。每轮记录相同输入尺寸、首次导出与后续导出的耗时。大图测试使用带 RGB ICC 的 JPEG。程序只计入工作进程从显影至最终 JPEG 保存和元数据写入的时间。

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.2-beta.1 — 2026-12-27
+
+- Choose **File → New → Raw Photo Editor** to create an empty photo project. Blender handles unsaved changes through its usual save prompt. **Window → Open Photo Workspace** still opens the editor in the current project.
+- On Apple Silicon, protected Film Simulation renders can reuse temporary Metal buffers after earlier film passes finish. Centered background exports can release a large decoded image after capture and pass an opaque result back to Blender in full float precision when it fits the released space. The film and grain calculations are unchanged.
+
 ## 1.4.1 — 2026-12-27
 
 - On Apple Silicon, Film Simulation automatically selects shared Metal buffers and smaller command submissions when a large image is likely to exceed the device's recommended working set. A regular render that encounters a GPU allocation failure can retry once. Mixed batches return to normal scheduling for smaller photos. You can launch Blender normally.

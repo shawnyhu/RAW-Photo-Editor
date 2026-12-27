@@ -1,10 +1,14 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.4.1**. For the previous release, see the [1.4.0 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.0/docs/workflow.md).
+This guide covers **RAW Photo Editor 1.4.2-beta.1**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
 
 ## Originals and adjustments
 
-Choose **Window → Open Photo Workspace**, then click **Import** in **Photo Gallery**. You can select RAW files, JPEG, PNG, TIFF, BMP and WebP images together. Use **File Format** to filter the gallery by extension. Select a thumbnail to activate that photo’s scene. Every photo starts with **Raw Reader → Raw Developer**. The reader chooses the input processing automatically.
+Choose **File → New → Raw Photo Editor** to start an empty, untitled project with the gallery on the left, the image in the middle and the effect stack on the right. Blender’s usual save prompt applies to unsaved changes. Choose **Cancel** to keep working in the current file.
+
+To edit photos in an existing project, choose **Window → Open Photo Workspace**.
+
+Click **Import** in **Photo Gallery**. You can select RAW files, JPEG, PNG, TIFF, BMP and WebP images together. Use **File Format** to filter the gallery by extension. Select a thumbnail to activate that photo’s scene. Every photo starts with **Raw Reader → Raw Developer**. The reader chooses the input processing automatically.
 
 Use **Add Scene Effect** above the stack to add a card. In a narrow panel the button reads **Add Effect**. Click **Compositor** beside it to open or close the selected effect’s node group. For interactive edits, **Proxy** limits the long edge to 1600 pixels, **Half** halves both dimensions and **Full** uses the full developed resolution.
 

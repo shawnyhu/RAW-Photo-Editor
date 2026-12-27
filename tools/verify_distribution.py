@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {
     "README.md", "CHANGELOG.md", "LICENSE", ".gitignore", ".gitattributes", "AGENTS.md",
     "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
+    "docs/benchmarks/1.4.2-beta.1-six-node.csv",
     "docs/benchmarks/1.4.1-six-node.csv", "docs/benchmarks/1.4.1-paired.csv",
     "docs/spektrafilm-beta5-mac-handoff.md",
     "docs/spektrafilm-beta6-mac-handoff.md",
