@@ -39,7 +39,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('PASS','RESOURCES','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:12000])
+            if line.startswith(('PASS','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(('CONTROL '+line if tag=='-reference' else line)[:12000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
 profiles={'1.4.1-beta.2':new}
@@ -65,9 +65,15 @@ if suite=='quality':
     if not win:run('preview_crash_stress',ui=True,limit=690)
 else:
     old,beta,candidate='1.4.0','1.4.1-beta.1','1.4.1-beta.2'
+    assert os.environ['SPEKTRAFILM_PASS_TIMING']=='split'
+    print('METAL split shared',flush=True)
+    run('jpeg_workflow_render --installed --width 4242 --icc --repeat 1 --verify-float',profiles[candidate],'-reference')
+    text=(out/('jpeg_workflow_render-reference.log')).read_text(errors='replace')
+    assert 'd9e5b58e3aa1636238b11f7109b1cb35a560f9c316341094767663cec38bab66' in text and '1a751ebdc480a33956d7bc11042717385d3765adf3d8c88d7e496f9bfe25b439' in text
+    print('REFERENCE_MATCH 12 MP FP32 and JPEG',flush=True)
     order=[beta,candidate,old]
-    width='4242 --icc'
-    repeat=12
+    width='6000 --icc'
+    repeat=3
     flags=' --portraits' if suite=='portrait' else ''
     captures=[]
     for i,version in enumerate(order):
@@ -89,7 +95,7 @@ else:
     for version,records in zip(order,captures):
         if version==candidate:
             print('OPTIMIZED',[(r['empty_mask_skipped'],r['memory_result']) for r in records], flush=True)
-            if any(r['empty_mask_skipped']==bool(flags) or not r['memory_result'] for r in records):
+            if any(r['empty_mask_skipped']==bool(flags) or r['memory_result'] for r in records):
                 failures.append('expected workflow path')
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)

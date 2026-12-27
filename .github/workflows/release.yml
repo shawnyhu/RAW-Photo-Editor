@@ -1,4 +1,4 @@
-name: Sustained 12 MP six-node exports on Apple Silicon
+name: Full-precision 24 MP Metal memory checks
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            suite: sustained
+            suite: split
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
@@ -71,6 +71,8 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
           blender="$mount/Blender.app/Contents/MacOS/Blender"
           system_profiler SPDisplaysDataType
+          sysctl hw.memsize
+          export SPEKTRAFILM_PASS_TIMING=split SPEKTRAFILM_SCRATCH_STORAGE=shared
           echo "VALIDATE final"
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
           mkdir -p "$BLENDER_USER_RESOURCES"
