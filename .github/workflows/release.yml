@@ -1,4 +1,4 @@
-name: Full JPEG and portrait batches on Windows and Apple Silicon
+name: 24 MP six-node ICC exports on macOS and Windows
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,26 +28,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            suite: large
-          - os: macos-latest
-            suite: portrait
+          - os: macos-26
+            suite: xl
           - os: windows-2025
-            suite: portrait
-          - os: macos-latest
-            suite: quality
-          - os: windows-2025
-            suite: quality
-          - os: macos-latest
-            suite: focus
-          - os: windows-2025
-            suite: focus
-          - os: windows-2025
-            suite: large
+            suite: xl
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
