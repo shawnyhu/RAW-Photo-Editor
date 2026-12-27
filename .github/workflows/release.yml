@@ -1,4 +1,4 @@
-name: Confirm ordinary and portrait exports on Windows with reversed process order
+name: Apple Silicon 7008 × 4672 ICC batch and counterbalanced portrait controls
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,12 +28,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
+          - os: macos-latest
+            suite: large33
+          - os: macos-latest
             suite: portrait
     env:
-      ORDER: ${{ matrix.order }}
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 76

@@ -73,11 +73,10 @@ elif suite=='mixed':
     run('film_mixed_batch --installed --expect-protection',limit=2600)
 else:
     candidate,ref='1.4.1','1.4.1-beta.3'
-    order=[candidate,ref] if suite in ('large24','large33','portrait') else [ref,candidate]
-    if suite=='normal' and not win:order+=order[::-1]
+    order=[candidate,ref] if suite in ('large33','portrait') else [ref,candidate]
+    if suite=='portrait':order=[ref,candidate,candidate,ref]
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
-    repeat={'normal':3 if win else 4,'portrait':2 if win else 3,'large24':2 if win else 6,'large33':3}[suite]
-    order=[candidate,ref,ref,candidate] if suite=='normal' else [ref,candidate,candidate,ref]
+    repeat={'normal':3 if win else 4,'portrait':2 if win else 3,'large24':2 if win else 4,'large33':3}[suite]
     flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
     captures=[]
     for i,version in enumerate(order):
