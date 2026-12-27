@@ -368,6 +368,10 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
     return (sha256(repr(state).encode('utf-8')).hexdigest(), reusable), missing_raw
 
 
+def busy():
+    return bool(_job or _pending)
+
+
 def interacting():
     """Delay changes of source scale while the user adjusts a live film recipe."""
     return bool(_dragging or (_job and _job.draft))
@@ -589,14 +593,19 @@ def _snapshot(scene, node, folder):
     return dict(package=__package__, snapshot=snapshot, scene=scene.name, tree=node.id_data.name, node=node.name)
 
 
-def _interactive(key, scene, node, scratch, direct, token, draft):
+def warm_session():
     global _session
-    folder = Path(scratch.name)
     if _session and (_session.process.poll() is not None or time.monotonic() - _session.last > 25):
         _session.close()
         _session = None
     if _session is None:
         _session = _LiveWorker()
+    return _session
+
+
+def _interactive(key, scene, node, scratch, direct, token, draft):
+    folder = Path(scratch.name)
+    warm_session()
     recipe = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
     request = dict(folder=str(folder), recipe=recipe, draft=draft, input_token=token)
     if direct:
@@ -617,6 +626,9 @@ def _start(key, scene, node, *, draft=False):
         result = str(folder / "result.exr")
         direct = film_bake.direct_raw_input(scene, node, folder)
         if node.bl_idname in film_node.FILM_TYPES and not bpy.app.background:
+            if not direct:
+                from . import viewport_tile
+                direct = viewport_tile.direct_input(scene, node)
             token = _input_key(scene, node)
             if token:
                 return _interactive(key, scene, node, scratch, direct, token, draft)

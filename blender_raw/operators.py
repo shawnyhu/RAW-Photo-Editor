@@ -87,7 +87,7 @@ class BR_OT_open_photo(bpy.types.Operator):
         lib.active_index = index
         photo = lib.photos[index]
         try:
-            compositor.open_photo(context, photo)
+            compositor.open_photo(context, photo, await_reader=True)
             jobs.open_preview(photo)
         except Exception as exc:
             photo.status, photo.error = "Develop failed", str(exc)

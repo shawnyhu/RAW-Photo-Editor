@@ -876,15 +876,21 @@ def _trim_cache_buffers():
     return None
 
 
-def _cached_image(req, packed=None):
+def _cached_image(req, packed=None, *, bound=None):
     image = packed
     if image is None:
         # Blender compares path spellings. Windows TEMP may use an 8.3 name,
         # while a repeat request or reopened project resolves to the long path.
         output = Path(req["output"]).resolve()
-        image = next((cached for cached in _cache_images()
-                      if cached.get(_CACHE_KEY) == req["key"] and not cached.packed_file
-                      and resolved(cached.filepath) == output), None)
+
+        def matches(cached):
+            return (cached.get(_CACHE_KEY) == req["key"] and not cached.packed_file
+                    and resolved(cached.filepath) == output)
+
+        if bound and not bound.library and matches(bound):
+            image = bound
+        else:
+            image = next((cached for cached in _cache_images() if matches(cached)), None)
         if image is None:
             image = bpy.data.images.load(str(output), check_existing=True)
     if image.get(_CACHE_KEY) != req["key"]:
@@ -916,14 +922,18 @@ def _cached_image(req, packed=None):
 
 def apply_image(photo, req, *, developments=None):
     from . import compositor
-    image = _cached_image(req, packed_decode(photo, req))
-    if req['mode'] == 'preview' and not bpy.app.background:
-        image['photo_editor_preview_limit'] = req['settings'].get('preview_limit', 0)
     old = photo.image
+    image = _cached_image(req, packed_decode(photo, req), bound=old if req['mode'] == 'preview' else None)
+    if req['mode'] == 'preview' and not bpy.app.background:
+        limit = req['settings'].get('preview_limit', 0)
+        if image.get('photo_editor_preview_limit') != limit:
+            image['photo_editor_preview_limit'] = limit
     if old != image:
         photo.image = image
-    photo.decode_key = req["key"]
-    photo.status, photo.error = "Ready", ""
+    if photo.decode_key != req["key"]:
+        photo.decode_key = req["key"]
+    if photo.status != "Ready" or photo.error:
+        photo.status, photo.error = "Ready", ""
     compositor.refresh_photo(photo, preview=req["mode"] == "preview", developments=developments)
     if old and old != image and old.users == 0 and not old.library:
         preview_guard.discard(old)

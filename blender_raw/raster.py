@@ -238,7 +238,7 @@ def resize_strips(pixels, w, h, *, convert=None):
     return result.get_pixels(oiio.FLOAT)
 
 
-def _decode(path, *, thumbnail_limit=None, for_resize=False):
+def _decode(path, *, thumbnail_limit=None, for_resize=False, prefetch=False):
     import numpy as np
     import OpenImageIO as oiio
 
@@ -258,6 +258,10 @@ def _decode(path, *, thumbnail_limit=None, for_resize=False):
         w, h, n = spec.width, spec.height, spec.nchannels
         if min(w, h) < 1 or w * h > 256_000_000 or spec.depth != 1 or spec.deep:
             raise ValueError("Invalid or excessive photo dimensions")
+        # Limit speculative work before allocating any full-size RGB buffers.
+        # Opening the photo explicitly always uses the normal decoder limits.
+        if prefetch and (w * h > 24_000_000 or fmt != 'jpeg' or n != 3 or spec.format != oiio.UINT8):
+            raise ValueError("Photo outside the Gallery read-ahead budget")
         alpha = spec.alpha_channel >= 0
         if n - int(alpha) not in (1, 3) or (alpha and spec.alpha_channel != n - 1):
             raise ValueError("Expected RGB or grayscale with optional alpha")
@@ -328,11 +332,11 @@ def _decode(path, *, thumbnail_limit=None, for_resize=False):
         source.close()
 
 
-def read(path, *, longest=None, percent=100, for_resize=False):
+def read(path, *, longest=None, percent=100, for_resize=False, prefetch=False):
     """Return (linear RGB[A], input name). Deferred sources support strip indexing."""
     if for_resize:
-        return _decode(path, for_resize=True)
-    pixels, name = _decode(path, for_resize=bool(longest or percent != 100))
+        return _decode(path, for_resize=True, prefetch=prefetch)
+    pixels, name = _decode(path, for_resize=bool(longest or percent != 100), prefetch=prefetch)
     return resize(pixels, longest, percent), name
 
 

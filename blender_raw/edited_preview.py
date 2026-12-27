@@ -16,13 +16,21 @@ from . import catalog, compositor, jobs
 
 _finished = None
 _fit_requests = {}
+_deferred = {}
 
 
-def fit_on_switch(context, scene, uid):
+def fit_on_switch(context, scene, uid, deferred=()):
     if bpy.app.background:
         return
     for window in context.window_manager.windows:
         if (window == context.window or window.scene == scene) and any(a.type == 'IMAGE_EDITOR' for a in window.screen.areas):
+            if window == context.window:
+                key = window.as_pointer()
+                if key in _deferred and _deferred[key][0] != window.screen.session_uid:
+                    _resume(key)
+                _deferred.pop(key, None)
+                if deferred:
+                    _deferred[key] = (window.screen.session_uid, deferred)
             _fit_requests[window.as_pointer()] = (window.screen.session_uid, scene.session_uid, uid, 0.)
     _schedule_fit()
 
@@ -36,6 +44,33 @@ def _schedule_fit():
         bpy.app.timers.register(_fit_views, first_interval=.05)
 
 
+def _resume(key, window=None):
+    screen_id, areas = _deferred.pop(key)
+    screen = next((s for s in bpy.data.screens if s.session_uid == screen_id), None)
+    if not screen:
+        return
+    restored = False
+    for area in screen.areas:
+        if (area.as_pointer() in areas and area.type == 'IMAGE_EDITOR' and not area.spaces.active.image):
+            viewer = compositor.viewer_image()
+            if viewer:
+                viewer.use_view_as_render = True
+                area.spaces.active.image = viewer
+                area.tag_redraw()
+                restored = True
+    if restored and window and window.screen == screen:
+        effects = window.scene.compositor_effects
+        if effects.active:
+            effects.active = effects.active
+
+
+@persistent
+def _restore_viewers(*_):
+    # Never serialize an intentionally empty editor while an import is running.
+    for key in tuple(_deferred):
+        _resume(key)
+
+
 def _fit_views():
     windows = {w.as_pointer(): w for w in bpy.context.window_manager.windows}
     busy = bpy.app.is_job_running("COMPOSITE")
@@ -44,10 +79,20 @@ def _fit_views():
         window = windows.get(key)
         if (not window or window.screen.session_uid != screen_id or window.scene.session_uid != scene_id
                 or window.scene.get(compositor.PHOTO_TAG) != uid):
+            if key in _deferred:
+                _resume(key)
             del _fit_requests[key]
             continue
         scene = window.scene
         photo = catalog.lookup_photo(scene, uid)
+        if key in _deferred:
+            if busy or (photo and not photo.image and not photo.error and jobs.developing(uid)):
+                retry = True
+                continue
+            _resume(key, window)
+            # Fit only after Blender has evaluated the newly attached Viewer.
+            retry = True
+            continue
         viewers = [a for a in window.screen.areas if a.type == 'IMAGE_EDITOR'
                    and a.spaces.active.image and a.spaces.active.image.type == 'COMPOSITING']
         if not viewers or not photo or photo.error:
@@ -220,10 +265,14 @@ def _commit():
 def _clear(*_):
     global _finished
     _fit_requests.clear()
+    _deferred.clear()
     _finished = None
 
 
-_handlers = ((bpy.app.handlers.composite_cancel, _cancel),
+_handlers = ((bpy.app.handlers.save_pre, _restore_viewers),
+             (bpy.app.handlers.undo_pre, _restore_viewers),
+             (bpy.app.handlers.redo_pre, _restore_viewers),
+             (bpy.app.handlers.composite_cancel, _cancel),
              (bpy.app.handlers.composite_post, _post),
              (bpy.app.handlers.load_pre, _clear))
 
@@ -234,6 +283,7 @@ def register():
 
 
 def unregister():
+    _restore_viewers()
     if bpy.app.timers.is_registered(_fit_views):
         bpy.app.timers.unregister(_fit_views)
     if bpy.app.timers.is_registered(_commit):

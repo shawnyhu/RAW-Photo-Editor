@@ -13,7 +13,7 @@ import time
 
 import bpy
 from bpy.app.handlers import persistent
-from . import catalog, export_recovery, preview_guard
+from . import catalog, export_recovery, gallery_prefetch, preview_guard
 
 
 _pending = OrderedDict()
@@ -85,10 +85,12 @@ def _params(folder, req):
     return file
 
 
-def _start(req, blender=False):
+def _start(req, blender=False, *, stage_preview=False):
     scratch = tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-job-")
     folder = Path(scratch.name)
     try:
+        if stage_preview:
+            req = dict(req, output=str(folder / 'preview.exr'), settings=dict(req['settings'], prefetch=True))
         request_file = _params(folder, req)
         if blender:
             args = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec",
@@ -141,17 +143,32 @@ def open_preview(photo):
     """Reuse the current Reader and recheck the linked Developer recipes on a gallery visit."""
     from . import adaptive_preview
     adaptive_preview.selecting(photo)
-    if photo.image and photo.decode_key and not preview_phase(photo) and not preview_guard.busy():
+    gallery_prefetch.selecting(photo)
+    # Only linked raster files can have a staged first frame. Leave the
+    # initial extraction of a packed original on the regular scheduler.
+    warm = (photo.image and photo.decode_key) or (not photo.packed and catalog.is_raster(photo))
+    if warm and not preview_phase(photo) and not preview_guard.busy():
         try:
             req = catalog.request(photo, "preview")
-            if (req["key"] == photo.decode_key
+            if (not gallery_prefetch.awaiting(photo, req)
                     and (Path(req["output"]).is_file() or catalog.packed_decode(photo, req))):
-                catalog.apply_image(photo, req)
+                _apply_reader(photo, req)
                 return
         except (OSError, ValueError, RuntimeError):
             # The normal job path reports missing originals or unreadable caches.
             pass
     preview_later(photo, immediate=True)
+
+
+def _apply_reader(photo, req):
+    from . import film_preview
+    first = not photo.image
+    catalog.apply_image(photo, req)
+    if (first and photo.scene and not bpy.app.background
+            and any(w.scene == photo.scene for w in bpy.context.window_manager.windows)):
+        # A new photo has no preceding scan to hold. Start the automatic
+        # stages without waiting for a slider interaction to finish.
+        film_preview.resolution_changed(photo.scene)
 
 
 def thumbnail_later(photo):
@@ -214,7 +231,7 @@ def _applied(photo, req, node=None):
             del photo['thumbnail_error']
     elif catalog.request(photo, "preview", recipe=node)["key"] == req["key"]:
         if node is None:
-            catalog.apply_image(photo, req)
+            _apply_reader(photo, req)
         else:
             catalog.apply_developer_image(photo, node, req)
 
@@ -240,6 +257,9 @@ def _start_preview(key):
         if key[1] == "developer" and node is None:
             return
         req = catalog.request(photo, "preview" if node is not None else key[1], recipe=node)
+        if key[1] == "preview" and gallery_prefetch.awaiting(photo, req):
+            _pending[key] = time.monotonic()
+            return
         if (Path(req["output"]).is_file() or
                 (key[1] != "thumb" and catalog.packed_decode(photo, req, node))):
             # A cached result still changes the live Image pointers. Queue
@@ -350,7 +370,7 @@ def _poll_thumbnails(scratch, items, done):
 
 def _schedule_previews():
     from . import adaptive_preview
-    slots = 2 - int(adaptive_preview.running())
+    slots = 2 - int(adaptive_preview.running()) - int(gallery_prefetch.running())
     if len(_active) >= slots:
         return
     if _pending:
@@ -416,7 +436,8 @@ def tick():
     analyzing = smart_preview.tick()
     from . import adaptive_preview
     interval = adaptive_preview.tick(not _pending and len(_active) < 2 and not analyzing)
-    if _active or _thumbnails:
+    gallery_prefetch.tick(not (_pending or _active or _thumbnails or analyzing or _export))
+    if _active or _thumbnails or gallery_prefetch.running():
         return .04
     _idle = not (analyzing or _pending or _export)
     return min(interval, .5 if _idle else .12)
@@ -683,6 +704,7 @@ def stop_previews(photo_uids=None):
     """Stop thumbnail/develop work for removed photos, or all previews on file load."""
     from . import adaptive_preview
     adaptive_preview.stop(photo_uids)
+    gallery_prefetch.stop(photo_uids)
     if photo_uids is None:
         from . import smart_preview
         smart_preview.stop()

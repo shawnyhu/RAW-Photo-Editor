@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Whole-frame, linear Rec.709 exchange with the native film renderer."""
+"""Linear Rec.709 exchange with the native film renderer."""
 from pathlib import Path
 
 import numpy as np
@@ -50,9 +50,28 @@ def _opaque_image(pixels):
             bpy.data.images.remove(image)
 
 
-def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
-            released_pixels=0):
-    """Return the file domain, or a caller-owned temporary Blender image when requested."""
+def _read_window(reader, spec, tile):
+    """Read a padded, bottom-origin rectangle from a top-down Developer EXR."""
+    left, bottom, right, top = tile['padded']
+    if (tuple(tile['size']) != (spec.width, spec.height) or not 0 <= left < right <= spec.width
+            or not 0 <= bottom < top <= spec.height):
+        raise ValueError("Film preview window does not match the developed image")
+    # Developer EXRs use scanline compression. Keep only the selected columns
+    # and limit the temporary full-width strip even for panoramic photographs.
+    pixels = np.empty((top-bottom, right-left, spec.nchannels), dtype=np.float32)
+    first = spec.y + spec.height - top
+    for start in range(0, len(pixels), 128):
+        stop = min(start + 128, len(pixels))
+        rows = reader.read_scanlines(0, 0, first + start, first + stop, spec.z, 0, spec.nchannels, oiio.FLOAT)
+        if rows is None:
+            raise OSError(reader.geterror())
+        pixels[start:stop] = rows[:, left:right]
+        del rows
+    return pixels
+
+
+def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
+    """Keep exposure, alpha handling and validation identical across Film passes."""
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
     if engine != 'lite':
@@ -73,7 +92,7 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         channels = tuple(spec.channelnames)
         if channels not in {("R", "G", "B"), ("R", "G", "B", "A")}:
             raise ValueError(f"Expected an RGB or RGBA film input, got {channels}")
-        pixels = reader.read_image(format=oiio.FLOAT)
+        pixels = reader.read_image(format=oiio.FLOAT) if tile is None else _read_window(reader, spec, tile)
         if pixels is None:
             raise OSError(reader.geterror())
     finally:
@@ -107,7 +126,7 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         pixels = rgba
         del rgba
     elif not all((pixels[y:y + rows, :, 3] == 1).all() for y in range(0, len(pixels), rows)):
-        if raw_exposure is not None and not np.any(pixels[..., 3]):
+        if tile is None and raw_exposure is not None and not np.any(pixels[..., 3]):
             raise ValueError('Decoded RAW film input is fully transparent')
         alpha = pixels[..., 3:4].copy()
         for y in range(0, len(pixels), rows):
@@ -131,16 +150,22 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
             strip[..., 3] = 1
         if not np.isfinite(strip).all():
             raise RuntimeError("Spektrafilm returned invalid pixels")
+    return pixels, domain, alpha is None
+
+
+def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
+            released_pixels=0):
+    """Return the file domain, or a caller-owned temporary Blender image when requested."""
+    pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft)
     height, width, count = pixels.shape
     # A large result may replace one released float decode of at least the
     # same dimensions in pixels. Never extend the allowance beyond 33 MP.
     limit = max(16_000_000, min(released_pixels, 33_000_000))
-    if (memory and temporary and not draft and count == 4 and alpha is None
+    if (memory and temporary and not draft and count == 4 and opaque
             and width * height <= limit):
         image = _opaque_image(pixels)
         if image is not None:
             return image
-    del alpha
 
     spec = oiio.ImageSpec(width, height, count, oiio.FLOAT)
     spec.attribute("oiio:ColorSpace", "Linear Rec.709")

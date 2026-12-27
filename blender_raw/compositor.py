@@ -1002,9 +1002,16 @@ def _set_dimensions(scene, photo, *, for_export=False):
     if images and len({tuple(item.size) for item in images}) == 1:
         image = images[0]
     if image and all(image.size):
-        scene.render.resolution_x, scene.render.resolution_y = crop_node.terminal_dimensions(
+        width, height = crop_node.terminal_dimensions(
             scene, *image.size, 'RENDER' if for_export else 'PREVIEW')
-        scene.render.resolution_percentage = 100
+        # Assigning identical RNA values still dirties Blender's render settings.
+        render = scene.render
+        if render.resolution_x != width:
+            render.resolution_x = width
+        if render.resolution_y != height:
+            render.resolution_y = height
+        if render.resolution_percentage != 100:
+            render.resolution_percentage = 100
         _fit_compositor_device(scene)
 
 
@@ -1149,14 +1156,25 @@ def refresh_photo(photo, *, preview=None, developments=None):
             _refresh_developer(node, photo, preview=preview)
 
 
-def open_photo(context, photo):
+def open_photo(context, photo, *, await_reader=False):
     scene = ensure_photo_scene(context, photo)
     _set_dimensions(scene, photo)
     window = context.window
     if window:
+        from . import gallery, edited_preview
         switched = window.scene != scene
+        # A visible Viewer starts a Blender compositor job immediately, even
+        # with an empty Reader. Its custom-node polls can overlap construction
+        # of the remaining stack on Blender versions predating 9d682848.
+        deferred = ()
+        if (await_reader and not bpy.app.background and not photo.image
+                and window.workspace.get('blender_raw_workspace')):
+            deferred = tuple(a.as_pointer() for a in window.screen.areas if a.type == 'IMAGE_EDITOR')
+            for area in window.screen.areas:
+                if area.as_pointer() in deferred and area.spaces.active.image:
+                    area.spaces.active.image = None
         window.scene = scene
-        viewer = viewer_image()
+        viewer = None if deferred else viewer_image()
         for area in window.screen.areas:
             if area.type == 'IMAGE_EDITOR' and viewer:
                 area.spaces.active.image = viewer
@@ -1166,16 +1184,15 @@ def open_photo(context, photo):
             elif area.type == 'PROPERTIES' and area.spaces.active.context == 'COMPOSITOR':
                 area.spaces.active.pin_id = None
             area.tag_redraw()
-        from . import gallery, edited_preview
         gallery.finish_workspace_panels(window)
-        if switched:
+        if switched or deferred:
             # Scene browsing alone does not invalidate a previously evaluated
             # compositor. Reassigning the same active effect sends Blender's
             # native compositor update without changing the selected card.
             active = scene.compositor_effects.active
-            if active:
+            if active and not deferred:
                 scene.compositor_effects.active = active
-            edited_preview.fit_on_switch(context, scene, photo.uid)
+            edited_preview.fit_on_switch(context, scene, photo.uid, deferred)
             _viewer_retries[scene.session_uid] = (photo.uid, 0)
             if not bpy.app.background:
                 _schedule_viewer_check(scene.session_uid, photo.uid)

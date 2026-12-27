@@ -538,7 +538,7 @@ class BR_GalleryPreferences(bpy.types.AddonPreferences):
 
 def _activate(context, index, photo, extend=False, toggle=False):
     library = catalog.library(context)
-    visible = _filtered(library)
+    visible = _filtered(library) if extend else ()
     ids = [entry[0] for entry in visible]
     if extend and ids:
         anchor_uid = _anchors.get(_key(context))
@@ -547,13 +547,15 @@ def _activate(context, index, photo, extend=False, toggle=False):
         b = ids.index(index)
         selected = set(ids[min(a,b):max(a,b)+1])
         for i, item in enumerate(library.photos):
-            item.selected = i in selected
+            if item.selected != (i in selected):
+                item.selected = i in selected
     elif toggle:
         photo.selected = not photo.selected
         _anchors[_key(context)] = photo.uid
     else:
         for i, item in enumerate(library.photos):
-            item.selected = i == index
+            if item.selected != (i == index):
+                item.selected = i == index
         _anchors[_key(context)] = photo.uid
     if not toggle and not extend:
         bpy.ops.blender_raw.open_photo(uid=photo.uid)
@@ -1536,7 +1538,11 @@ def _activate_photo_workspace(window):
         with bpy.context.temp_override(window=window):
             lib = catalog.library(bpy.context)
             if 0 <= lib.active_index < len(lib.photos):
-                compositor.open_photo(bpy.context, lib.photos[lib.active_index])
+                photo = lib.photos[lib.active_index]
+                compositor.open_photo(bpy.context, photo, await_reader=True)
+                if not photo.image:
+                    from . import jobs
+                    jobs.open_preview(photo)
     for area in window.screen.areas:
         if area.type == 'IMAGE_EDITOR':
             image = area.spaces.active.image

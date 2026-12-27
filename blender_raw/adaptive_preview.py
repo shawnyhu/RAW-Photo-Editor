@@ -8,7 +8,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, compositor, edited_preview, preview_guard, preview_view, scene_pipeline
+from . import catalog, compositor, edited_preview, preview_guard, preview_view, scene_pipeline, viewport_tile
 
 
 # Quantize demand to bound the number of EXRs generated while zooming.
@@ -29,17 +29,22 @@ def selecting(photo):
     global _swap, _intent, _failure
     if bpy.app.background:
         return
+    viewport_tile.clear()
     if _swap and (not photo.scene or _swap[0] != photo.scene.session_uid or edited_preview.fitting(photo.scene)):
         _swap = None
     _intent = _failure = None
     if photo.uid in _initial or photo.image:
         return
-    span = max((max(r.width, r.height) for w in bpy.context.window_manager.windows if w.scene == photo.scene
+    _initial[photo.uid] = initial_limit(photo.scene)
+
+
+def initial_limit(scene):
+    span = max((max(r.width, r.height) for w in bpy.context.window_manager.windows if w.scene == scene
                 for area in w.screen.areas if area.type == 'IMAGE_EDITOR'
                 for r in area.regions if r.type == 'WINDOW'), default=0)
     # Start large screens with a useful first frame while capping first-paint
     # work. Actual aspect, crop and magnification determine the settled size.
-    _initial[photo.uid] = next((e for e in _EDGES[:3] if e >= 1.06 * (span or 1400)), 2560)
+    return next((e for e in _EDGES[:3] if e >= 1.06 * (span or 1400)), 2560)
 
 
 def bound_limit(photo):
@@ -141,6 +146,8 @@ def _refine(photo, limit, views, now):
     catalog.apply_image(photo, requests[0][1], developments=developments)
     film_preview.resolution_changed(scene)
     _swap = (scene.session_uid, photo.decode_key, views)
+    if not limit:
+        viewport_tile.request(scene, views)
     jobs.redraw()
     return True
 
@@ -170,14 +177,18 @@ def _update(now, can_start):
             return .05
         jobs.redraw()
     if preview_guard.busy():
+        if _swap:
+            viewport_tile.load()
         return .05 if _swap else .12
     photo = _visible()
     if not photo:
+        viewport_tile.clear()
         _intent = None
         return .3
     scene = photo.scene
     views = preview_view.capture_views(scene)
     if _swap:
+        viewport_tile.poll(scene, views)
         scene_id, key, previous = _swap
         if (scene_id == scene.session_uid and key == photo.decode_key
                 and not edited_preview.fitting(scene)):
@@ -191,6 +202,7 @@ def _update(now, can_start):
             if views and any(v.size == old.size for v in views for old in previous if v.key == old.key):
                 return .2
         _swap = None
+        viewport_tile.clear()
     if not views or _modal() or jobs.export_running():
         _intent = None
         return .15
@@ -230,6 +242,7 @@ def tick(can_start):
 @persistent
 def reset(*_args):
     global _swap, _intent, _failure
+    viewport_tile.clear()
     _swap = _intent = _failure = None
 
 
@@ -281,6 +294,7 @@ def _draw_header(self, context):
 
 
 def register():
+    viewport_tile.register()
     bpy.utils.register_class(BR_OT_actual_pixels)
     bpy.types.IMAGE_HT_header.append(_draw_header)
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
@@ -288,6 +302,7 @@ def register():
 
 
 def unregister():
+    viewport_tile.unregister()
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
         handlers.remove(reset)
     bpy.types.IMAGE_HT_header.remove(_draw_header)

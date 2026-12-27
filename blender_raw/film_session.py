@@ -26,6 +26,63 @@ def _capture(req, path, load):
     bake.preview(bpy.data.scenes[req['scene']], tree, tree.nodes[req['node']], path, capture_only=True)
 
 
+def _detail(folder, req, session):
+    import numpy as np
+    import OpenImageIO as oiio
+    import film_tile
+    import levels_math
+
+    plan = req['plan']
+    session.draft.prepare(preview=True)
+    levels = req['levels']
+    if levels == 'auto':
+        # The provisional display uses the last full field of view. Measuring
+        # inside the tile would change the black and white points on every pan.
+        previous = oiio.ImageInput.open(req['previous'])
+        if not previous:
+            raise OSError(oiio.geterror())
+        try:
+            pixels = previous.read_image(format=oiio.FLOAT)
+            if pixels is None or pixels.shape[-1] != 4 or not (pixels[..., 3] == 1).all():
+                return
+            bounds = levels_math.auto_points(float(pixels[..., :3].min()), float(pixels[..., :3].max()))
+            levels = levels_math.even_points(*bounds) if bounds else None
+            del pixels
+        finally:
+            previous.close()
+    staging = folder / 'staging.npy'
+    film_tile.render(plan, req['source'], req['exposure'], staging)
+    try:
+        pixels = np.load(staging, allow_pickle=False, mmap_mode='r+')
+        try:
+            alpha = pixels[..., 3]
+            if not (alpha == 1).all():
+                return  # A translucent pixel would double-composite its background.
+            if levels:
+                rgb = pixels[..., :3]
+                if tuple(levels) == levels_math.even_points(levels[0], levels[-1]):
+                    rgb -= levels[0]
+                    rgb /= levels[-1] - levels[0]
+                    np.clip(rgb, 0, 1, out=rgb)
+                else:
+                    rgb[:] = levels_math.map_values(rgb, levels)
+                del rgb
+            # Feather only internal boundaries. The photo edges stay opaque.
+            for axis, (lo, hi, extent) in enumerate(zip(plan['box'][:2], plan['box'][2:], plan['size'])):
+                along = alpha.T if axis else alpha
+                ramp = np.linspace(0, 1, min(film_tile.FEATHER, along.shape[1]), dtype=np.float32)
+                if lo:
+                    along[:, :len(ramp)] *= ramp
+                if hi < extent:
+                    along[:, -len(ramp):] *= ramp[::-1]
+                del along
+        finally:
+            del alpha, pixels
+        staging.replace(folder / (req['name'] + '.npy'))
+    finally:
+        staging.unlink(missing_ok=True)
+
+
 def serve(folder, load):
     # Standalone imports in worker.py keep the final pass independent of the
     # registered snapshot package and its own export/render contexts.
@@ -33,6 +90,7 @@ def serve(folder, load):
     import spektrafilm_engine as engine
 
     inbox = folder / 'next.json'
+    detail = folder / 'detail.json'
     capture = folder / 'input.exr'
     token = None
     last = time.monotonic()
@@ -40,6 +98,15 @@ def serve(folder, load):
         # Parent normally reaps this worker first. Bound idle lifetime even if
         # the UI crashes or exits without running the extension's unregister.
         while folder.is_dir() and time.monotonic() - last < 60:
+            if detail.is_file():
+                req = json.loads(detail.read_text(encoding='utf-8'))
+                detail.unlink()
+                try:
+                    _detail(folder, req, session)
+                except Exception:
+                    traceback.print_exc()
+                    session.draft.reset()
+                last = time.monotonic()
             if not inbox.is_file():
                 time.sleep(.03)
                 continue

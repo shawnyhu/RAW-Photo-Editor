@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0-beta.4 — 2026-12-28
+
+- At 1:1, compatible Film Simulation stacks show full-density detail in the visible area while the full preview finishes. This temporary layer uses the whole photo's exposure and the previous whole-frame levels. Grain, optical effects, active retouching and spatial transforms retain the full-frame path.
+- The Gallery can read one nearby linked JPEG during idle time. Switching photos rechecks the original and settings before using any staged pixels.
+- The photo workspace waits for the Reader before attaching the Viewer on a cold open. This avoids empty composites during node creation and reduces exposure to a Python context race in Blender 5.3.
+
 ## 1.5.0-beta.3 — 2026-12-28
 
 - Zoom and pan to inspect a photo. The editor automatically refines the visible image and keeps the subject in place. Click **1:1** to check focus or fit the photo again. The Gallery no longer asks for Proxy, Half or Full.

@@ -6,6 +6,7 @@ blender --offline-mode --enable-event-simulate --window-geometry 20 20 1200 850 
     --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/pass-marker
 Only a local Linux build without a Film backend may append --skip-film.
 Use --baseline with the 1.4.2-beta.1 extension for the manual Full/Proxy comparison.
+Use --detail on the tiled build and --reference on beta.3 to time drawn 1:1 detail.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 """
 from contextlib import closing
@@ -26,7 +27,9 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference'}
+detail = '--detail' in args
+measure = detail or '--reference' in args
 skip_film = '--skip-film' in args
 baseline = '--baseline' in args
 rapid_switch = '--rapid-switch' in args
@@ -42,6 +45,11 @@ def chart(path, blue):
     rgb[..., 0] = np.linspace(130, 255, WIDTH, dtype=np.uint8)
     rgb[..., 1] = np.linspace(0, 160, HEIGHT, dtype=np.uint8)[:, None]
     rgb[..., 2] = 40
+    if measure and not blue:
+        # Two-pixel line pairs around the panned inspection point. The 1:1
+        # framebuffer must resolve them before we report a visible detail.
+        x = np.arange(int(WIDTH*.52), int(WIDTH*.68))
+        rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
     if blue:
         rgb = rgb[..., ::-1].copy()
     with closing(oiio.ImageOutput.create(str(path))) as output:
@@ -158,6 +166,30 @@ def wait_frame(area, region, photo, stage, start, *, full=False):
     raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
 
 
+def observe_detail(start, area, readings):
+    import gpu
+    if bpy.context.area != area or readings:
+        return
+    region = bpy.context.region
+    if abs(view(region)[2] - WIDTH) > 2:
+        return
+    if detail:
+        from bl_ext.user_default.raw_photo_editor import viewport_tile
+        tile = viewport_tile._detail
+        if not tile or not tile.drawn:
+            return
+        assert tile.size == (WIDTH, HEIGHT) and tuple(area.spaces.active.image.size) != tile.size
+    elif tuple(area.spaces.active.image.size) != (WIDTH, HEIGHT):
+        return
+    pixels = gpu.state.active_framebuffer_get().read_color(
+        region.width//2-24, region.height//2-2, 48, 4, 4, 0, 'FLOAT')
+    red = np.array(pixels, dtype=np.float32).reshape(4, 48, 4)[..., 0]
+    contrast = float(np.mean(abs(red[:, 2:] - red[:, :-2])))
+    if contrast > .16:
+        readings.append(monotonic() - start)
+        print(f'1:1 drawn +{readings[0]:.3f}s line contrast {contrast:.4f}', flush=True)
+
+
 def check(folder):
     assert not bpy.app.background
     bpy.context.preferences.view.show_splash = False
@@ -223,7 +255,23 @@ def check(folder):
         before = view(region)
         assert abs(before[2] - WIDTH) < 2 and np.max(abs(before[:2] - .5)) > .01, before
         print('zoom target', before, flush=True)
-    after = yield from wait_frame(area, region, red, 'zoom', start, full=True)
+    readings = []
+    if measure:
+        probe = bpy.types.SpaceImageEditor.draw_handler_add(
+            observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
+    try:
+        after = yield from wait_frame(area, region, red, 'zoom', start, full=True)
+    finally:
+        if measure:
+            bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+    if measure:
+        assert readings, 'No 1:1 line pairs resolved in the Image Editor'
+    if detail:
+        from bl_ext.user_default.raw_photo_editor import viewport_tile
+        assert viewport_tile._detail is None
+        assert not any(film_preview._DRAFT in image for image in bpy.data.images)
+        assert viewport_tile.direct_input(red.scene, native_effects.effect_node(red.scene.compositor_effects[4]))
+
     assert tuple(red.image.size) == (WIDTH, HEIGHT)
     assert abs(after[2] - WIDTH) < 2 and np.max(abs(after[:2] - .5)) > .01, after
     if not baseline:
