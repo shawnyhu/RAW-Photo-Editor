@@ -66,7 +66,14 @@ def _fit_views():
             # A composite of the initial 1920 x 1080 placeholder can complete
             # before the Reader. Only permit a custom canvas after a settled
             # composite of this decode. Most photos take the exact-size path.
-            if not fallback or jobs.developing(uid):
+            if jobs.developing(uid):
+                retry = True
+                continue
+            if not fallback:
+                # Explicit Viewer nodes opt out of thumbnail capture and never
+                # receive a signature. Bound this wait independently of it.
+                _fit_requests[key] = (screen_id, scene_id, uid, time.monotonic() + 2.)
+                retry = True
                 continue
             if time.monotonic() < fallback:
                 retry = True

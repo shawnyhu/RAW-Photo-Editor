@@ -378,9 +378,6 @@ def resolution_changed(scene):
     if bpy.app.background:
         return
     _resized.add(scene.session_uid)
-    if bpy.app.timers.is_registered(_tick):
-        bpy.app.timers.unregister(_tick)
-        bpy.app.timers.register(_tick, first_interval=0., persistent=True)
 
 
 def _active_nodes():

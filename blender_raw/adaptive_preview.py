@@ -8,7 +8,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, compositor, edited_preview, preview_guard, preview_view
+from . import catalog, compositor, edited_preview, preview_guard, preview_view, scene_pipeline
 
 
 # Quantize demand to bound the number of EXRs generated while zooming.
@@ -118,24 +118,31 @@ def _refine(photo, limit, views, now):
     global _worker, _swap
     from . import film_preview, jobs
     scene = photo.scene
+    # A paused Film with a held result cuts off its upstream Reader. Respect
+    # that boundary, including when the user pauses during a decode.
+    branch = {node for _, node, _ in scene_pipeline.upstream(scene)}
+    if not any(n.bl_idname == compositor.READER_TYPE and n.photo_uid == photo.uid for n in branch):
+        return False
     requests = [(None, catalog.request(photo, 'preview', preview_limit=limit))]
-    for node in compositor.developers_for(photo):
-        if compositor.uses_camera_adjustments(node):
+    for node in branch:
+        if (node.bl_idname == compositor.DEVELOPER_TYPE and compositor.uses_camera_adjustments(node)
+                and compositor.developer_source(node) == photo):
             requests.append((node, catalog.request(photo, 'preview', node, preview_limit=limit)))
     for node, req in requests:
         if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req, node):
             process, folder = jobs._start(req)
             _worker = _Decode(photo.uid, process, folder, now)
             jobs.redraw()
-            return
+            return True
     # Never retain RNA objects while a worker is running. Reconstruct requests
     # from the current source file, WB, profiles and LUT at commit time.
     developments = {node: catalog.load_developer_image(photo, node, req)
                     for node, req in requests[1:]}
     catalog.apply_image(photo, requests[0][1], developments=developments)
     film_preview.resolution_changed(scene)
-    _swap = (scene.session_uid, photo.decode_key, views, now + 60.)
+    _swap = (scene.session_uid, photo.decode_key, views)
     jobs.redraw()
+    return True
 
 
 def _poll(now):
@@ -171,8 +178,8 @@ def _update(now, can_start):
     scene = photo.scene
     views = preview_view.capture_views(scene)
     if _swap:
-        scene_id, key, previous, expires = _swap
-        if (scene_id == scene.session_uid and key == photo.decode_key and now < expires
+        scene_id, key, previous = _swap
+        if (scene_id == scene.session_uid and key == photo.decode_key
                 and not edited_preview.fitting(scene)):
             if _modal():
                 return .06
@@ -182,7 +189,7 @@ def _update(now, can_start):
             # A retained Film result may keep the old Viewer dimensions until
             # the next scan. Do not infer new zoom demand from that frame.
             if views and any(v.size == old.size for v in views for old in previous if v.key == old.key):
-                return .06
+                return .2
         _swap = None
     if not views or _modal() or jobs.export_running():
         _intent = None
@@ -200,7 +207,9 @@ def _update(now, can_start):
     if _failure and _failure[0] == intent and now < _failure[1]:
         return .25
     if now >= _due and can_start and not film_preview.interacting():
-        _refine(photo, limit, views, now)
+        if _refine(photo, limit, views, now) is False:
+            _due = now + .5
+            return .2
     return .05
 
 
@@ -227,10 +236,12 @@ def reset(*_args):
 def stop(uids=None):
     global _worker
     from . import jobs
-    reset()
     if uids is None:
+        reset()
         _initial.clear()
     else:
+        if _intent and _intent[1] in uids:
+            reset()
         for uid in uids:
             _initial.pop(uid, None)
     if _worker and (uids is None or _worker.uid in uids):
@@ -251,7 +262,7 @@ class BR_OT_actual_pixels(bpy.types.Operator):
 
     def execute(self, context):
         photo = _visible()
-        if not photo or photo.scene != context.scene or _swap or _modal():
+        if not photo or photo.scene != context.scene or _modal():
             return {'CANCELLED'}
         output_edge = max(context.scene.render.resolution_x, context.scene.render.resolution_y)
         actual = round(output_edge * source_edge(photo) / max(photo.image.size))

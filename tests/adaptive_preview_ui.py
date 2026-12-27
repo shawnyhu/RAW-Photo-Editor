@@ -223,6 +223,26 @@ def check(folder):
     for photo in (blue, red):
         switched = yield from wait_frame(area, region, photo, 'switch ' + photo.name, select(photo))
         check_fit(switched, region)
+    if not baseline and not skip_film:
+        # A held scan has its own pixel domain. Navigation must continue,
+        # without replacing sources behind the paused result or losing focus.
+        from bl_ext.user_default.raw_photo_editor import adaptive_preview
+        node = native_effects.effect_node(red.scene.compositor_effects[4])
+        original_key = red.decode_key
+        node.live_preview = False
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+        deadline = monotonic() + 1.0
+        while monotonic() < deadline:
+            yield
+            assert red.decode_key == original_key and not adaptive_preview.running()
+        assert abs(view(region)[2] - WIDTH) < 2
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+        yield
+        check_fit(view(region), region)
+        node.live_preview = True
+        print('PASS paused Film holds Reader while Fit / 1:1 remains available', flush=True)
     print('PASS', 'manual baseline' if baseline else 'adaptive preview', 'panned 1:1, fit, gallery switching,',
           'Linux without Film' if skip_film else 'six live effects', flush=True)
 

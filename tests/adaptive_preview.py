@@ -100,6 +100,12 @@ def decodes(directory):
     node = addon.native_effects.effect_node(scene.compositor_effects[1])
     node.white_balance = 'CUSTOM'
     node.temperature = 7400
+    # A disabled card with an offline look must not gate the visible stack.
+    disabled = addon.native_effects.create_effect(scene, compositor.DEVELOPER_TYPE, photo=photo)
+    disabled.enable_for_preview = False
+    unused = addon.native_effects.effect_node(disabled)
+    unused.image_look = 'LUT'
+    unused.lut_path = str(directory / 'missing.cube')
     full = catalog.request(photo, 'full')
     assert catalog.request(photo, 'preview', preview_limit=0)['key'] == full['key']
     for limit in (192, 288, 0):
@@ -126,7 +132,12 @@ def decodes(directory):
         assert group['Developed RAW'].image['photo_editor_decode_cache'] == requests[1]['key']
         assert max(group['Developed RAW'].image.size) == max(photo.image.size) == (limit or 420)
         assert catalog.request(photo, 'full') == full
+    with patch.object(engine.scene_pipeline, 'upstream', return_value=()), patch.object(jobs, '_start') as start:
+        assert engine._refine(photo, 192, (), 0.) is False
+        start.assert_not_called()
+    assert photo.decode_key == full['key']
     engine.reset()
+    print('PASS hidden offline LUT and held upstream branch')
     print('PASS Reader and custom WB staged together, full export request invariant')
 
 
