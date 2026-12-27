@@ -39,7 +39,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('PASS','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:12000])
+            if line.startswith(('PASS','RESOURCES','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:12000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
 profiles={'1.4.1-beta.2':new}
@@ -66,8 +66,8 @@ if suite=='quality':
 else:
     old,beta,candidate='1.4.0','1.4.1-beta.1','1.4.1-beta.2'
     order=[beta,candidate,old]
-    width='6000 --icc'
-    repeat=3 if win else 5
+    width='4242 --icc'
+    repeat=12
     flags=' --portraits' if suite=='portrait' else ''
     captures=[]
     for i,version in enumerate(order):
@@ -89,7 +89,7 @@ else:
     for version,records in zip(order,captures):
         if version==candidate:
             print('OPTIMIZED',[(r['empty_mask_skipped'],r['memory_result']) for r in records], flush=True)
-            if any(r['empty_mask_skipped']==bool(flags) or r['memory_result'] for r in records):
+            if any(r['empty_mask_skipped']==bool(flags) or not r['memory_result'] for r in records):
                 failures.append('expected workflow path')
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)

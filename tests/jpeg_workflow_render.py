@@ -183,6 +183,10 @@ def benchmark(folder, width, repeat, icc):
             # without treating it as a passing candidate or a pixel reference.
             stats = check_image(path, width, height, version == '1.4.0-beta.3')
             runs.append(timing | stats)
+            import resource
+            print('RESOURCES', version, index + 1, 'peak_rss_bytes', resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                  'images', len(bpy.data.images), 'scenes', len(bpy.data.scenes),
+                  'scratch_exr', len(list(folder.rglob('*.exr'))), flush=True)
             print('JPEG_WORKFLOW_RUN', index + 1, json.dumps(runs[-1]), flush=True)
     seconds = [run['seconds'] for run in runs]
     result = dict(version=version, blender=bpy.app.version_string, system=platform.system(),

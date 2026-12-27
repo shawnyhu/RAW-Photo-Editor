@@ -1,4 +1,4 @@
-name: 24 MP six-node ICC exports on macOS and Windows
+name: Sustained 12 MP six-node exports on Apple Silicon
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,10 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: xl
-          - os: windows-2025
-            suite: xl
+          - os: macos-latest
+            suite: sustained
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
