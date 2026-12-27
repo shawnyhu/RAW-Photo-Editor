@@ -28,6 +28,33 @@ FACTORY = '''
 '''
 
 
+def memory_guard(source, body):
+    """Scope Metal residency limits to one synchronous render under the render mutex."""
+    member = '  bool preferPrivateScratch = true;'
+    timing = 'externalMetal ? std::string("off") : impl_->passTimingMode;'
+    failure = 'NSError *error = [commandBuffer error];'
+    split = '      [encoder endEncoding];\n      [commandBuffer commit];'
+    if (source.count(member) != 1 or body.count(timing) != 1 or body.count(failure) != 4
+            or body.count(split) != 1):
+        raise ValueError("Unexpected Metal command submission or scratch layout")
+    source = source.replace(member, member + '\n  photo_film::MemoryPolicy memoryPolicy;')
+    body = body.replace(timing, '''externalMetal ? std::string("off") :
+      (protect ? std::string("split") : impl_->passTimingMode);''')
+    body = body.replace(failure, failure + '''
+          if (error && [error.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+              error.code == MTLCommandBufferErrorOutOfMemory) exhausted = true;''')
+    # A failed split dispatch must not leave a closed encoder bound.
+    body = body.replace(split, split.replace('      [commandBuffer', '      encoder = nil;\n      [commandBuffer'))
+    body = '''
+    const uint64_t pixels = static_cast<uint64_t>(width) * height;
+    const bool external = gExternalMetalBufferContext && gExternalMetalBufferContext->active;
+    const uint64_t budget = pixels > 16000000 ? [impl_->device recommendedMaxWorkingSetSize] : 0;
+    return impl_->memoryPolicy.run(pixels, budget, external, impl_->preferPrivateScratch,
+      impl_->lastError, [&](bool protect, bool &exhausted) -> bool {''' + body + '''
+      }, [&]() { impl_->releaseTransientResources(); });'''
+    return source, body
+
+
 def transform(source):
     start = source.index("      auto makePipeline = ")
     end = source.index("      const HanatosSpectraLutInfo &hanatos", start)
@@ -72,7 +99,11 @@ def transform(source):
     if set(re.findall(r'impl_->(\w+Pipeline)\b', body)) != names.keys() - {"textureToBufferPipeline"}:
         raise ValueError("Unexpected Metal pipeline references")
     body = re.sub(r'impl_->(\w+Pipeline)\b', r'impl_->get_\1()', body)
-    return "#include <stdexcept>\n" + source[:start] + "\n  try {" + body + '''
+    prefix, body = memory_guard(source[:start], body)
+    return '''#include <stdexcept>
+#include "metal_memory.hpp"
+extern "C" int photo_film_last_memory_mode() { return photo_film::lastMemoryMode; }
+''' + prefix + "\n  try {" + body + '''
   } catch (const std::runtime_error &failure) {
     impl_->lastError = failure.what();
     return false;

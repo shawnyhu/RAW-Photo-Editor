@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1 — 2026-12-27
+
+- On Apple Silicon, Film Simulation automatically selects shared Metal buffers and smaller command submissions when a large image is likely to exceed the device's recommended working set. A regular render that encounters a GPU allocation failure can retry once. Mixed batches return to normal scheduling for smaller photos. You can launch Blender normally.
+- The release includes the beta improvements to Film Simulation startup, full-resolution compositing, empty Retouch masks, float image exchange and cleanup between photos. Film calibration, shader calculations, Production grain and export resolution are unchanged.
+
 ## 1.4.1-beta.3 — 2026-12-27
 
 - Background exports now release private node groups after each photo, including failed renders. Repeated exports no longer accumulate copies of the workflow or references to old temporary images. Shared groups still in use stay intact.

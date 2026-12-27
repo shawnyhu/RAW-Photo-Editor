@@ -11,6 +11,7 @@ export can compile shaders. Compare runs on the same host, not across systems.
 Time spent hashing is excluded from both reported durations.
 --portraits processes distinct JPEGs with the repository's portrait fixture.
 It requires a real skin mask and compares mask bytes before the film pass.
+--sequence varies the texture and processes separate JPEGs in the same session.
 --check-cleanup asserts that only the original node groups survive each export.
 Use --resources to log data-block counts and macOS process peak RSS after export.
 """
@@ -39,10 +40,10 @@ from bl_ext.user_default.raw_photo_editor import (
 )
 
 
-def make_chart(path, width, height, icc, portrait=None):
+def make_chart(path, width, height, icc, portrait=None, offset=0):
     # Textured asymmetric ramp with a flat mid-gray patch for Eterna color drift.
     y, x = np.ogrid[:height, :width]
-    level = 22 + 211 * x // width + (3*x + 5*y) % 13 - 6
+    level = 22 + 211 * x // width + (3*x + 5*y + offset) % 13 - 6
     pixels = np.empty((height, width, 3), dtype=np.uint8)
     pixels[..., 0] = level + 12
     pixels[..., 1] = level - 3
@@ -124,6 +125,9 @@ def export(folder, photo, index, batch):
         start = perf_counter()
         result = render(*values, **kwargs)
         native['film_seconds'] = round(perf_counter() - start, 4)
+        if sys.platform == 'darwin':
+            mode = getattr(engine._library(), 'photo_film_last_memory_mode', None)
+            native['metal_mode'] = mode() if mode else None
         if options.verify_float:
             start = perf_counter()
             assert result.dtype == np.float32 and result.shape[-1] == 4
@@ -170,9 +174,9 @@ def export(folder, photo, index, batch):
 def benchmark(folder, width, repeat, icc):
     height = round(width * 2 / 3)
     uids = []
-    for i in range(repeat if options.portraits else 1):
+    for i in range(repeat if options.portraits or options.sequence else 1):
         source = folder / f'chart-{i}.jpg'
-        make_chart(source, width, height, icc, i if options.portraits else None)
+        make_chart(source, width, height, icc, i if options.portraits else None, i if options.sequence else 0)
         uids.append(setup(source).uid)
     version = tomllib.loads(Path(addon.__file__).with_name('blender_manifest.toml').read_text(
         encoding='utf-8'))['version']
@@ -185,7 +189,7 @@ def benchmark(folder, width, repeat, icc):
             path, timing = export(folder, photo, index, batch)
             if options.check_cleanup:
                 assert {tree.session_uid for tree in bpy.data.node_groups} == original_groups
-                if not options.portraits and image_count is not None:
+                if len(uids) == 1 and image_count is not None:
                     assert len(bpy.data.images) == image_count, (len(bpy.data.images), image_count)
                 image_count = len(bpy.data.images)
             if options.resources:
@@ -204,26 +208,28 @@ def benchmark(folder, width, repeat, icc):
     seconds = [run['seconds'] for run in runs]
     result = dict(version=version, blender=bpy.app.version_string, system=platform.system(),
                   machine=platform.machine(), width=width, height=height, quality=95, icc=icc,
-                  portraits=options.portraits,
+                  portraits=options.portraits, sequence=options.sequence,
                   film='fujifilm_eterna_250', grain='Production', runs=runs,
                   median_seconds=median(seconds), warm_median_seconds=median(seconds[1:]) if repeat > 1 else None)
     print('JPEG_WORKFLOW_RESULT', json.dumps(result), flush=True)
 
 
-parser = ArgumentParser(description=__doc__)
-parser.add_argument('--installed', action='store_true')
-parser.add_argument('--icc', action='store_true')
-parser.add_argument('--verify-float', action='store_true')
-parser.add_argument('--resources', action='store_true')
-parser.add_argument('--portraits', action='store_true')
-parser.add_argument('--check-cleanup', action='store_true',
-                    help='Check that repeated exports retain no private worker graphs or stale photo images')
-parser.add_argument('--width', type=int, default=1536)
-parser.add_argument('--repeat', type=int, default=3)
-options = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
-assert options.width >= 192 and options.repeat >= 1
-assert bpy.app.background and not catalog.library(bpy.context).photos
-assert not engine.backend_error(), engine.backend_error()
-with TemporaryDirectory(prefix='jpg-six-') as root:
-    with patch.object(catalog, 'cache_dir', return_value=Path(root)):
-        benchmark(Path(root), options.width, options.repeat, options.icc)
+if __name__ == '__main__':
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--installed', action='store_true')
+    parser.add_argument('--icc', action='store_true')
+    parser.add_argument('--verify-float', action='store_true')
+    parser.add_argument('--resources', action='store_true')
+    parser.add_argument('--sequence', action='store_true')
+    parser.add_argument('--portraits', action='store_true')
+    parser.add_argument('--check-cleanup', action='store_true',
+                        help='Check that repeated exports retain no private worker graphs or stale photo images')
+    parser.add_argument('--width', type=int, default=1536)
+    parser.add_argument('--repeat', type=int, default=3)
+    options = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
+    assert options.width >= 192 and options.repeat >= 1
+    assert bpy.app.background and not catalog.library(bpy.context).photos
+    assert not engine.backend_error(), engine.backend_error()
+    with TemporaryDirectory(prefix='jpg-six-') as root:
+        with patch.object(catalog, 'cache_dir', return_value=Path(root)):
+            benchmark(Path(root), options.width, options.repeat, options.icc)

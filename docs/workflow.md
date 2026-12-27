@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.4.0**. For the previous release, see the [1.3.0 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.3.0/docs/workflow.md).
+This guide covers **RAW Photo Editor 1.4.1**. For the previous release, see the [1.4.0 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.0/docs/workflow.md).
 
 ## Originals and adjustments
 
@@ -110,7 +110,9 @@ The export dialog applies its format, quality and channel settings to the select
 
 When exporting to the originals’ folder, Photo Gallery reserves the filenames of known originals, including unselected photos. For example, if the Gallery contains `chart.dng` and `chart.jpg`, exporting the DNG to JPEG there with **Batch Rename** off uses `chart-2.jpg` if available. **Overwrite Existing Files** still allows replacing other output files.
 
-**Low Memory Export** limits Blender worker threads to two. In compatible scenes that use an independent RAW Reader, it also skips the unused 3D pass. Other scenes keep their normal rendering path. It preserves dimensions, precision, effects and encoding settings. Allow extra time for large batches.
+**On Apple Silicon**, open Blender normally. Film Simulation checks the image size against the Metal device's recommended memory budget for each frame. Large images can use shared buffers and submit work in smaller batches. If a regular render runs out of GPU memory, the renderer can retry it once with these settings. It keeps the full dimensions, film, grain and precision. This is automatic, including in batches of mixed sizes. You can retire the optional beta launcher. Very large photos can still exceed the device's limits.
+
+**Low Memory Export** separately limits Blender worker threads to two. In compatible scenes that use an independent RAW Reader, it also skips the unused 3D pass. Other scenes keep their normal rendering path. It preserves dimensions, precision, effects and encoding settings. Allow extra time for large batches.
 
 To protect a long batch, enable **Keep Recovery Snapshot** when starting the export. This saves a local project copy under `RawPhotoEditorExports` in Blender's user data directory. It can contain embedded originals and other private data. Allow space for the copy. Projects with active custom **File Output** nodes need a normal export because those nodes write separate files outside the batch.
 

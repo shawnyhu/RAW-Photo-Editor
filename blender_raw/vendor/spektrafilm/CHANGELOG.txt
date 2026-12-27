@@ -1,3 +1,9 @@
+2026-12-27 — RAW Photo Editor 1.4.1 automatic Metal memory protection
+
+Select shared scratch and split submissions per frame on constrained devices.
+Retry ordinary Metal allocation failures once with the same frame and recipe.
+Release transient resources before retrying. Keep every shader unchanged.
+
 2026-12-26 — RAW Photo Editor 1.4.1-beta.1 renderer startup and grain
 
 Rebuild both native libraries with an optional early initialization call.
