@@ -45,13 +45,25 @@ def _ramp(values, low, high):
 
 
 def _mean(values, radius):
-    # Keep both scans contiguous. Accumulate in double precision before
-    # differencing, particularly for nearly uniform regions of a large image.
+    # Each row is an independent prefix sum. Keep a complete row (including
+    # edge extension) in the original order and reuse double precision scratch
+    # across strips, with the same float32 conversion between axes.
     n = 2*radius + 1
     for _ in range(2):
-        padded = np.pad(np.ascontiguousarray(values), ((0, 0), (radius+1, radius)), mode='edge')
-        sums = padded.cumsum(axis=1, dtype=np.float64)
-        values = ((sums[:, n:] - sums[:, :-n]) / n).astype(np.float32).T
+        height, width = values.shape
+        rows = min(64, height)
+        sums = np.empty((rows, width+n), np.float64)
+        result = np.empty((height, width), np.float32)
+        for start in range(0, height, rows):
+            strip = values[start:start+rows]
+            work = sums[:len(strip)]
+            work[:, :radius+1] = strip[:, :1]
+            work[:, radius+1:radius+1+width] = strip
+            work[:, radius+1+width:] = strip[:, -1:]
+            np.cumsum(work, axis=1, out=work)
+            diff = work[:, n:] - work[:, :-n]
+            np.divide(diff, n, out=result[start:start+rows])
+        values = result.T
     return values
 
 
@@ -140,8 +152,8 @@ def masks(rgb):
     return face, combined, orbital, len(people)
 
 
-def process(source, output, *, raw_exposure=0.):
-    """Build all masks in one pass so switching area never needs another inference."""
+def process(source, output, *, raw_exposure=0., omit_empty=False):
+    """Build all masks. Exports may request False in place of an all-zero file."""
     buf = oiio.ImageBuf(str(source))
     spec = buf.spec()
     width, height = spec.width, spec.height
@@ -155,21 +167,27 @@ def process(source, output, *, raw_exposure=0.):
     if pixels is None or buf.has_error:
         raise RuntimeError(buf.geterror() or 'Could not load Retouch input')
     rgb = pixels[..., :3].copy()
-    if pixels.shape[2] == 4:
+    if pixels.shape[2] == 4 and not np.all(pixels[..., 3] == 1):
         alpha = pixels[..., 3]
         visible = alpha > 1e-5
         np.divide(rgb, alpha[..., None], out=rgb, where=visible[..., None])
         rgb[~visible] = 0
+    else:
+        visible = None
     rgb *= np.float32(2**raw_exposure)
     np.clip(np.nan_to_num(rgb, copy=False), 0., 1., out=rgb)
     rgb = np.where(rgb <= .0031308, 12.92 * rgb, 1.055 * rgb**(1/2.4) - .055)
     face, combined, orbital, people, face_scale = _analyze(rgb)
-    if pixels.shape[2] == 4:
+    if visible is not None:
         face *= visible
         combined *= visible
         orbital *= visible
     if not all(np.isfinite(v).all() for v in (face, combined, orbital)):
         raise RuntimeError('Invalid Retouch mask')
+    # A missing face does not exclude body skin. Check every channel after
+    # full refinement, before the full-resolution resize and half EXR write.
+    if omit_empty and not (combined.any() or face.any() or orbital.any()):
+        return False
     # Non-Color EXR. Store the three masks in the photo's pixel domain, with no
     # baked user mask or slider strengths. Blue localizes under-eye correction.
     data = np.stack((face, combined, orbital), axis=-1)

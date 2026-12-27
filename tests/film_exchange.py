@@ -110,11 +110,42 @@ def check_bake(folder):
         target.unlink()
 
 
+def check_private_image(folder):
+    """Require exact RGBA bytes and orientation, and the original disk fallback."""
+    source, target = folder / 'source.exr', folder / 'private.exr'
+    rng = np.random.default_rng(872)
+    for rows, width in [(1, 8), (64, 137), (129, 1291)]:
+        chart = rng.uniform(-.25, 3., (rows, width, 4)).astype(np.float32)
+        for alpha in (1., np.nextafter(np.float32(1), np.float32(0)), 0.):
+            chart[..., 3] = 1.
+            chart[-1, -1, 3] = alpha
+            with closing(oiio.ImageOutput.create(str(source))) as writer:
+                assert writer.open(str(source), oiio.ImageSpec(width, rows, 4, oiio.FLOAT))
+                assert writer.write_image(chart)
+            with patch.object(engine, 'render_rgba', new=lambda rgba: rgba.copy()):
+                image = film_backend.process(source, target, {}, temporary=True, memory=True)
+            if alpha != 1.:
+                assert image == (width, rows) and target.is_file()
+                target.unlink()
+                continue
+            assert isinstance(image, bpy.types.Image) and not target.exists()
+            try:
+                assert image.is_float and image.colorspace_settings.name == 'Linear Rec.709'
+                actual = np.empty_like(chart)
+                image.pixels.foreach_get(actual.ravel())
+                assert actual[::-1].tobytes() == chart.tobytes()
+            finally:
+                bpy.data.images.remove(image)
+
+
 check_headers()
 with TemporaryDirectory() as tmp:
     check_metal_resources(Path(tmp))
     check_exchange(Path(tmp))
     check_bake(Path(tmp))
+    if bpy.app.background:
+        check_private_image(Path(tmp))
+        print('PASS private float image orientation, exact HDR pixels and alpha fallback')
 print('PASS private film EXR round trip, opaque, near-opaque, partial, transparent and invalid coverage')
 print('PASS missing and truncated Metal renderer resources')
 print('PASS EXR dimensions before allocation, RGB/RGBA, direct exposure and final invalid pixel')

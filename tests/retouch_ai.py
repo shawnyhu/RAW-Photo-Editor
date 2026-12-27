@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import runpy
 import sys
+from unittest.mock import patch
 
 import bpy
 import numpy as np
@@ -53,6 +54,39 @@ def linear_rgba(rgb):
     rgba = np.ones((*rgb.shape[:2], 4), np.float32)
     rgba[..., :3] = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
     return rgba
+
+
+def mask_precision(folder):
+    # Compare with the original full-frame double-precision prefix sums.
+    rng = np.random.default_rng(471)
+    for shape, radius in (((1, 65), 2), ((129, 127), 11), ((130, 257), 3)):
+        source = rng.random(shape, dtype=np.float32)[:, ::-1]
+        expected = source
+        width = 2 * radius + 1
+        for _ in range(2):
+            padded = np.pad(np.ascontiguousarray(expected), ((0, 0), (radius+1, radius)), mode='edge')
+            sums = padded.cumsum(axis=1, dtype=np.float64)
+            expected = ((sums[:, width:] - sums[:, :-width]) / width).astype(np.float32).T
+        assert portrait_mask._mean(source, radius).tobytes() == expected.tobytes()
+
+    # A face count of zero cannot rule out body skin. Even a single faint
+    # nonzero sample in the final row of any channel must keep the output.
+    src, dst = folder / 'opaque.exr', folder / 'empty.exr'
+    assert oiio.ImageBuf(np.ones((65, 9, 4), np.float32)).write(str(src), oiio.FLOAT)
+    channels = np.zeros((3, 65, 9), np.float32)
+    with patch.object(portrait_mask, '_analyze', return_value=(*channels, [], .3)):
+        assert portrait_mask.process(src, dst, omit_empty=True) is False and not dst.exists()
+        portrait_mask.process(src, dst)
+        assert dst.is_file()
+        for i in range(3):
+            channels.fill(0)
+            channels[i, -1, -1] = 2**-12
+            path = folder / f'nonempty-{i}.exr'
+            assert portrait_mask.process(src, path, omit_empty=True) is None and path.is_file()
+        channels[0, 0, 0] = np.nan
+        with np.testing.assert_raises(RuntimeError):
+            portrait_mask.process(src, dst, omit_empty=True)
+    print('PASS identical guided-filter scans and exact three-channel empty-mask detection', flush=True)
 
 
 def exports(folder, pixels, background):
@@ -139,6 +173,7 @@ assert rgb.shape == (512, 512, 3)
 warm = np.tile([.735, .537, .424], (256, 256, 1)).astype(np.float32)
 masks(rgb, warm)
 with TemporaryDirectory(prefix='photo-retouch-ai-') as temporary:
+    mask_precision(Path(temporary))
     exports(Path(temporary), linear_rgba(rgb), linear_rgba(warm))
     eye_correction(Path(temporary), linear_rgba(rgb))
 print('RETOUCH_AI_PASS', flush=True)

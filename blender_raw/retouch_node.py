@@ -248,6 +248,52 @@ def _build(tree):
         counts[depth] += 1
 
 
+def empty_mask_switch(node):
+    """Find the stock bypass only where a zero detection guarantees identity."""
+    tree = node.node_tree
+    if (not tree or tree.users != 1 or not tree.is_editable or tree.animation_data
+            or node.id_data.animation_data or node.mask_edits or node.selection not in {'AUTO', 'FACE'}
+            or node.outputs['Skin Mask'].is_linked or node.inputs['Mask'].is_linked):
+        return None
+    nodes = tree.nodes
+    required = {
+        'Retouch': 'CompositorNodeSwitch', 'Source': 'NodeGroupInput', 'Output': 'NodeGroupOutput',
+        'Skin Selection': 'ShaderNodeMath', 'Skin Mask': 'ShaderNodeMath',
+        'Apply Selection': 'ShaderNodeMix', 'Original Alpha': 'CompositorNodeSetAlpha',
+        'Skin HSV': 'CompositorNodeSeparateColor', 'Detected Skin': 'CompositorNodeSeparateColor',
+        'Mask Position': 'CompositorNodeTranslate', CACHE_NODE: 'CompositorNodeImage',
+    }
+    for name, kind in required.items():
+        n = nodes.get(name)
+        if not n or n.bl_idname != kind or n.mute:
+            return None
+    switch = nodes['Retouch']
+    mix = nodes['Apply Selection']
+    alpha = nodes['Original Alpha']
+    if (not nodes['Output'].is_active_output or switch.inputs['Switch'].is_linked
+            or nodes['Detected Skin'].mode != 'RGB'
+            or mix.data_type != 'RGBA' or mix.blend_type != 'MIX'
+            or mix.clamp_result or alpha.inputs['Type'].is_linked
+            or alpha.inputs['Type'].default_value != 'Replace Alpha'
+            or nodes['Skin Selection'].operation != 'MULTIPLY' or nodes['Skin Mask'].operation != 'MULTIPLY'):
+        return None
+    source = nodes['Source'].outputs['Image']
+    for output, socket in (
+            (source, switch.inputs['Off']), (alpha.outputs[0], switch.inputs['On']),
+            (switch.outputs[0], nodes['Output'].inputs['Image']),
+            (source, nodes['Skin HSV'].inputs['Image']),
+            (nodes['Skin HSV'].outputs['Alpha'], alpha.inputs['Alpha']),
+            (nodes['Mask Position'].outputs['Image'], nodes['Detected Skin'].inputs['Image']),
+            (nodes['Skin Selection'].outputs[0], nodes['Skin Mask'].inputs[0]),
+            (nodes['Skin Mask'].outputs[0], next(s for s in mix.inputs if s.enabled and s.name == 'Factor')),
+            (source, next(s for s in mix.inputs if s.enabled and s.name == 'A')),
+            (next(s for s in mix.outputs if s.enabled), alpha.inputs['Image'])):
+        if (len(socket.links) != 1 or socket.links[0].from_socket != output
+                or socket.links[0].is_muted or not socket.links[0].is_valid):
+            return None
+    return switch.inputs['Switch']
+
+
 def prepare_render(node, stack):
     """Bypass the zero whitening correction and tint in an isolated export."""
     tree = node.node_tree
