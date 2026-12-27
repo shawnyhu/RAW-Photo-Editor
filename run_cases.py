@@ -77,6 +77,13 @@ else:
     if suite=='normal' and not win:order+=order[::-1]
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
     repeat={'normal':3 if win else 4,'portrait':2 if win else 3,'large24':2 if win else 6,'large33':3}[suite]
+    if suite=='normal':
+        if os.environ['ORDER']=='reverse':
+            order=[candidate,ref,ref,candidate]
+            repeat=6
+        else:
+            order=[ref,candidate,ref,candidate,candidate,ref,candidate,ref]
+            repeat=3
     flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
     captures=[]
     for i,version in enumerate(order):

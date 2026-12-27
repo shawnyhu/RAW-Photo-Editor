@@ -1,4 +1,4 @@
-name: 1.4.1 sustained Metal protection test with reversed build order
+name: Repeat normal-path Metal exports on two hosts with counterbalanced build order
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,8 +29,13 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            suite: large24
+            suite: normal
+            order: reverse
+          - os: macos-26
+            suite: normal
+            order: crossover
     env:
+      ORDER: ${{ matrix.order }}
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 76
