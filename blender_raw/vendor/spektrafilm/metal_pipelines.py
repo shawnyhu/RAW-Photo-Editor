@@ -28,6 +28,59 @@ FACTORY = '''
 '''
 
 
+def reuse_dir_scratch(body):
+    """Overlay consecutive FP32 passes only when each command completes synchronously."""
+    # A new kernel or changed ordering needs a fresh buffer lifetime audit.
+    sequence = (
+        'dispatch2D(impl_->dirBaselinePipeline);',
+        'dispatch2D(impl_->dirRedevelopPipeline);',
+        'encodeProductionGrainLayersFromDensity(dirDensityBufferA);',
+        'encodeSaveGrainBaseDensity(dirDensityBufferA);',
+        'encodeGrainLayerBlur();', 'encodeGrainMicrostructure();',
+        'dispatch2D(impl_->grainResolveDensityPipeline);',
+        'encodeFinalFilmDensityOrPrintDiffusion(encodeBlurGrainDensity(grainDensityBufferA));',
+    )
+    end = 0
+    for step in sequence:
+        end = body.index(step, end) + len(step)
+
+    def change(before, after):
+        nonlocal body
+        if body.count(before) != 1:
+            raise ValueError(f"Unexpected Metal scratch code: {before}")
+        body = body.replace(before, after)
+
+    # DIR B/C die after redevelop. Allocate them large enough for the subsequent
+    # Production layer planes. No change to per-pixel stride or active channels.
+    anchor = '    id<MTLBuffer> dirCorrectionBufferB ='
+    change(anchor, '''    const bool reuseDir = protect && directDirBaselinePath && productionGrainPath;
+    const bool shareLayerA = reuseDir && dirBlurPath;
+    const bool shareLayerB = reuseDir && dirTailPath && grainLayerBlurPath;
+    const NSUInteger dirBSize = shareLayerA ? std::max(dirCorrectionBufferBBytes, grainLayerBytes) : dirCorrectionBufferBBytes;
+    const NSUInteger dirCSize = shareLayerB ? std::max(bufferBytes, grainLayerBytes) : bufferBytes;
+''' + anchor)
+    change('dirCorrectionBufferBBytes, "DIR correction B"', 'dirBSize, "DIR correction B"')
+    change('bufferBytes, "DIR correction C"', 'dirCSize, "DIR correction C"')
+
+    # Micro blur Y consumes micro B before resolve writes density A. Resolve
+    # consumes micro A before controls or density blur write density B.
+    # The original DIR density stays untouched until the controls read it.
+    for label, size, condition, prior, saved in (
+        ('layer A', 'grainLayerBytes', 'shareLayerA', 'dirCorrectionBufferB', 'dirCorrectionBufferBBytes'),
+        ('layer B', 'grainLayerBytes', 'shareLayerB', 'dirCorrectionBufferC', 'bufferBytes'),
+        ('micro A', 'bufferBytes', 'reuseDir', 'dirCorrectionBufferA', 'bufferBytes'),
+        ('micro B', 'bufferBytes', 'reuseDir', 'dirLogRawBuffer', 'bufferBytes'),
+        ('density A', 'bufferBytes', 'reuseDir', 'dirLogRawBuffer', 'bufferBytes'),
+        ('density B', 'bufferBytes', 'reuseDir', 'dirCorrectionBufferA', 'bufferBytes'),
+        ('base density', 'bufferBytes', 'reuseDir', 'dirDensityBufferA', 'bufferBytes'),
+    ):
+        alloc = f'impl_->gpuScratchBuffer({size}, "grain {label}")'
+        change(alloc, f'({condition} ? (photo_film::scratchSaved += {saved}, {prior}) : {alloc})')
+    change('if (grainControlsPath) {\n        encodeCopyBuffer(baseDensityBuffer, grainBaseDensityBuffer);',
+           'if (grainControlsPath && !reuseDir) {\n        encodeCopyBuffer(baseDensityBuffer, grainBaseDensityBuffer);')
+    return body
+
+
 def memory_guard(source, body):
     """Scope Metal residency limits to one synchronous render under the render mutex."""
     member = '  bool preferPrivateScratch = true;'
@@ -45,13 +98,20 @@ def memory_guard(source, body):
               error.code == MTLCommandBufferErrorOutOfMemory) exhausted = true;''')
     # A failed split dispatch must not leave a closed encoder bound.
     body = body.replace(split, split.replace('      [commandBuffer', '      encoder = nil;\n      [commandBuffer'))
+    body = reuse_dir_scratch(body)
     body = '''
     const uint64_t pixels = static_cast<uint64_t>(width) * height;
     const bool external = gExternalMetalBufferContext && gExternalMetalBufferContext->active;
     const uint64_t budget = pixels > 16000000 ? [impl_->device recommendedMaxWorkingSetSize] : 0;
     return impl_->memoryPolicy.run(pixels, budget, external, impl_->preferPrivateScratch,
-      impl_->lastError, [&](bool protect, bool &exhausted) -> bool {''' + body + '''
+      impl_->lastError, [&](bool protect, bool &exhausted) -> bool {
+      photo_film::scratchSaved = 0;
+      photo_film::scratchAllocated = 0;''' + body + '''
       }, [&]() { impl_->releaseTransientResources(); });'''
+    success = '  return true;\n      },'
+    if body.count(success) != 1:
+        raise ValueError("Unexpected Metal render return")
+    body = body.replace(success, '  photo_film::scratchAllocated = impl_->diagnostics.scratchAllocationBytes;\n' + success)
     return source, body
 
 
@@ -98,10 +158,15 @@ def transform(source):
       dispatch3DDepth(pipeline, planes, estimatedBytes""")
     if set(re.findall(r'impl_->(\w+Pipeline)\b', body)) != names.keys() - {"textureToBufferPipeline"}:
         raise ValueError("Unexpected Metal pipeline references")
-    body = re.sub(r'impl_->(\w+Pipeline)\b', r'impl_->get_\1()', body)
     prefix, body = memory_guard(source[:start], body)
+    body = re.sub(r'impl_->(\w+Pipeline)\b', r'impl_->get_\1()', body)
     return '''#include <stdexcept>
 #include "metal_memory.hpp"
+namespace photo_film {
+  static thread_local uint64_t scratchSaved = 0, scratchAllocated = 0;
+}
+extern "C" uint64_t photo_film_last_scratch_saved_bytes() { return photo_film::scratchSaved; }
+extern "C" uint64_t photo_film_last_scratch_allocated_bytes() { return photo_film::scratchAllocated; }
 extern "C" int photo_film_last_memory_mode() { return photo_film::lastMemoryMode; }
 ''' + prefix + "\n  try {" + body + '''
   } catch (const std::runtime_error &failure) {
