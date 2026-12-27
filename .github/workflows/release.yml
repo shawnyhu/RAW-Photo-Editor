@@ -1,4 +1,4 @@
-name: Retry unassigned Apple Silicon test for large33 with the same installers
+name: Counterbalance large export order with 1.4.1 first at 32.7 MP
 on: workflow_dispatch
 permissions:
   contents: read

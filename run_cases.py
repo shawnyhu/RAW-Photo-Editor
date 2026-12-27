@@ -70,7 +70,7 @@ elif suite=='mixed':
     run('film_mixed_batch --installed --expect-protection',limit=2600)
 else:
     candidate,ref='1.4.2-beta.1','1.4.1'
-    order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
+    order=[candidate,ref] if suite in ('portrait','reverse24') else [ref,candidate]
     if suite=='reverse24':suite='large24'
     if suite in ('normal','portrait') and not win:order+=order[::-1]
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
