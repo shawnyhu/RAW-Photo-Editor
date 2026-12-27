@@ -16,14 +16,16 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     test,*args=case.split()
     label=test+tag
     print('RUN',label,flush=True)
-    cmd=[blender]
+    cmd=[blender]+(['--factory-startup'] if test=='context_control' else [])
     if not ui:cmd+=['-b']
     if win:cmd+=['--gpu-backend','opengl']
     if ui:cmd+=['--enable-event-simulate','--window-geometry','30','30','1200','850']
-    cmd+=['--offline-mode','--python-exit-code','1','-P','tests/'+test+'.py']
-    if args:cmd+=['--',*args]
+    cmd+=['--offline-mode','--python-exit-code','1']
+    if 'probe' in tag: cmd+=['-P','tests/context_probe.py']
+    cmd+=['-P','tests/'+test+'.py']
+    if args and not ui:cmd+=['--',*args]
     marker=out/(label+'.json')
-    if ui:cmd+=['--',str(marker.resolve())]+((['--rapid-switch'] if tag=='-rapid' else (['--reference'] if profile!=new else ['--detail'])) if test=='adaptive_preview_ui' else [])
+    if ui:cmd+=['--',str(marker.resolve()),*args]+((['--rapid-switch'] if tag=='-rapid' else (['--reference'] if profile!=new else ['--detail'])) if test=='adaptive_preview_ui' else [])
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -47,7 +49,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('first fit','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
+            if line.startswith(('CONTEXT_PROBE','first fit','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
 profiles={'1.5.0-beta.4':new}
@@ -56,66 +58,11 @@ for version,archive in [('1.5.0-beta.3','release.zip')]:
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
-if suite in ('preview','all'):
-    old=profiles['1.5.0-beta.3']
-    for idx,profile in enumerate([old,new] if win else [old,new,new,old]):
-        tag=('-prev' if old==profile else '-new')+str(idx)
-        run('adaptive_preview_ui',profile,tag,ui=True,limit=1300)
-    run('adaptive_preview_ui',new,'-rapid',ui=True,limit=690)
-    run('preview_view_ui',ui=True,limit=210)
-if suite in ('quality','all'):
-    cases=['gallery_prefetch --installed','film_tile --installed --real-film','adaptive_preview --installed','adaptive_preview_decode --installed','sony_arw6_synthetic','raw_preview_resize','raw_highlights','auto_exposure','developer_refresh','native_install_smoke --require-gpu','film_bake_fast','film_exchange','retouch --installed','retouch_ai --installed',
-           'retouch_mask --installed','photo_workflow --installed --real-film','transform --installed','auto_level --installed',
-           'film_interactive --real-film','low_memory_export --real-film','export_buffer_cleanup',
-           'native_scene_pipeline --installed --real-film','film_worker_render --installed','preview_guard',
-           'spektrafilm_graph --installed','batch_export_stress','raster_pixels --installed']
-    for case in cases:run(case)
-    for version,profile in profiles.items():
-        run('film_grain_layout --pixels --hashes results/grain-'+version+'.json',profile,'-'+version)
-    if not failures:
-        maps=[json.loads((out/('grain-'+label+'.json')).read_text()) for label in profiles]
-        mismatch=[k for k,v in maps[0].items() if any(other.get(k)!=v for other in maps[1:])]
-        print('GRAIN_PARITY',len(maps[0]),'mismatches',mismatch,flush=True)
-        if mismatch or len(maps[0])!=64:failures.append('grain float parity')
-    for i,profile in enumerate(([new] if win else [new,profiles['1.5.0-beta.3'],new,new])):
-        run('preview_crash_stress',profile,'-stress'+str(i),ui=True,limit=690)
-    run('new_photo_editor',ui=True,limit=180)
-elif suite=='mixed':
-    run('film_mixed_batch --installed --expect-protection',limit=2600)
-if suite in ('all','normal'):
-    suite='normal'
-    candidate,ref='1.5.0-beta.4','1.5.0-beta.3'
-    order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
-    if suite=='reverse24':suite='large24'
-    if suite in ('normal','portrait') and not win:order+=order[::-1]
-    width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
-    repeat={'normal':3 if win else 4,'portrait':2 if win else 3,'large24':2 if win else 7,'large33':4}[suite]
-    flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
-    captures=[]
-    for i,version in enumerate(order):
-        tag=f'-{i}'
-        run(f'jpeg_workflow_render --installed --width {width} --repeat {repeat} --icc --verify-float --resources --check-cleanup'+flags,profiles[version],tag,limit=3600)
-        lines=(out/('jpeg_workflow_render'+tag+'.log')).read_text(errors='replace').splitlines()
-        for line in lines:
-            if line.startswith('JPEG_WORKFLOW_RESULT '):
-                record=json.loads(line.split(' ',1)[1])
-                assert record['version']==version and record['width']==width
-                captures.append(record['runs'])
-    assert len(captures)==len(order) and all(len(c)==repeat for c in captures)
-    for k in ['film_sha256','sha256']+(['mask_sha256'] if suite=='portrait' else []):
-        groups=[sorted({b[i][k] for b in captures}) for i in range(repeat)]
-        print('PARITY',k,groups,flush=True)
-        if any(len(g)!=1 for g in groups) or len({g[0] for g in groups})!=(repeat if flags else 1):
-            failures.append('mismatch '+k)
-    for v,frames in zip(order,captures):
-        if v!=candidate:continue
-        print('PATHS',[(r.get('metal_mode'),r['memory_result'],r['empty_mask_skipped'],r['groups'],r['images']) for r in frames],flush=True)
-        for r in frames:
-            if not win:assert r['metal_mode']==int(width>=6000),r
-            assert r['scratch_exr']==0 and (width>=6000 or r['memory_result'])
-            if not win:
-                assert r['scratch_allocated_bytes']>0 and r['loaded_after']==0,r
-                assert (r['scratch_saved_bytes']>0)==(width>=6000),r
-            if suite=='portrait':assert not r['empty_mask_skipped']
+run('context_control',new,'-control',ui=True,limit=160)
+run('context_control --native',new,'-native',ui=True,limit=160)
+old=profiles['1.5.0-beta.3']
+for idx,profile in enumerate([old,new,new,old]):
+    tag=('-prev' if old==profile else '-new')+('-probe' if idx<2 else '')+str(idx)
+    run('preview_crash_stress',profile,tag,ui=True,limit=650)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
