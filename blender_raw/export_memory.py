@@ -73,6 +73,36 @@ def _drop_baseline(scene, photo):
             return
 
 
+def _release_decode(image):
+    """Drop reloadable, full-size pixels only. The graph still owns its Image ID."""
+    if (not image or image.library or not image.has_data or image.is_dirty
+            or image.source != 'FILE' or image.type != 'IMAGE' or image.packed_file
+            or image.use_multiview or not image.is_float):
+        return 0
+    path = Path(bpy.path.abspath(image.filepath))
+    if (path.suffix.lower() != '.exr' or path.stem != image.get(catalog._CACHE_KEY)
+            or not path.is_file()):
+        return 0
+    width, height = image.size
+    if width * height <= 16_000_000:
+        return 0
+    image.buffers_free()
+    return 0 if image.has_data else width * height
+
+
+def release_captured_inputs(scene):
+    """Called after synchronous capture in an isolated standard background export."""
+    if not bpy.app.background or scene.render.engine != _PhotoSource.bl_idname:
+        return 0
+    released = 0
+    for effect, name in zip(scene_pipeline.effects(scene, 'RENDER'), ('Decoded Image', 'Developed RAW')):
+        node = native_effects.effect_node(effect)
+        source = node.node_tree.nodes.get(name)
+        if source and source.bl_idname == 'CompositorNodeImage':
+            released = max(released, _release_decode(source.image))
+    return released
+
+
 @contextmanager
 def prepare(scene, photo):
     """Scope the substitution to the worker's temporary scene, including errors."""

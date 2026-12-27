@@ -60,6 +60,11 @@ The source profile JSON, compiled library tables and stock indices are unchanged
 The shipped Vulkan grain shader was rebuilt with glslangValidator 15.2.0
 using `glslangValidator -V shaders/vulkan/SpektraGrain.comp -o shaders/SpektraGrain.comp.spv`.
 
+On December 27, 2026, RAW Photo Editor extended `metal_pipelines.py` to reuse
+completed DIR and grain scratch allocations for subsequent Production passes
+on protected Metal frames. Reuse is limited to the direct DIR path with
+synchronous command completion. The shader source and film data are unchanged.
+
 On December 27, 2026, RAW Photo Editor modified the Metal host code through
 `metal_pipelines.py` and `metal_memory.hpp` to select shared scratch buffers
 and split command submissions according to the frame size and device budget.

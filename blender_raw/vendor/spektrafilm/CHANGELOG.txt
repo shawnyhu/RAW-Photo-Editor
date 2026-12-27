@@ -1,3 +1,9 @@
+2026-12-27 — RAW Photo Editor 1.4.2-beta.1 Metal scratch reuse
+
+Use non-overlapping lifetimes of the direct DIR and Production grain passes
+to reduce protected render allocations. Expose per-call byte counters for
+installed tests. Preserve the shader code and full float precision.
+
 2026-12-27 — RAW Photo Editor 1.4.1 automatic Metal memory protection
 
 Select shared scratch and split submissions per frame on constrained devices.

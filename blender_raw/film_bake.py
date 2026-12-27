@@ -2,6 +2,7 @@
 """Materialize film scans and portrait masks in compositor dependency order."""
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 
 import bpy
@@ -394,7 +395,12 @@ def _process(scene, root, node, path, folder, output, *, temporary=False, mode='
         return film_backend.process(source, output, params, temporary=temporary, raw_exposure=exposure,
                                     memory=optimize)
     pixels = _capture(scene, root, node, path, folder, mode, record_origin=optimize)
-    return film_backend.process(pixels, output, params, temporary=temporary, memory=optimize)
+    released = 0
+    if optimize and temporary and mode == 'RENDER' and sys.platform == 'darwin' and _centered(folder):
+        from . import export_memory
+        released = export_memory.release_captured_inputs(scene)
+    return film_backend.process(pixels, output, params, temporary=temporary, memory=optimize,
+                                released_pixels=released)
 
 
 @contextmanager

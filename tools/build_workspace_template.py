@@ -81,6 +81,10 @@ def build():
     # dependencies. Only this Workspace is appended from the saved asset.
     with bpy.context.temp_override(window=window, area=area):
         bpy.ops.screen.spacedata_cleanup()
+    # File > New loads this scene, while Window > Open Photo Workspace only
+    # appends the workspace and never imports the startup marker.
+    window.scene['raw_photo_editor_startup'] = 1
+    window.scene.render.filepath = '//'
     workspace = window.workspace
     workspace.name = 'Photo Editor Scopes'
     workspace.use_pin_scene = False

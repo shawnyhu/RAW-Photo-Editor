@@ -9,7 +9,35 @@ import bpy
 import numpy as np
 import OpenImageIO as oiio
 
-from bl_ext.user_default.raw_photo_editor import film_backend, spektrafilm_engine as engine
+from bl_ext.user_default.raw_photo_editor import (
+    catalog, export_memory, film_backend, spektrafilm_engine as engine,
+)
+
+
+def check_decode_release(folder):
+    path = folder / 'owned.exr'
+    path.touch()
+    image = Mock(library=None, has_data=True, is_dirty=False, source='FILE', type='IMAGE',
+                 packed_file=None, use_multiview=False, is_float=True, filepath=str(path),
+                 size=(6000, 4000))
+    image.get.return_value = 'owned'
+    for prop, bad in (('library', object()), ('has_data', False), ('is_dirty', True),
+                      ('source', 'GENERATED'), ('is_float', False), ('packed_file', object()),
+                      ('size', (4000, 4000)), ('use_multiview', True)):
+        with patch.object(image, prop, bad):
+            assert not export_memory._release_decode(image)
+    image.get.return_value = 'wrong'
+    assert not export_memory._release_decode(image)
+    image.buffers_free.assert_not_called()
+    image.get.return_value = 'owned'
+    image.buffers_free.side_effect = lambda: setattr(image, 'has_data', False)
+    assert export_memory._release_decode(image) == 24_000_000
+    image.get.assert_called_with(catalog._CACHE_KEY)
+    image.buffers_free.assert_called_once()
+    image.has_data = True
+    path.unlink()
+    assert not export_memory._release_decode(image)
+    image.buffers_free.assert_called_once()
 
 
 def check_metal_resources(folder):
@@ -140,6 +168,8 @@ def check_private_image(folder):
 
 check_headers()
 with TemporaryDirectory() as tmp:
+    check_decode_release(Path(tmp))
+    print('PASS release only large reloadable clean private EXR buffers')
     check_metal_resources(Path(tmp))
     check_exchange(Path(tmp))
     check_bake(Path(tmp))

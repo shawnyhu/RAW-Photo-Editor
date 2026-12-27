@@ -50,7 +50,8 @@ def _opaque_image(pixels):
             bpy.data.images.remove(image)
 
 
-def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False):
+def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
+            released_pixels=0):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
@@ -131,10 +132,11 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         if not np.isfinite(strip).all():
             raise RuntimeError("Spektrafilm returned invalid pixels")
     height, width, count = pixels.shape
-    # Bound the extra Blender buffer to 256 MB. Leave transparency and
-    # oversized frames on the established premultiplied EXR path.
+    # A large result may replace one released float decode of at least the
+    # same dimensions in pixels. Never extend the allowance beyond 33 MP.
+    limit = max(16_000_000, min(released_pixels, 33_000_000))
     if (memory and temporary and not draft and count == 4 and alpha is None
-            and width * height <= 16_000_000):
+            and width * height <= limit):
         image = _opaque_image(pixels)
         if image is not None:
             return image

@@ -21,6 +21,7 @@ from . import adjustments, catalog, compositor, edited_preview, filters
 GALLERY_TYPE = "BlenderRawGalleryTree"
 GALLERY_NAME = "Photo Gallery"
 WORKSPACE_NAME = "RAW Photo Editor"
+_WORKSPACE_TEMPLATE = Path(__file__).with_name("assets") / "photo_workspace.blend"
 _offsets = {}
 _scroll_grids = {}
 _scroll_proximity = {}
@@ -1230,14 +1231,14 @@ def _split(window, area, direction, factor):
 def _append_workspace_template(window):
     # A native Workspace asset preserves panel folds and draggable graph heights
     # that Blender 5.3 does not expose in RNA. Only new workspaces use this seed.
-    path = Path(__file__).with_name('assets') / 'photo_workspace.blend'
-    with bpy.data.libraries.load(str(path), link=False) as (source, target):
+    with bpy.data.libraries.load(str(_WORKSPACE_TEMPLATE), link=False) as (source, target):
         if 'Photo Editor Scopes' not in source.workspaces:
             raise RuntimeError("Photo Workspace template is missing")
         target.workspaces = ['Photo Editor Scopes']
     workspace = target.workspaces[0]
     workspace.use_fake_user = False
     window.workspace = workspace
+    return workspace
 
 
 def _gallery_fraction(width, scale, thumbnail_limit):
@@ -1566,6 +1567,26 @@ def _restore_workspaces(*_):
         _sync_active_workspaces()
         for window in bpy.context.window_manager.windows:
             finish_workspace_panels(window)
+            # Alternative startup files and General both have an empty filepath.
+            # Only the bundled seed carries this one-shot marker on its Scene.
+            if (not bpy.data.is_saved and window.scene.get('raw_photo_editor_startup') == 1
+                    and window.workspace.name == 'Photo Editor Scopes'):
+                del window.scene['raw_photo_editor_startup']
+                BR_OT_open_workspace.schedule(window, window.workspace, activate_only=False)
+
+
+def _menu_new_file(self, context):
+    # Invoke the native New command directly, including its save/discard/cancel
+    # dialog. No pending timer or handler is installed if the user cancels.
+    layout = self.layout
+    layout.separator()
+    row = layout.row()
+    row.operator_context = 'INVOKE_DEFAULT'
+    props = row.operator('wm.read_homefile', text="Raw Photo Editor", icon='IMAGE_DATA')
+    props.filepath = str(_WORKSPACE_TEMPLATE)
+    props.app_template = ""
+    props.load_ui = True
+    props.use_empty = True
 
 
 def _confirm_workspace(self, context, event):
@@ -1600,37 +1621,40 @@ class BR_OT_open_workspace(bpy.types.Operator):
             elif workspaces:
                 existing = next((w for w in workspaces if w.get("photo_editor_default_layout")), workspaces[0])
         if existing:
-            window.workspace = existing
+            target = existing
+            window.workspace = target
         else:
             try:
-                _append_workspace_template(window)
+                target = _append_workspace_template(window)
             except (OSError, RuntimeError) as exc:
                 self.report({'ERROR'}, f"Could not create the photo workspace: {exc}")
                 return {'CANCELLED'}
+        self.schedule(window, target, activate_only=existing is not None)
+        return {'FINISHED'}
+
+    @staticmethod
+    def schedule(window, target, *, activate_only):
         attempts = 0
         phase = 'WAIT'
-        created = None
 
         def configure():
-            nonlocal attempts, phase, created
+            nonlocal attempts, phase
             try:
                 if phase == 'WAIT':
                     attempts += 1
-                    if (existing and window.workspace != existing) or (not existing and window.workspace == previous):
+                    if window.workspace != target:
                         if attempts < 40:
                             return .05
                         _timers.discard(configure)
                         return None
-                    created = window.workspace
-                    if existing:
+                    if activate_only:
                         _activate_photo_workspace(window)
                         finish_workspace_panels(window)
                         _timers.discard(configure)
                         return None
-                    else:
-                        created.name = WORKSPACE_NAME
+                    target.name = WORKSPACE_NAME
                     phase = 'SPLIT_GALLERY'
-                if window.workspace != created:
+                if window.workspace != target:
                     _timers.discard(configure)
                     return None
                 areas = sorted(window.screen.areas, key=lambda area: area.x)
@@ -1659,8 +1683,7 @@ class BR_OT_open_workspace(bpy.types.Operator):
             return None
 
         _timers.add(configure)
-        bpy.app.timers.register(configure,first_interval=.1)
-        return {'FINISHED'}
+        bpy.app.timers.register(configure, first_interval=.1)
 
 
 class BR_OT_new_workspace(bpy.types.Operator):
@@ -1701,6 +1724,11 @@ def _clear_cache(*_):
     _new_sidebars.clear()
     _status_regions.clear()
     _panel_timers.clear()
+    # A new file can be requested while the previous layout is still splitting.
+    for callback in tuple(_timers):
+        if bpy.app.timers.is_registered(callback):
+            bpy.app.timers.unregister(callback)
+    _timers.clear()
     for callback in tuple(_compositor_layout_timers.values()):
         if bpy.app.timers.is_registered(callback):
             bpy.app.timers.unregister(callback)
@@ -1724,6 +1752,7 @@ def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     _install_header()
+    bpy.types.TOPBAR_MT_file_new.append(_menu_new_file)
     bpy.types.TOPBAR_MT_window.append(_menu_workspace)
     bpy.app.handlers.load_pre.append(adjustments.clear)
     bpy.app.handlers.load_pre.append(_clear_cache)
@@ -1793,10 +1822,6 @@ def unregister():
                 if space.type == 'NODE_EDITOR' and (previous := _ordinary_regions.get(space.as_pointer())) is not None:
                     space.show_region_toolbar, space.show_region_ui = previous
     _restore_header()
-    for callback in tuple(_timers):
-        if bpy.app.timers.is_registered(callback):
-            bpy.app.timers.unregister(callback)
-    _timers.clear()
     if _handle is not None:
         bpy.types.STATUSBAR_HT_header.remove(_statusbar_export)
         edited_preview.unregister()
@@ -1811,6 +1836,7 @@ def unregister():
     adjustments.clear()
     bpy.app.handlers.load_pre.remove(_clear_cache)
     bpy.app.handlers.exit_pre.remove(_clear_cache)
+    bpy.types.TOPBAR_MT_file_new.remove(_menu_new_file)
     bpy.types.TOPBAR_MT_window.remove(_menu_workspace)
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)
