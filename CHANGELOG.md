@@ -3,6 +3,7 @@
 ## 1.4.1-beta.3 — 2026-12-27
 
 - Background exports now release private node groups after each photo, including failed renders. Repeated exports no longer accumulate copies of the workflow or references to old temporary images. Shared groups still in use stay intact.
+- An optional [macOS launcher](tools/Blender-Large-Photos.command) in the source distribution enables shared Metal scratch memory and split submissions for large photographs. The 7 GiB test host completed the 24 MP test with these settings after the default run ran out of memory. Normal Blender launches keep their defaults.
 
 ## 1.4.1-beta.2 — 2026-12-27
 

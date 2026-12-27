@@ -433,3 +433,9 @@ Mac 的 22 项综合任务在 macOS 15、26 和默认镜像上连同重试均未
 [Mac 连续 12 次实测](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52040942300/job/160909417336)中，Beta 2 的后续中位数为 9.27 秒，1.4.0 为 10.97 秒，Beta 1 为 11.31 秒。Beta 2 的进程峰值保持在 3816 MiB，三版本的图像数据块都从 3 个增加到 14 个。用本地 Blender 跟踪导出后的图像用户，发现旧的显影图像已释放像素，但每张照片的临时场景在删除后仍留下 6 个顶层节点组和 6 个内部节点组。旧的 Raw Developer 副本继续引用这些图像。这个现象不能作为 Metal 显存不足的证据。
 
 [导出场景](../blender_raw/compositor.py)把本次克隆的节点组交给[后台进程](../blender_raw/worker.py)，场景销毁后只删除记录中用户数为零的组。删除时禁止强制断开用户，按父子关系再次检查原来有多处引用的子组。不会全局清除无主资源。[清理测试](../tests/export_buffer_cleanup.py)覆盖共享子组、仍被使用的节点和不属于本次导出的节点。新增 `--check-cleanup --resources` 会在[完整六节点实测](../tests/jpeg_workflow_render.py)中逐张检查原始节点组标识，记录图像、节点组、场景、临时文件及 Mac 进程历史峰值。本地重复 12 次后图像保持 3 个、节点组 12 个、场景 2 个，无暂存 EXR。
+
+### 1.4.1-beta.3 双平台验证与运行条件
+
+代码提交 `666d346`。主测试的 Windows x64 与 Apple Silicon 均复核并安装 SHA-256 为 `339de173e5a925c213255328981206c54dae3c24c30b37428d53d800d104eb37` 的同一 ZIP。[完整六节点主测试](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52042612906)共 129 次导出，Windows 21 项、Mac 22 项回归均通过。对照包含 1.4.0 和 1.4.1-beta.1。Mac 普通 1200 万像素后续从 Beta 1 的 17.90 秒降到 12.50 秒，连续 12 次的后续中位数从 18.73 秒降至 14.00 秒，修复后图像 3 个、节点组 12 个，进程历史峰值保持 3812 MiB。人像组后续耗时下降 19.7%。Windows 软件 Vulkan 的 1200 万像素普通图和人像组后续各下降 8.3% 和 6.5%，普通图首次增加 5.7%。不同机器的负载和驱动缓存均有差异，按任务同机比较。各机三版本的胶片浮点结果、JPEG 解码像素和人像遮罩均逐张一致。
+
+[Windows 2400 万像素](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52042858964/job/160915567393)默认路径通过。[7 GiB Mac 2400 万像素](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52044865366/job/160927360214)默认设置下，Metal 在胶片结果交接前返回 `kIOGPUCommandBufferCallbackErrorOutOfMemory`。保持分辨率、算法、精度和 Production 颗粒，改用原生库已有的共享临时缓冲与分次提交，再确认 1200 万像素参考摘要相同。之后三版本各成功导出三次 2400 万像素，三版输出一致。两个补充任务增加 15 次输出。没有默认模式成功输出可对照 2400 万像素 Mac 的像素。可选[启动脚本](../tools/Blender-Large-Photos.command)仅为本次进程设置环境变量，没有修改安装包或系统默认配置。详见[渲染审查](render-audit.md)。未发布正式版。
