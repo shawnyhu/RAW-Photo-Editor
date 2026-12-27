@@ -1,4 +1,4 @@
-name: Verify batch cleanup, 12 MP continuous and portrait exports on Windows and Apple Silicon
+name: 24 MP full-precision batch tests with Metal memory diagnostics and software Vulkan
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,28 +28,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            suite: sustained
-          - os: macos-latest
-            suite: large
-          - os: macos-latest
-            suite: portrait
+          - os: macos-26
+            suite: xl
           - os: windows-2025
-            suite: portrait
-          - os: macos-latest
-            suite: quality
-          - os: windows-2025
-            suite: quality
-          - os: macos-latest
-            suite: focus
-          - os: windows-2025
-            suite: focus
-          - os: windows-2025
-            suite: large
+            suite: xl
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 68
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,6 +73,8 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
           blender="$mount/Blender.app/Contents/MacOS/Blender"
           system_profiler SPDisplaysDataType
+          sysctl hw.memsize
+          xcrun swift -e 'import Metal; if let d = MTLCreateSystemDefaultDevice() { print(d.name, d.hasUnifiedMemory, d.recommendedMaxWorkingSetSize, d.maxBufferLength) }' || true
           echo "VALIDATE final"
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
           mkdir -p "$BLENDER_USER_RESOURCES"
