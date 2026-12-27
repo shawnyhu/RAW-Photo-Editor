@@ -1,4 +1,4 @@
-name: Apple Silicon 7008 × 4672 ICC batch and counterbalanced portrait controls
+name: Control for machine load by alternating installed Metal libraries on the same photo
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,9 +29,7 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            suite: large33
-          - os: macos-latest
-            suite: portrait
+            suite: paired
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

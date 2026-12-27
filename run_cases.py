@@ -45,7 +45,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('PASS','MIXED_BATCH_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:18000])
+            if line.startswith(('PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:18000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
 profiles={'1.4.1':new}
@@ -69,12 +69,16 @@ if suite=='quality':
         print('GRAIN_PARITY',len(maps[0]),'mismatches',mismatch,flush=True)
         if mismatch or len(maps[0])!=64:failures.append('grain float parity')
     if not win:run('preview_crash_stress',ui=True,limit=690)
+elif suite=='paired':
+    previous=next(Path(profiles['1.4.1-beta.3']).rglob('libphoto_film.dylib'))
+    os.environ['PREVIOUS_ENGINE']=str(previous.resolve())
+    run('paired_control',limit=3000)
 elif suite=='mixed':
     run('film_mixed_batch --installed --expect-protection',limit=2600)
 else:
     candidate,ref='1.4.1','1.4.1-beta.3'
     order=[candidate,ref] if suite in ('large33','portrait') else [ref,candidate]
-    if suite=='portrait':order=[ref,candidate,candidate,ref]
+    if suite=='normal' and not win:order+=order[::-1]
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
     repeat={'normal':3 if win else 4,'portrait':2 if win else 3,'large24':2 if win else 4,'large33':3}[suite]
     flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
