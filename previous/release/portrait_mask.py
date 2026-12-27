@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Offline portrait segmentation. Inputs are scene-linear, top-down premultiplied EXRs."""
+from functools import lru_cache
+import json
+from pathlib import Path
+
+import numpy as np
+import OpenImageIO as oiio
+
+if __package__:
+    from . import portrait_faces
+else:  # Direct RAW preview in Blender's standalone Python worker.
+    import portrait_faces
+
+
+_MODELS = Path(__file__).with_name('vendor') / 'portrait'
+_MAX_SIDE = 2048
+
+
+@lru_cache(maxsize=3)
+def _session(name):
+    try:
+        import onnxruntime as ort
+    except (ImportError, OSError) as exc:
+        raise RuntimeError('Retouch needs ONNX Runtime. Reinstall the complete extension or select Color Range.') from exc
+    ort.disable_telemetry_events()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    return ort.InferenceSession(str(_MODELS / name), sess_options=options, providers=['CPUExecutionProvider'])
+
+
+def _segment(rgb):
+    image = portrait_faces.resize(rgb, 256, 256)[None] * 2 - 1
+    # The converted model includes softmax. Keep body skin and face skin
+    # separate from background, hair, clothing and accessories.
+    probs = _session('selfie.onnx').run(None, {'image': image})[0]
+    return probs[0, :, :, 2:4]
+
+
+def _ramp(values, low, high):
+    t = np.clip((values - low) / (high - low), 0., 1.)
+    return t*t*(3 - 2*t)
+
+
+def _mean(values, radius):
+    # Keep both scans contiguous. Accumulate in double precision before
+    # differencing, particularly for nearly uniform regions of a large image.
+    n = 2*radius + 1
+    for _ in range(2):
+        padded = np.pad(np.ascontiguousarray(values), ((0, 0), (radius+1, radius)), mode='edge')
+        sums = padded.cumsum(axis=1, dtype=np.float64)
+        values = ((sums[:, n:] - sums[:, :-n]) / n).astype(np.float32).T
+    return values
+
+
+def _refine(rgb, probability):
+    # Guided filter: follow the photo's edges instead of enlarging the coarse
+    # segmentation grid or applying the original hue threshold to skin.
+    guide = rgb @ np.array([.2126, .7152, .0722], np.float32)
+    radius = max(2, round(max(rgb.shape[:2]) / 180))
+    mean = _mean(guide, radius)
+    base = _mean(probability, radius)
+    variance = _mean(guide * guide, radius) - mean * mean
+    covariance = _mean(guide * probability, radius) - mean * base
+    a = covariance / (variance + .0025)
+    b = base - a * mean
+    return _mean(a, radius) * guide + _mean(b, radius)
+
+
+def _neck_patch(body, crop, chin, span):
+    """Recover high-confidence neck skin lost at full-frame segmentation scale."""
+    # Work in image coordinates, intersecting the chin area with the local
+    # segmentation crop. The soft radial limit follows tilted heads as well.
+    cx, cy = chin
+    radius = .48 * span
+    rows, cols = crop
+    x0, x1 = max(cols.start, int(cx-radius)), min(cols.stop, int(cx+radius)+1)
+    y0, y1 = max(rows.start, int(cy-radius)), min(rows.stop, int(cy+radius)+1)
+    if x0 >= x1 or y0 >= y1:  # The chin may fall beyond a cropped edge.
+        return None
+    probability = body[y0-rows.start:y1-rows.start, x0-cols.start:x1-cols.start]
+    y, x = np.ogrid[y0:y1, x0:x1]
+    distance2 = ((x.astype(np.float32)-cx)**2 + (y.astype(np.float32)-cy)**2) / span**2
+    weight = _ramp(probability, .70, .96) * _ramp(distance2, .48**2, .29**2)
+    return np.s_[y0:y1, x0:x1], weight
+
+
+def _analyze(rgb):
+    height, width = rgb.shape[:2]
+    faces = list(portrait_faces.detect_faces(rgb, _session('face_detection_yunet_2026may.onnx'),
+                                             _session('face_mesh.onnx')))
+    oval, protected, orbital = portrait_faces.masks(height, width, faces)
+    body, face = portrait_faces.resize(_segment(rgb), height, width).transpose(2, 0, 1)
+    skin = body + face
+
+    # A distant face can be only a few pixels wide on the full-frame model.
+    # Re-segment its neighbourhood at portrait scale and keep the result local.
+    necks = []
+    for points in faces:
+        lo, hi = points.min(axis=0), points.max(axis=0)
+        span = float((hi-lo).max())
+        if not 0 < span <= .36 * max(width, height):
+            continue
+        x, y = (lo + hi) / 2
+        radius = 1.35 * span
+        roi = np.s_[max(0, int(y-radius)):min(height, int(y+radius)),
+                    max(0, int(x-radius)):min(width, int(x+radius))]
+        crop = rgb[roi]
+        if not crop.size:
+            continue
+        local = portrait_faces.resize(_segment(crop), *crop.shape[:2])
+        np.maximum(skin[roi], local.sum(axis=2) * oval[roi], out=skin[roi])
+        if len(faces) > 1:
+            patch = _neck_patch(local[..., 0], roi, points[152], span)
+            if patch is not None:
+                necks.append(patch)
+
+    refined = _refine(rgb, skin)
+    # Face Mesh supplies independent evidence for difficult lighting. Still
+    # respect strong evidence of hair, glasses or occlusion inside the oval.
+    facial = oval * _ramp(refined, .12, .53)
+    combined = np.maximum(facial, _ramp(refined, .36, .72))
+    # Supplement only Face & Body. Picking an individual face must still use
+    # the original face outline, with the usual eye, brow and lip protection.
+    for roi, patch in necks:
+        np.maximum(combined[roi], patch, out=combined[roi])
+    # Estimate the working scale from the median face height.
+    # Limit the influence of cropped or partially off-frame detections.
+    spans = [np.linalg.norm(p[10] - p[152]) for p in faces]
+    scale = float(np.clip(np.median(spans) / max(width, height), .045, 1.)) if spans else .30
+    return (np.clip(facial * (1-protected), 0, 1), np.clip(combined * (1-protected), 0, 1),
+            np.clip(orbital, 0, 1), portrait_faces.describe_faces(height, width, faces), scale)
+
+
+def masks(rgb):
+    """Face, face and body, under-eye coverage and count for top-down sRGB [0,1]."""
+    face, combined, orbital, people, _ = _analyze(rgb)
+    return face, combined, orbital, len(people)
+
+
+def process(source, output, *, raw_exposure=0.):
+    """Build all masks in one pass so switching area never needs another inference."""
+    buf = oiio.ImageBuf(str(source))
+    spec = buf.spec()
+    width, height = spec.width, spec.height
+    if not width or not height or tuple(spec.channelnames) not in {('R', 'G', 'B'), ('R', 'G', 'B', 'A')}:
+        raise ValueError(f'Cannot read Retouch RGB input: {buf.geterror() or source}')
+    scale = min(1., _MAX_SIDE / max(width, height))
+    if scale < 1:
+        roi = oiio.ROI(0, max(1, round(width*scale)), 0, max(1, round(height*scale)))
+        buf = oiio.ImageBufAlgo.resize(buf, filtername='triangle', roi=roi)
+    pixels = buf.get_pixels(oiio.FLOAT)
+    if pixels is None or buf.has_error:
+        raise RuntimeError(buf.geterror() or 'Could not load Retouch input')
+    rgb = pixels[..., :3].copy()
+    if pixels.shape[2] == 4:
+        alpha = pixels[..., 3]
+        visible = alpha > 1e-5
+        np.divide(rgb, alpha[..., None], out=rgb, where=visible[..., None])
+        rgb[~visible] = 0
+    rgb *= np.float32(2**raw_exposure)
+    np.clip(np.nan_to_num(rgb, copy=False), 0., 1., out=rgb)
+    rgb = np.where(rgb <= .0031308, 12.92 * rgb, 1.055 * rgb**(1/2.4) - .055)
+    face, combined, orbital, people, face_scale = _analyze(rgb)
+    if pixels.shape[2] == 4:
+        face *= visible
+        combined *= visible
+        orbital *= visible
+    if not all(np.isfinite(v).all() for v in (face, combined, orbital)):
+        raise RuntimeError('Invalid Retouch mask')
+    # Non-Color EXR. Store the three masks in the photo's pixel domain, with no
+    # baked user mask or slider strengths. Blue localizes under-eye correction.
+    data = np.stack((face, combined, orbital), axis=-1)
+    result = oiio.ImageBuf(data)
+    if scale < 1:
+        target = oiio.ImageBuf(oiio.ImageSpec(width, height, 3, oiio.HALF))
+        if not oiio.ImageBufAlgo.resize(target, result, filtername='triangle'):
+            raise RuntimeError(target.geterror())
+        result = target
+    result.specmod().attribute('retouch:faces', len(people))
+    result.specmod().attribute('retouch:people', json.dumps(people, separators=(',', ':'), allow_nan=False))
+    result.specmod().attribute('retouch:scale', face_scale)
+    result.specmod().attribute('retouch:skin', int(combined.max() > .5))
+    if not result.write(str(output), oiio.HALF):
+        raise OSError(result.geterror() or 'Could not write Retouch mask')
