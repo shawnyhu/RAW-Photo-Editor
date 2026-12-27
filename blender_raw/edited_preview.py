@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+import time
 
 import bpy
 from bpy.app.handlers import persistent
@@ -23,8 +24,12 @@ def fit_on_switch(context, scene, uid):
         return
     for window in context.window_manager.windows:
         if (window == context.window or window.scene == scene) and any(a.type == 'IMAGE_EDITOR' for a in window.screen.areas):
-            _fit_requests[window.as_pointer()] = (window.screen.session_uid, scene.session_uid, uid, False)
+            _fit_requests[window.as_pointer()] = (window.screen.session_uid, scene.session_uid, uid, 0.)
     _schedule_fit()
+
+
+def fitting(scene):
+    return any(item[1] == scene.session_uid for item in _fit_requests.values())
 
 
 def _schedule_fit():
@@ -36,7 +41,7 @@ def _fit_views():
     windows = {w.as_pointer(): w for w in bpy.context.window_manager.windows}
     busy = bpy.app.is_job_running("COMPOSITE")
     retry = False
-    for key, (screen_id, scene_id, uid, composited) in list(_fit_requests.items()):
+    for key, (screen_id, scene_id, uid, fallback) in list(_fit_requests.items()):
         window = windows.get(key)
         if (not window or window.screen.session_uid != screen_id or window.scene.session_uid != scene_id
                 or window.scene.get(compositor.PHOTO_TAG) != uid):
@@ -55,8 +60,17 @@ def _fit_views():
         size = tuple(viewers[0].spaces.active.image.size)
         # Until the new image arrives, Blender can still expose the previous
         # photo's canvas. Edited graphs may produce a custom-sized Viewer.
-        if min(size) <= 0 or (not composited and size != (scene.render.resolution_x, scene.render.resolution_y)):
+        if min(size) <= 0:
             continue
+        if size != (scene.render.resolution_x, scene.render.resolution_y):
+            # A composite of the initial 1920 x 1080 placeholder can complete
+            # before the Reader. Only permit a custom canvas after a settled
+            # composite of this decode. Most photos take the exact-size path.
+            if not fallback or jobs.developing(uid):
+                continue
+            if time.monotonic() < fallback:
+                retry = True
+                continue
         for area in viewers:
             region = next((r for r in area.regions if r.type == 'WINDOW'), None)
             if region:
@@ -103,7 +117,8 @@ def _post(scene, *_):
     if uid and uid == scene.get(compositor.PHOTO_TAG):
         for key, request in list(_fit_requests.items()):
             if request[1:3] == (scene.session_uid, uid):
-                _fit_requests[key] = (*request[:3], True)
+                if not request[3] and token:
+                    _fit_requests[key] = (*request[:3], time.monotonic() + .75)
                 _schedule_fit()
     if token and token == _signature(scene):
         _finished = token

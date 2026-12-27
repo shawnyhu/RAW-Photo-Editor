@@ -70,4 +70,13 @@ with TemporaryDirectory(prefix='sony-arw6-') as folder:
         thumb = target.with_suffix('.jpg')
         assert raw_backend.thumbnail(source, thumb, import_preview=preview)
         assert oiio.ImageBuf(str(thumb)).get_pixels(oiio.UINT8).shape == (56, 24, 3)
-print('PASS installed synthetic ARW6 sensor decode, rotation, crop, white balance and thumbnails')
+
+    # At 60 px half the declared sensor (64) looks large enough, but the
+    # active crop has only 56 px. Decode the full frame before filtering.
+    for limit in (37, 56, 60, 112, 240):
+        target = source.with_suffix(f'.{limit}.exr')
+        edge = min(limit, 112)
+        settings = {'camera_input': 'AUTO', 'preview_limit': limit}
+        assert raw_backend.decode(source, target, settings) == (round(48 * edge / 112), edge)
+        assert raw_backend.decode_metadata(target, include_source_edge=True)[2] == 112
+print('PASS installed synthetic ARW6 sensor decode, rotation, crop, adaptive sizing, WB and thumbnails')

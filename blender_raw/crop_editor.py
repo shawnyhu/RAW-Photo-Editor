@@ -228,7 +228,7 @@ class BR_OT_edit_crop(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         except (RuntimeError, ValueError, OSError, ZeroDivisionError, MemoryError) as exc:
             self.cancel(context)
-            self.report({'WARNING'},str(exc) or 'Could not open the editor. Try a smaller preview size')
+            self.report({'WARNING'},str(exc) or 'Could not open the Transform editor')
             return {'CANCELLED'}
 
     def cancel(self, context):

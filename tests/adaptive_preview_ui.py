@@ -1,0 +1,254 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Real-window regression for automatic photo preview resolution.
+
+With the extension installed and enabled, run
+blender --offline-mode --enable-event-simulate --window-geometry 20 20 1200 850 \
+    --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/pass-marker
+Only a local Linux build without a Film backend may append --skip-film.
+Use --baseline with the 1.4.2-beta.1 extension for the manual Full/Proxy comparison.
+"""
+from contextlib import closing
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+import traceback
+
+import bpy
+import numpy as np
+import OpenImageIO as oiio
+
+from bl_ext.user_default.raw_photo_editor import (
+    catalog, compositor, crop_node, edited_preview, film_node, film_preview, gallery, jobs,
+    levels_node, native_effects, preview_guard, retouch_node, spektrafilm_engine,
+)
+
+args = sys.argv[sys.argv.index('--') + 1:]
+marker = Path(args[0])
+assert set(args[1:]) <= {'--skip-film', '--baseline'}
+skip_film = '--skip-film' in args
+baseline = '--baseline' in args
+assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
+assert not marker.exists(), f'Use a fresh marker path: {marker}'
+WIDTH, HEIGHT = 3600, 2400
+
+
+def chart(path, blue):
+    # A broad colored center survives film, Auto Level and all preview scales.
+    rgb = np.empty((HEIGHT, WIDTH, 3), np.uint8)
+    rgb[..., 0] = np.linspace(130, 255, WIDTH, dtype=np.uint8)
+    rgb[..., 1] = np.linspace(0, 160, HEIGHT, dtype=np.uint8)[:, None]
+    rgb[..., 2] = 40
+    if blue:
+        rgb = rgb[..., ::-1].copy()
+    with closing(oiio.ImageOutput.create(str(path))) as output:
+        assert output.open(str(path), oiio.ImageSpec(WIDTH, HEIGHT, 3, oiio.UINT8))
+        assert output.write_image(rgb)
+
+
+def workflow(photo):
+    scene = photo.scene
+    kinds = [compositor.READER_TYPE, compositor.DEVELOPER_TYPE, retouch_node.TYPE,
+             crop_node.TYPE, film_node.FILM_TYPE, levels_node.TYPE]
+    with bpy.context.temp_override(scene=scene):
+        if skip_film:
+            # Avoid benchmarking the software OpenGL emulation on Linux CI.
+            scene.render.compositor_device = 'CPU'
+            kinds.remove(film_node.FILM_TYPE)
+            for kind in kinds[2:]:
+                assert bpy.ops.blender_raw.add_native_effect(kind=kind) == {'FINISHED'}
+        else:
+            assert bpy.ops.blender_raw.add_photo_workflow() == {'FINISHED'}
+    nodes = [native_effects.effect_node(effect) for effect in scene.compositor_effects]
+    assert [node.bl_idname for node in nodes] == kinds
+    if not skip_film:
+        nodes[4].live_preview = True
+
+
+def view(region):
+    # Measure the actual drawn field of view independently of the add-on.
+    x0, y0 = region.view2d.region_to_view(0, 0)
+    x1, y1 = region.view2d.region_to_view(region.width, region.height)
+    return np.array([(x0+x1)/2, (y0+y1)/2, region.width/(x1-x0), region.height/(y1-y0)])
+
+
+def check_fit(frame, region):
+    assert np.allclose(frame[:2], .5, atol=.01), frame
+    fill = max(frame[2]/region.width, frame[3]/region.height)
+    # Older builds can fit the temporary 1920x1080 Viewer before the photo arrives.
+    if not baseline:
+        assert .90 <= fill <= 1.01, (frame, fill)
+
+
+def ready(photo, size):
+    if photo.status != 'Ready' or jobs.developing(photo.uid) or edited_preview._fit_requests:
+        return False
+    for effect in photo.scene.compositor_effects:
+        node = native_effects.effect_node(effect)
+        if node.bl_idname not in {film_node.FILM_TYPE, retouch_node.TYPE}:
+            continue
+        status, message = film_preview.preview_status(node)
+        assert status != 'ERROR', message
+        image = film_preview._result_image(node)
+        if status != 'READY' or not image or tuple(image.size) != size:
+            return False
+    return True
+
+
+def pixel(viewer, size):
+    i = 4 * ((size[1]//2)*size[0] + size[0]//2)
+    return tuple(viewer.pixels[i:i+4])
+
+
+def matches(photo, rgba):
+    r, _, b, a = rgba
+    return a > .9 and (b-r if photo.name == 'blue.jpg' else r-b) > .01
+
+
+def wait_frame(area, region, photo, stage, start, *, full=False):
+    stable = None
+    previous = None
+    first = None
+    while monotonic() - start < 240:
+        yield
+        assert not photo.error, photo.error
+        if preview_guard.busy():
+            stable = None
+            continue
+        viewer = area.spaces.active.image
+        size = tuple(photo.image.size) if photo.image else None
+        displayed = tuple(viewer.size) if viewer and viewer.has_data else None
+        if (size, displayed) != previous:
+            previous = size, displayed
+            print(f'{stage} +{monotonic()-start:.3f}s Reader {size} Viewer {displayed}', flush=True)
+        expected = size == (WIDTH, HEIGHT) if full else size and 0 < max(size) < WIDTH
+        if not expected or size != displayed:
+            stable = None
+            continue
+        if first is None:
+            if not matches(photo, pixel(viewer, size)):
+                continue
+            first = monotonic() - start
+            print(f'{stage} first +{first:.3f}s {size}', flush=True)
+            if baseline and stage in {'zoom', 'fit again'}:
+                # Reproduce the native Image menu actions once Full/Proxy is visible.
+                with bpy.context.temp_override(window=bpy.context.window, area=area, region=region):
+                    if full:
+                        assert bpy.ops.image.view_zoom_ratio(ratio=1.) == {'FINISHED'}
+                        assert bpy.ops.image.view_pan(offset=(118, -79)) == {'FINISHED'}
+                    else:
+                        assert bpy.ops.image.view_all(fit_view=True) == {'FINISHED'}
+                continue
+        if not ready(photo, size):
+            stable = None
+            continue
+        frame = view(region)
+        if stable is None or not np.allclose(stable[1], frame, atol=1e-5):
+            stable = monotonic(), frame
+        elif monotonic() - stable[0] >= .65:
+            assert viewer.type == 'COMPOSITING' and bpy.context.window.scene == photo.scene
+            # Check a rendered pixel so a stale canvas of the right dimensions cannot pass.
+            rgba = pixel(viewer, size)
+            assert matches(photo, rgba), (stage, rgba)
+            print(f'{stage} settled +{monotonic()-start:.3f}s {size} view {frame} RGBA {rgba}', flush=True)
+            return frame
+    raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
+
+
+def check(folder):
+    assert not bpy.app.background
+    bpy.context.preferences.view.show_splash = False
+    window = bpy.context.window_manager.windows[0]
+    window.event_simulate(type='ESC', value='PRESS')
+    window.event_simulate(type='ESC', value='RELEASE')
+    yield
+    assert bpy.ops.wm.read_homefile(filepath=str(gallery._WORKSPACE_TEMPLATE),
+                                    app_template='', load_ui=True, use_empty=True) == {'FINISHED'}
+    yield
+    window = bpy.context.window_manager.windows[0]
+    deadline = monotonic() + 240
+    while not window.workspace.get('blender_raw_workspace') or gallery._timers:
+        assert monotonic() < deadline, 'Workspace did not open'
+        yield
+    left = next(a for a in window.screen.areas if a.ui_type == gallery.GALLERY_TYPE)
+    area = next(a for a in window.screen.areas if a.type == 'IMAGE_EDITOR')
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    gallery_region = next(r for r in left.regions if r.type == 'WINDOW')
+    for name in ('red.jpg', 'blue.jpg'):
+        chart(folder / name, name == 'blue.jpg')
+        with bpy.context.temp_override(window=window, area=left, region=gallery_region):
+            assert bpy.ops.blender_raw.import_photos(filepath=str(folder / name)) == {'FINISHED'}
+    red, blue = catalog.library(bpy.context).photos
+    workflow(red)
+    workflow(blue)
+
+    def select(photo):
+        start = monotonic()
+        with bpy.context.temp_override(window=window, area=left, region=gallery_region):
+            assert bpy.ops.blender_raw.open_photo(uid=photo.uid) == {'FINISHED'}
+        return start
+
+    initial = yield from wait_frame(area, region, red, 'first fit', select(red))
+    check_fit(initial, region)
+    start = monotonic()
+    if baseline:
+        catalog.library(bpy.context).preview_resolution = '100'
+    else:
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+            assert bpy.ops.image.view_pan(offset=(118, -79)) == {'FINISHED'}
+        yield
+        before = view(region)
+        assert abs(before[2] - WIDTH) < 2 and np.max(abs(before[:2] - .5)) > .01, before
+        print('zoom target', before, flush=True)
+    after = yield from wait_frame(area, region, red, 'zoom', start, full=True)
+    assert tuple(red.image.size) == (WIDTH, HEIGHT)
+    assert abs(after[2] - WIDTH) < 2 and np.max(abs(after[:2] - .5)) > .01, after
+    if not baseline:
+        np.testing.assert_allclose(after[2:], before[2:], rtol=.002)
+        drift = max(abs(after[:2]-before[:2])*after[2:])
+        print(f'1:1 focus drift {drift:.3f} px', flush=True)
+        assert drift < 3., (before, after)
+
+    start = monotonic()
+    if baseline:
+        catalog.library(bpy.context).preview_resolution = 'PROXY'
+    else:
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+    restored = yield from wait_frame(area, region, red, 'fit again', start)
+    check_fit(restored, region)
+    if not baseline:
+        np.testing.assert_allclose(restored[2:], initial[2:], rtol=.02)
+    for photo in (blue, red):
+        switched = yield from wait_frame(area, region, photo, 'switch ' + photo.name, select(photo))
+        check_fit(switched, region)
+    print('PASS', 'manual baseline' if baseline else 'adaptive preview', 'panned 1:1, fit, gallery switching,',
+          'Linux without Film' if skip_film else 'six live effects', flush=True)
+
+
+scratch = TemporaryDirectory(prefix='photo-preview-ui-')
+steps = check(Path(scratch.name))
+
+
+def tick():
+    passed = False
+    try:
+        next(steps)
+        return .08
+    except StopIteration:
+        passed = True
+    except BaseException:
+        traceback.print_exc()
+    try:
+        film_preview._stop()
+        jobs.stop_previews()
+        scratch.cleanup()
+        if passed:
+            marker.write_text('PASS')
+    finally:
+        bpy.ops.wm.quit_blender()
+    return None
+
+
+bpy.app.timers.register(tick, first_interval=.85, persistent=True)

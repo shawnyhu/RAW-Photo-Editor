@@ -1129,7 +1129,7 @@ def _refresh_developer(node, photo, preview):
         jobs.developer_later(photo, node)
 
 
-def refresh_photo(photo, *, preview=None):
+def refresh_photo(photo, *, preview=None, developments=None):
     """Called on the Blender main thread after an asynchronously decoded image is loaded."""
     for tree in bpy.data.node_groups:
         if not tree.library and tree.get(DECODE_TAG) == photo.uid:
@@ -1142,7 +1142,11 @@ def refresh_photo(photo, *, preview=None):
     if preview is None:
         preview = not bpy.app.background
     for node in developers_for(photo):
-        _refresh_developer(node, photo, preview=preview)
+        if developments and node in developments:
+            apply_developer_image(node, photo, developments[node])
+            node.error = ""
+        else:
+            _refresh_developer(node, photo, preview=preview)
 
 
 def open_photo(context, photo):

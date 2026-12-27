@@ -250,11 +250,6 @@ def _preview_resolution_changed(lib, context):
     full = lib.preview_resolution == "100"
     if lib.full_preview != full:
         lib.full_preview = full
-    if not bpy.app.background and 0 <= lib.active_index < len(lib.photos):
-        photo = lib.photos[lib.active_index]
-        if photo.scene or photo.image:
-            from . import jobs
-            jobs.preview_later(photo, immediate=True)
 
 
 def _legacy_resolution_changed(lib, context):
@@ -490,7 +485,8 @@ class BR_Library(bpy.types.PropertyGroup):
         ("FLAGGED", "Flagged", "Show flagged photos"),
         ("UNFLAGGED", "Unflagged", "Show photos without a flag"),
     ])
-    preview_resolution: EnumProperty(name="Preview Resolution", items=[
+    # Old projects and background scripts can still read their original enum.
+    preview_resolution: EnumProperty(name="Preview Resolution", options={"HIDDEN"}, items=[
         ("PROXY", "Proxy", "Quick editing preview, up to 1600 pixels on the long edge", 0),
         ("50", "Half", "Preview at half the original width and height", 1),
         ("100", "Full", "Preview at the full developed resolution", 3),
@@ -681,7 +677,7 @@ def file_stamp(path):
     return f"{path}:{info.st_size}:{info.st_mtime_ns}"
 
 
-def request(photo, mode, recipe=None):
+def request(photo, mode, recipe=None, *, preview_limit=None):
     source = source_file(photo)
     stamp = photo.source_blob["sha256"] if photo.packed and photo.source_blob else file_stamp(source)
     source_stamp = stamp
@@ -689,7 +685,16 @@ def request(photo, mode, recipe=None):
     if image_input:
         stamp += _IMAGE_STAMP
     settings = {}
-    resolution = photo.id_data.blender_raw.preview_resolution if mode == "preview" else "100"
+    resolution = "100"
+    if mode == "preview":
+        if preview_limit is None and bpy.app.background:
+            resolution = photo.id_data.blender_raw.preview_resolution
+        else:
+            if preview_limit is None:
+                from . import adaptive_preview
+                preview_limit = adaptive_preview.bound_limit(photo)
+            if preview_limit:
+                resolution = "ADAPTIVE"
     if mode != "thumb":
         if image_input:
             # A copied Developer can retain Apple RAW, a DCP or a camera ICC.
@@ -723,6 +728,8 @@ def request(photo, mode, recipe=None):
         if camera_input in {'AUTO', 'DCP', 'ICC'}:
             # These camera-space developments now blend clipped highlights before resizing.
             stamp += ':highlight-blend-1'
+        if resolution == "ADAPTIVE":
+            settings["preview_limit"] = preview_limit
         if resolution == "50":
             settings["preview_percent"] = 50
         if source.suffix.lower() == ".arw":
@@ -812,14 +819,60 @@ def ensure_cache_pixels(image):
     return all(image.size)
 
 
+def _visible_images():
+    """Protect open photo graphs in every window, including held Film scans."""
+    from . import compositor
+    protected = set()
+    trees = []
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == 'IMAGE_EDITOR':
+                protected.add(area.spaces.active.image)
+        scene = window.scene
+        if scene and scene.get(compositor.PHOTO_TAG):
+            photo = lookup_photo(scene, scene[compositor.PHOTO_TAG])
+            if photo:
+                protected.add(photo.image)
+            trees.extend(effect.node_group for effect in scene.compositor_effects)
+    visited = set()
+    while trees:
+        tree = trees.pop()
+        if tree and tree not in visited:
+            visited.add(tree)
+            for node in tree.nodes:
+                if node.bl_idname == 'CompositorNodeImage':
+                    protected.add(node.image)
+                elif child := getattr(node, 'node_tree', None):
+                    trees.append(child)
+    return protected
+
+
 def _trim_cache_buffers():
     # A cancelled compositor job can still be sampling the previous photo.
     if preview_guard.busy():
         return .25
-    while len(_recent_images) > 5:
-        previous = bpy.data.images.get(_recent_images.pop(0))
-        if previous and previous.get(_CACHE_KEY) and not previous.is_dirty:
-            previous.buffers_free()
+    if bpy.app.background:
+        while len(_recent_images) > 5:
+            previous = bpy.data.images.get(_recent_images.pop(0))
+            if previous and previous.get(_CACHE_KEY) and not previous.is_dirty:
+                previous.buffers_free()
+        return None
+
+    # Five large float RGBA buffers can occupy several GiB. Cap inactive
+    # frames by bytes as well as count, only after the new bindings settle.
+    remaining = 384 * 1024**2
+    live = _visible_images()
+    for rank, name in enumerate(reversed(tuple(_recent_images))):
+        image = bpy.data.images.get(name)
+        if not image or not image.get(_CACHE_KEY) or not image.has_data:
+            _recent_images.remove(name)
+        elif image not in live and not image.is_dirty:
+            size = 16 * image.size[0] * image.size[1]
+            if rank >= 5 or size > remaining:
+                image.buffers_free()
+                _recent_images.remove(name)
+            else:
+                remaining -= size
     return None
 
 
@@ -842,7 +895,9 @@ def _cached_image(req, packed=None):
         raise RuntimeError(f"Could not load cached preview: {image.filepath}")
     if 'photo_editor_wb_checked' not in image and Path(req['output']).is_file():
         from . import raw_backend
-        profile, wb = raw_backend.decode_metadata(req['output'])
+        profile, wb, edge = raw_backend.decode_metadata(req['output'], include_source_edge=True)
+        if edge:
+            image['photo_editor_source_edge'] = edge
         if profile:
             image['photo_editor_profile'] = profile
         if wb:
@@ -851,28 +906,31 @@ def _cached_image(req, packed=None):
     if image.name in _recent_images:
         _recent_images.remove(image.name)
     _recent_images.append(image.name)
-    if len(_recent_images) > 5 and not bpy.app.timers.is_registered(_trim_cache_buffers):
-        if _trim_cache_buffers() is not None and not bpy.app.background:
-            bpy.app.timers.register(_trim_cache_buffers, first_interval=.25)
+    if bpy.app.background:
+        if len(_recent_images) > 5:
+            _trim_cache_buffers()
+    elif not bpy.app.timers.is_registered(_trim_cache_buffers):
+        bpy.app.timers.register(_trim_cache_buffers, first_interval=.3)
     return image
 
 
-def apply_image(photo, req):
+def apply_image(photo, req, *, developments=None):
     from . import compositor
     image = _cached_image(req, packed_decode(photo, req))
+    if req['mode'] == 'preview' and not bpy.app.background:
+        image['photo_editor_preview_limit'] = req['settings'].get('preview_limit', 0)
     old = photo.image
     if old != image:
         photo.image = image
     photo.decode_key = req["key"]
     photo.status, photo.error = "Ready", ""
-    compositor.refresh_photo(photo, preview=req["mode"] == "preview")
+    compositor.refresh_photo(photo, preview=req["mode"] == "preview", developments=developments)
     if old and old != image and old.users == 0 and not old.library:
         preview_guard.discard(old)
     return image
 
 
-def apply_developer_image(photo, node, req):
-    from . import compositor
+def load_developer_image(photo, node, req):
     image = _cached_image(req, packed_decode(photo, req, node))
     if "photo_editor_profile" not in image:
         from . import raw_backend
@@ -880,6 +938,12 @@ def apply_developer_image(photo, node, req):
             image["photo_editor_profile"] = raw_backend.camera_input_name(req["output"])
         elif req["settings"].get("profile_mode") == "AUTO":
             image["photo_editor_profile"] = raw_backend.auto_profile_name(req["source"])
+    return image
+
+
+def apply_developer_image(photo, node, req):
+    from . import compositor
+    image = load_developer_image(photo, node, req)
     compositor.apply_developer_image(node, photo, image)
     node.error = ""
     return image

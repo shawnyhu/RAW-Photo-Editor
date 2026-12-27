@@ -217,15 +217,18 @@ def auto_profile_name(path):
     return _profile_name(str(path), stat.st_mtime_ns, stat.st_size)
 
 
-def decode_metadata(exr_path):
-    """Read the camera input and applied white balance from a development cache."""
+def decode_metadata(exr_path, *, include_source_edge=False):
+    """Read the input, applied WB and optionally the upright original's long edge."""
     reader = oiio.ImageInput.open(os.fspath(exr_path))
     if not reader:
-        return '', ()
+        return ('', (), 0) if include_source_edge else ('', ())
     try:
         spec = reader.spec()
         wb = tuple(spec.get_float_attribute('PhotoEditor:' + k, math.nan) for k in ('Temperature', 'Tint'))
-        return spec.get_string_attribute(_CAMERA_INPUT_ATTRIBUTE, ''), wb if all(map(math.isfinite, wb)) else ()
+        result = spec.get_string_attribute(_CAMERA_INPUT_ATTRIBUTE, ''), wb if all(map(math.isfinite, wb)) else ()
+        if include_source_edge:
+            return (*result, spec.get_int_attribute('PhotoEditor:SourceEdge', 0))
+        return result
     finally:
         reader.close()
 
@@ -498,14 +501,52 @@ def _sony_frame(pixels, path, sizes, half_size):
     return pixels[top:bottom, left:right]
 
 
+def _preview_size(settings):
+    """An adaptive request specifies one absolute edge, never a second scale."""
+    limit = settings.get('preview_limit')
+    if limit is not None:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Preview edge must be a positive pixel count")
+        return limit, 100
+    # Preserve old queued proxy and percentage jobs, including their cache keys.
+    return (1600 if settings.get('preview') else None), settings.get('preview_percent') or 100
+
+
+def _sensor_edge(source, sizes):
+    edge = max(sizes.width, sizes.height)
+    if Path(source).suffix.lower() == '.arw' and min(sizes.crop_width, sizes.crop_height) > 0:
+        edge = min(edge, max(sizes.crop_width, sizes.crop_height))
+    return edge
+
+
+def _half_size(source, sizes, settings):
+    """Use LibRaw's fast demosaic only when the active area covers the view."""
+    limit = settings.get('preview_limit')
+    if limit is None:
+        return bool(settings.get('preview'))
+    return 2 * limit <= _sensor_edge(source, sizes)
+
+
+def _source_edge(pixels, source, sizes, half_size):
+    edge = max(pixels.shape[:2])
+    if not half_size:
+        return edge
+    # Some decoders change geometry internally. The Nikon bridge supplies
+    # no sensor dimensions. In either case keep an upper bound for odd sizes.
+    if sizes is not None:
+        native = _sensor_edge(source, sizes)
+        if (native + 1) // 2 == edge:
+            return native
+    return 2 * edge
+
+
 def _resized(pixels, longest=None, *, percent=100):
-    buffer = isinstance(pixels, oiio.ImageBuf)
-    height, width = (pixels.spec().height, pixels.spec().width) if buffer else pixels.shape[:2]
+    height, width = pixels.shape[:2]
     factor = min(1.0, longest / max(width, height)) if longest else percent / 100
     if factor == 1:
         return pixels
     w, h = max(1, round(width*factor)), max(1, round(height*factor))
-    source = pixels if buffer else oiio.ImageBuf(np.ascontiguousarray(pixels))
+    source = oiio.ImageBuf(np.ascontiguousarray(pixels))
     result = oiio.ImageBufAlgo.resize(source, filtername='triangle', roi=oiio.ROI(0,w,0,h,0,1,0,3))
     if result.has_error:
         raise RuntimeError(result.geterror())
@@ -557,34 +598,36 @@ class _CameraHighlights:
         tile[mask] += delta
         return tile
 
+    def _delta_strip(self, tile):
+        mask, delta = self._correction(tile)
+        if delta is None or not delta.any():
+            return None
+        block = np.zeros(tile.shape, dtype=np.float32)
+        block[mask] = delta
+        return block
+
     def resized(self, longest, percent, *, proxy=None):
-        if (not longest or max(self.shape[:2]) <= longest) and percent == 100:
+        by_edge = longest and max(self.shape[:2]) > longest
+        if not by_edge and percent == 100:
             return self
-        height, width = self.shape[:2]
-        base = self.pixels
-        difference = oiio.ImageBuf(oiio.ImageSpec(width, height, 3, oiio.FLOAT))
-        for y in range(0, height, 128):
-            tile = base[y:y + 128]
-            mask, delta = self._correction(tile)
-            if delta is not None:
-                block = np.zeros(tile.shape, dtype=np.float32)
-                block[mask] = delta
-                roi = oiio.ROI(0, width, y, y + len(tile), 0, 1, 0, 3)
-                if not difference.set_pixels(roi, block):
-                    raise RuntimeError(difference.geterror())
         # Resize the correction separately: every unaffected proxy pixel keeps
-        # the existing 16-bit resampler's exact rounding. The delta is float
-        # because a reconstructed camera channel can exceed its input ceiling.
-        if longest and max(self.shape[:2]) > longest:
-            base = proxy[..., :3] if proxy is not None else _resized(base, longest)
-            difference = _resized(difference, longest)
-        base = _resized(base, percent=percent)
-        difference = _resized(difference, percent=percent)
-        return base + difference
+        # the 16-bit resampler's exact rounding. Stream the floating correction
+        # so a tiny clipped region never requires a second full sensor frame.
+        if by_edge:
+            base = proxy[..., :3] if proxy is not None else _resized(self.pixels, longest)
+        else:
+            base = _resized(self.pixels, percent=percent)
+        h, w = base.shape[:2]
+        difference = raster.resize_strips(self.pixels, w, h, convert=self._delta_strip)
+        if by_edge and percent != 100:  # Legacy jobs with two filtering passes.
+            base = _resized(base, percent=percent)
+            difference = _resized(difference, percent=percent)
+        difference += base
+        return difference
 
 
 def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_name=None, *, film_meter=None, wb=None,
-                 temporary=False, alpha=False, fast_preview=False):
+                 temporary=False, alpha=False, fast_preview=False, meter_pixels=None, source_edge=0):
     height, width = pixels.shape[:2]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -601,10 +644,14 @@ def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_
             spec.attribute('compression', 'none' if temporary else compression)
             if input_name:
                 spec.attribute(_CAMERA_INPUT_ATTRIBUTE, input_name)
+            if source_edge:
+                spec.attribute('PhotoEditor:SourceEdge', int(source_edge))
             if wb and all(math.isfinite(v) for v in wb) and wb[0] > 0:
                 spec.attribute('PhotoEditor:Temperature', float(wb[0]))
                 spec.attribute('PhotoEditor:Tint', float(wb[1]))
-            metering.write_exr_metadata(spec, pixels, matrix, divisor, appearance, film_meter=film_meter, alpha=alpha)
+            # Changing the displayed size must not move the exposure sampling grid.
+            metering.write_exr_metadata(spec, pixels if meter_pixels is None else meter_pixels,
+                                        matrix, divisor, appearance, film_meter=film_meter, alpha=alpha)
         if not output or not output.open(tmp, spec):
             raise OSError(output.geterror() if output else oiio.geterror())
         try:
@@ -614,7 +661,7 @@ def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_
                       and not alpha and not (appearance and appearance.enabled)
                       and divisor == 1. and np.array_equal(matrix, np.eye(3)))
             lines = 32 if appearance and appearance.enabled else 128
-            if direct and fast_preview:
+            if direct and fast_preview and not isinstance(pixels, raster._EncodedRGB):
                 lines = height
             for y in range(0, height, lines):
                 chunk = pixels[y:y+lines, :, :3]
@@ -715,6 +762,32 @@ def _native_frame(path, half_size, *, sony):
         lib.br_he_free(ct.byref(frame))
 
 
+@contextmanager
+def _native_preview(source, settings, *, sony):
+    """The ARW6/HE bridge exposes dimensions only after demosaicing."""
+    limit = settings.get('preview_limit')
+    half = bool(settings.get('preview'))
+    if limit is not None:
+        try:
+            import pyexiv2
+            with pyexiv2.Image(source) as image:
+                half = 2 * limit <= max(image.get_pixel_width(), image.get_pixel_height())
+        except (ImportError, OSError, RuntimeError, ValueError, OverflowError):
+            half = False
+    if half:
+        with _native_frame(source, True, sony=sony) as frame:
+            pixels, _, _, sizes = frame
+            if sony:
+                pixels = _sony_frame(pixels, source, sizes, True)
+            if limit is None or max(pixels.shape[:2]) >= limit:
+                yield frame, True
+                return
+        # EXIF can include optical margins. Release the undersized frame before
+        # decoding again and never stretch it to satisfy a high-detail request.
+    with _native_frame(source, False, sony=sony) as frame:
+        yield frame, False
+
+
 class _Rendering:
     """Camera input conversion, baseline exposure, then the chosen scene look."""
 
@@ -743,18 +816,20 @@ class _Rendering:
 
 
 def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, settings,
-                      input_name, source, sensor_sizes):
-    preview = bool(settings.get('preview'))
-    longest = 1600 if preview else None
-    percent = settings.get('preview_percent') or 100
+                      input_name, source, sensor_sizes, *, half_size=None):
+    longest, percent = _preview_size(settings)
+    adaptive = settings.get('preview_limit') is not None
     # Neutral coordinates saved before ARW cropping refer to the padded frame.
     uncropped = pixels
+    if half_size is None:
+        half_size = _half_size(source, sensor_sizes, settings)
     if sensor_sizes is not None:
-        pixels = _sony_frame(pixels, source, sensor_sizes, preview)
+        pixels = _sony_frame(pixels, source, sensor_sizes, half_size)
+    source_edge = _source_edge(pixels, source, sensor_sizes, half_size) if adaptive else 0
     legacy_sample = settings.get('legacy_sample_frame') and settings.get('white_balance') == 'SAMPLE'
     samples = uncropped if legacy_sample else pixels
     proxy = None
-    if longest and settings.get('white_balance') in {'SAMPLE', 'AUTO'}:
+    if longest and not adaptive and settings.get('white_balance') in {'SAMPLE', 'AUTO'}:
         samples = _resized(samples, longest)
         # Reuse the 16-bit WB proxy only in the same crop domain. Legacy
         # white balance can be sampled from a padded, uncropped Sony frame.
@@ -768,7 +843,12 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
     blend = (neutral and min(neutral) > 0 and np.isfinite(neutral).all() and
              max(neutral) != min(neutral) and pixels[..., :3].max() > _HIGHLIGHT_START)
     if blend:
-        pixels = _CameraHighlights(pixels, neutral).resized(longest, percent, proxy=proxy)
+        pixels = _CameraHighlights(pixels, neutral)
+    # Adaptive WB and exposure sample the camera frame, before filtering. The
+    # highlights wrapper computes the same recovery only at the sampled points.
+    meter_pixels = pixels if adaptive else None
+    if blend:
+        pixels = pixels.resized(longest, percent, proxy=proxy)
     else:
         if longest:
             pixels = proxy if proxy is not None else _resized(pixels, longest)
@@ -781,7 +861,8 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
         with input_icc.open_transform(settings['profile_path']) as transform:
             appearance = _Rendering({}, weight, _baseline_gain(camera, {}), settings, transform)
             return _write_image(output_path, pixels, matrix, 65535.0, appearance, input_name, wb=wb,
-                                temporary=settings.get('temporary_output', False))
+                                temporary=settings.get('temporary_output', False),
+                                fast_preview=adaptive, meter_pixels=meter_pixels, source_edge=source_edge)
 
     appearance = None
     if input_name:
@@ -791,7 +872,8 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
     elif settings.get('use_dcp_look') or settings.get('use_dcp_curve'):
         appearance = _ProfileAppearance(calibration, weight)
     return _write_image(output_path, pixels, matrix, 65535.0, appearance, input_name, wb=wb,
-                        temporary=settings.get('temporary_output', False))
+                        temporary=settings.get('temporary_output', False),
+                        fast_preview=adaptive, meter_pixels=meter_pixels, source_edge=source_edge)
 
 
 def _baseline_gain(camera, calibration):
@@ -959,6 +1041,8 @@ def _apple_auto_white(source, settings):
 
 
 def _decode_apple(source, output_path, settings):
+    longest, percent = _preview_size(settings)
+    adaptive = settings.get('preview_limit') is not None
     mode = settings.get('white_balance', 'CAMERA')
     if settings.get('look', 'NONE') not in {'NONE', 'BASELOOK', 'LUT'}:
         raise ValueError('Unsupported Apple RAW look')
@@ -969,14 +1053,15 @@ def _decode_apple(source, output_path, settings):
     with _apple_frame(source, settings, mode, temperature, tint) as (rgba, wb):
         # Apple has already applied white balance, camera calibration and baseline exposure.
         appearance = _Rendering({}, 0, 1.0, settings)
-        percent = settings.get('preview_percent', 100)
         film_meter = None
-        if settings.get('preview') or percent != 100:
+        if not adaptive and (longest or percent != 100):
             film_meter = metering.film_metadata(rgba, _REC2020_TO_709, appearance=appearance)
-        rgb = _resized(rgba[..., :3], 1600 if settings.get('preview') else None, percent=percent)
+        rgb = _resized(rgba[..., :3], longest, percent=percent)
         return _write_image(output_path, rgb, _REC2020_TO_709, appearance=appearance,
                             input_name='Apple RAW (Core Image)', film_meter=film_meter, wb=wb,
-                            temporary=settings.get('temporary_output', False))
+                            temporary=settings.get('temporary_output', False), fast_preview=adaptive,
+                            meter_pixels=rgba if adaptive else None,
+                            source_edge=max(rgba.shape[:2]) if adaptive else 0)
 
 
 def _image_white_balance(pixels, settings):
@@ -1026,20 +1111,24 @@ def _image_white_balance(pixels, settings):
 
 
 def _decode_image(source, output_path, settings):
-    percent = settings.get('preview_percent', 100)
-    resizing = bool(settings.get('preview') or percent != 100)
+    longest, percent = _preview_size(settings)
+    adaptive = settings.get('preview_limit') is not None
+    resizing = bool(longest or percent != 100)
     jpeg = Path(source).suffix.lower() in raster.JPEG_EXTENSIONS
     pixels, name = raster.read(source, for_resize=resizing or jpeg)
     matrix, wb = _image_white_balance(pixels, settings)
     appearance = _Rendering({}, 0, 1.0, settings)
     alpha = pixels.shape[2] == 4
     film_meter = None
-    if resizing:
-        film_meter = metering.film_metadata(pixels, matrix, appearance=appearance, alpha=alpha)
-        pixels = raster.resize(pixels, 1600 if settings.get('preview') else None, percent=percent)
+    edge = max(pixels.shape[:2])
+    meter_pixels = pixels if adaptive else None
+    if resizing and (not adaptive or edge > longest):
+        if not adaptive:
+            film_meter = metering.film_metadata(pixels, matrix, appearance=appearance, alpha=alpha)
+        pixels = raster.resize(pixels, longest, percent=percent)
     return _write_image(output_path, pixels, matrix, appearance=appearance, input_name=name, wb=wb,
                         alpha=alpha, film_meter=film_meter, temporary=settings.get('temporary_output', False),
-                        fast_preview=bool(settings.get('preview')))
+                        fast_preview=bool(longest), meter_pixels=meter_pixels, source_edge=edge if adaptive else 0)
 
 
 def decode(source_path, output_path, settings):
@@ -1062,7 +1151,8 @@ def decode(source_path, output_path, settings):
     else:
         camera, calibration, requires_rgb = _legacy_calibration(source, settings)
         input_name = None
-    preview = bool(settings.get('preview'))
+    longest, percent = _preview_size(settings)
+    adaptive = settings.get('preview_limit') is not None
     with rawpy.RawPy() as raw:
         try:
             raw.open_file(source)
@@ -1073,18 +1163,20 @@ def decode(source_path, output_path, settings):
             if not sony and suffix != '.nef' and 'NIKON' not in camera.get(271, '').upper():
                 raise ValueError("The camera or RAW compression is unsupported by this decoder") from error
             # The bridge verifies the actual decoder (ARW6 or Nikon HE) before unpacking.
-            with _native_frame(source, preview, sony=sony) as (pixels, matrix, white_balance, sizes):
+            with _native_preview(source, settings, sony=sony) as (frame, half_size):
+                pixels, matrix, white_balance, sizes = frame
                 native_calibration = calibration if 50721 in calibration else {50721: matrix}
                 if not _valid_matrix(native_calibration[50721]):
                     if input_kind != 'ICC':
                         raise ValueError("This camera has no compatible three-channel calibration matrix")
                     native_calibration = {}
                 return _write_camera_rgb(output_path, pixels, white_balance, camera, native_calibration, settings,
-                                         input_name, source, sizes)
-        params = dict(output_bps=16, gamma=(1, 1), no_auto_bright=True,
-                      half_size=preview, highlight_mode=rawpy.HighlightMode.Ignore)
+                                         input_name, source, sizes, half_size=half_size)
         # LibRaw mutates sizes.width/height during half-size postprocessing.
         sensor_sizes = raw.sizes
+        half_size = _half_size(source, sensor_sizes, settings)
+        params = dict(output_bps=16, gamma=(1, 1), no_auto_bright=True,
+                      half_size=half_size, highlight_mode=rawpy.HighlightMode.Ignore)
         if 50721 not in calibration or calibration[50721].size != 9:
             matrix = _decoder_matrix(source) if input_kind in {'AUTO', 'ICC'} else None
             if matrix is None:
@@ -1109,23 +1201,26 @@ def decode(source_path, output_path, settings):
                     and not all(channel > 0 for channel in white_balance[:3])):
                 white_balance = canon_wb.as_shot(source) or white_balance
             return _write_camera_rgb(output_path, pixels, white_balance, camera,
-                                     calibration, settings, input_name, source, sensor_sizes)
+                                     calibration, settings, input_name, source, sensor_sizes, half_size=half_size)
         else:
             if requires_rgb or settings.get('white_balance') in ('CUSTOM', 'SAMPLE'):
                 raise ValueError("This camera has no compatible three-channel calibration matrix")
             auto = settings.get('white_balance') == 'AUTO'
             pixels = raw.postprocess(output_color=rawpy.ColorSpace.sRGB,
                                      use_camera_wb=not auto, use_auto_wb=auto, **params)
-            pixels = _sony_frame(pixels, source, sensor_sizes, preview)
-            pixels = _resized(pixels, 1600 if preview else None,
-                              percent=settings.get('preview_percent', 100))
+            pixels = _sony_frame(pixels, source, sensor_sizes, half_size)
+            meter_pixels = pixels if adaptive else None
+            source_edge = _source_edge(pixels, source, sensor_sizes, half_size) if adaptive else 0
+            pixels = _resized(pixels, longest, percent=percent)
             matrix = np.eye(3, dtype=np.float32)
     if input_kind:
         appearance = _Rendering({}, 0, _baseline_gain(camera, {}), settings)
         return _write_image(output_path, pixels, matrix, 65535.0, appearance, 'LibRaw RGB conversion',
-                            temporary=settings.get('temporary_output', False))
+                            temporary=settings.get('temporary_output', False), fast_preview=adaptive,
+                            meter_pixels=meter_pixels, source_edge=source_edge)
     gain = _baseline_gain(camera, calibration) if settings.get('profile_mode') == 'AUTO' else 1.0
-    return _write_image(output_path, pixels, matrix, 65535.0 / gain, temporary=settings.get('temporary_output', False))
+    return _write_image(output_path, pixels, matrix, 65535.0 / gain, temporary=settings.get('temporary_output', False),
+                        fast_preview=adaptive, meter_pixels=meter_pixels, source_edge=source_edge)
 
 
 def _import_thumbnail_pixels(image, limit=256):

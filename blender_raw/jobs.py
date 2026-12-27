@@ -139,6 +139,8 @@ def preview_later(photo, immediate=False):
 
 def open_preview(photo):
     """Reuse the current Reader and recheck the linked Developer recipes on a gallery visit."""
+    from . import adaptive_preview
+    adaptive_preview.selecting(photo)
     if photo.image and photo.decode_key and not preview_phase(photo) and not preview_guard.busy():
         try:
             req = catalog.request(photo, "preview")
@@ -347,7 +349,9 @@ def _poll_thumbnails(scratch, items, done):
 
 
 def _schedule_previews():
-    if len(_active) >= 2:
+    from . import adaptive_preview
+    slots = 2 - int(adaptive_preview.running())
+    if len(_active) >= slots:
         return
     if _pending:
         lib = catalog.library(bpy.context)
@@ -363,12 +367,12 @@ def _schedule_previews():
                 del _pending[key]
                 _start_preview(key)
                 started += 1
-                if len(_active) >= 2 or started == 2:
+                if len(_active) >= slots or started == 2:
                     break
         # Keep the other slot free if the current recipe is still debouncing.
         if _active and any(key in _pending for key in focused):
             return
-    if _thumbnails and len(_active) < 2 and not any(key[1] == "thumb" for key in _active):
+    if _thumbnails and len(_active) < slots and not any(key[1] == "thumb" for key in _active):
         _schedule_thumbnails()
 
 
@@ -410,10 +414,12 @@ def tick():
         redraw()
     _schedule_previews()
     analyzing = smart_preview.tick()
+    from . import adaptive_preview
+    interval = adaptive_preview.tick(not _pending and len(_active) < 2 and not analyzing)
     if _active or _thumbnails:
         return .04
     _idle = not (analyzing or _pending or _export)
-    return .5 if _idle else .12
+    return min(interval, .5 if _idle else .12)
 
 
 def export_status():
@@ -675,6 +681,8 @@ def cancel_export():
 
 def stop_previews(photo_uids=None):
     """Stop thumbnail/develop work for removed photos, or all previews on file load."""
+    from . import adaptive_preview
+    adaptive_preview.stop(photo_uids)
     if photo_uids is None:
         from . import smart_preview
         smart_preview.stop()

@@ -1,0 +1,283 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Resolve the visible photograph at screen density, independently of export."""
+
+from dataclasses import dataclass
+from pathlib import Path
+import time
+
+import bpy
+from bpy.app.handlers import persistent
+
+from . import catalog, compositor, edited_preview, preview_guard, preview_view
+
+
+# Quantize demand to bound the number of EXRs generated while zooming.
+# Zero always resolves to the same full decode as the final renderer.
+_EDGES = (1024, 1600, 2560, 3840, 5120, 6400, 8192)
+_INTERACTIONS = {
+    'BLENDER_RAW_OT_pick_neutral', 'BLENDER_RAW_OT_pick_meter', 'BLENDER_RAW_OT_edit_crop',
+    'BLENDER_RAW_OT_edit_skin_mask', 'BLENDER_RAW_OT_drag_level', 'IMAGE_OT_view_pan',
+    'IMAGE_OT_view_zoom', 'IMAGE_OT_view_ndof', 'SCREEN_OT_region_scale',
+}
+
+
+_initial = {}
+
+
+def selecting(photo):
+    """Freeze first-frame demand until this Reader arrives, even through a resize."""
+    global _swap, _intent, _failure
+    if bpy.app.background:
+        return
+    if _swap and (not photo.scene or _swap[0] != photo.scene.session_uid or edited_preview.fitting(photo.scene)):
+        _swap = None
+    _intent = _failure = None
+    if photo.uid in _initial or photo.image:
+        return
+    span = max((max(r.width, r.height) for w in bpy.context.window_manager.windows if w.scene == photo.scene
+                for area in w.screen.areas if area.type == 'IMAGE_EDITOR'
+                for r in area.regions if r.type == 'WINDOW'), default=0)
+    # Start large screens with a useful first frame while capping first-paint
+    # work. Actual aspect, crop and magnification determine the settled size.
+    _initial[photo.uid] = next((e for e in _EDGES[:3] if e >= 1.06 * (span or 1400)), 2560)
+
+
+def bound_limit(photo):
+    # The current Reader is the source of truth even across undo and project reload.
+    if photo.image:
+        return photo.image.get('photo_editor_preview_limit', 1600)
+    return _initial.get(photo.uid, 1600)
+
+
+def source_edge(photo):
+    image = photo.image
+    if not image or not image.has_data:
+        return 0
+    if not bound_limit(photo):
+        return max(image.size)
+    return image.get('photo_editor_source_edge', 0)
+
+
+def target_limit(current, native, zoom):
+    """Choose a tier using image pixels per display pixel, including cropped views."""
+    if current <= 0 or zoom <= 0:
+        return None
+    # Leave space for the next small zoom step. Downshift only after a much
+    # larger move so a wheel step near a boundary never ping-pongs.
+    if .48 < zoom < .96:
+        return None
+    demand = current * zoom * 1.08
+    limit = next((size for size in _EDGES if size >= demand), 0)
+    if native and (limit >= native or demand >= native):
+        limit = 0
+    size = limit or native
+    if (not size or size == current or (zoom >= .96 and size < current)
+            or (zoom <= .48 and size > current)):
+        return None
+    return limit
+
+
+@dataclass
+class _Decode:
+    uid: str
+    process: object
+    folder: object
+    started: float
+
+
+_worker = None
+_intent = None
+_due = 0.
+_swap = None
+_failure = None
+
+
+def _modal():
+    # Blender's collection keys use native operator names, including for
+    # Python-defined operators whose bl_idname is e.g. blender_raw.edit_crop.
+    return any(window.modal_operators.get(name) is not None
+               for window in bpy.context.window_manager.windows for name in _INTERACTIONS)
+
+
+def _visible():
+    from . import jobs
+    lib = catalog.library(bpy.context)
+    if not 0 <= lib.active_index < len(lib.photos):
+        return None
+    photo = lib.photos[lib.active_index]
+    scene = photo.scene
+    if (not scene or not photo.image or not photo.image.has_data or photo.status != 'Ready'
+            or scene.get(compositor.PHOTO_TAG) != photo.uid or not source_edge(photo)
+            or jobs.developing(photo.uid) or edited_preview.fitting(scene)):
+        return None
+    return photo
+
+
+def _refine(photo, limit, views, now):
+    """Stage every calibration on disk before rebinding any visible node."""
+    global _worker, _swap
+    from . import film_preview, jobs
+    scene = photo.scene
+    requests = [(None, catalog.request(photo, 'preview', preview_limit=limit))]
+    for node in compositor.developers_for(photo):
+        if compositor.uses_camera_adjustments(node):
+            requests.append((node, catalog.request(photo, 'preview', node, preview_limit=limit)))
+    for node, req in requests:
+        if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req, node):
+            process, folder = jobs._start(req)
+            _worker = _Decode(photo.uid, process, folder, now)
+            jobs.redraw()
+            return
+    # Never retain RNA objects while a worker is running. Reconstruct requests
+    # from the current source file, WB, profiles and LUT at commit time.
+    developments = {node: catalog.load_developer_image(photo, node, req)
+                    for node, req in requests[1:]}
+    catalog.apply_image(photo, requests[0][1], developments=developments)
+    film_preview.resolution_changed(scene)
+    _swap = (scene.session_uid, photo.decode_key, views, now + 60.)
+    jobs.redraw()
+
+
+def _poll(now):
+    global _worker
+    from . import jobs
+    work = _worker
+    if work.process.poll() is None:
+        if now - work.started < 120:
+            return False
+        jobs._terminate_worker(work.process)
+    _worker = None
+    try:
+        if work.process.returncode:
+            raise RuntimeError(jobs._worker_error(work.folder))
+    finally:
+        work.folder.cleanup()
+    return True
+
+
+def _update(now, can_start):
+    global _intent, _due, _swap, _failure
+    from . import film_preview, jobs
+    if _worker:
+        if not _poll(now):
+            return .05
+        jobs.redraw()
+    if preview_guard.busy():
+        return .05 if _swap else .12
+    photo = _visible()
+    if not photo:
+        _intent = None
+        return .3
+    scene = photo.scene
+    views = preview_view.capture_views(scene)
+    if _swap:
+        scene_id, key, previous, expires = _swap
+        if (scene_id == scene.session_uid and key == photo.decode_key and now < expires
+                and not edited_preview.fitting(scene)):
+            if _modal():
+                return .06
+            if preview_view.restore_views(scene, previous):
+                _swap = None
+                return .09
+            # A retained Film result may keep the old Viewer dimensions until
+            # the next scan. Do not infer new zoom demand from that frame.
+            if views and any(v.size == old.size for v in views for old in previous if v.key == old.key):
+                return .06
+        _swap = None
+    if not views or _modal() or jobs.export_running():
+        _intent = None
+        return .15
+    zoom = max(view.zoom for view in views)
+    image_edge = max(photo.image.size)
+    limit = target_limit(image_edge, source_edge(photo), zoom)
+    if limit is None or limit == bound_limit(photo):
+        _intent = _failure = None
+        return .12
+    intent = (scene.session_uid, photo.uid, photo.decode_key, limit)
+    if _intent != intent:
+        _intent = intent
+        _due = now + (.14 if zoom >= .96 else 1.8)
+    if _failure and _failure[0] == intent and now < _failure[1]:
+        return .25
+    if now >= _due and can_start and not film_preview.interacting():
+        _refine(photo, limit, views, now)
+    return .05
+
+
+def tick(can_start):
+    global _failure
+    if bpy.app.background:
+        return .5
+    try:
+        return _update(time.monotonic(), can_start)
+    except (OSError, RuntimeError, ValueError, ReferenceError, KeyError) as exc:
+        # A failed refinement must not turn a working photo into a failed import
+        # or cause an unbounded loop of decoder processes.
+        print('Photo preview refinement:', exc)
+        _failure = (_intent, time.monotonic() + 30.)
+        return .3
+
+
+@persistent
+def reset(*_args):
+    global _swap, _intent, _failure
+    _swap = _intent = _failure = None
+
+
+def stop(uids=None):
+    global _worker
+    from . import jobs
+    reset()
+    if uids is None:
+        _initial.clear()
+    else:
+        for uid in uids:
+            _initial.pop(uid, None)
+    if _worker and (uids is None or _worker.uid in uids):
+        work, _worker = _worker, None
+        if work.process.poll() is None:
+            jobs._terminate_worker(work.process)
+        work.folder.cleanup()
+
+
+def running():
+    return _worker is not None
+
+
+class BR_OT_actual_pixels(bpy.types.Operator):
+    bl_idname = 'blender_raw.actual_pixels'
+    bl_label = 'Fit / Actual Pixels'
+    bl_description = 'Toggle between fitting the photo and inspecting one developed pixel per display pixel'
+
+    def execute(self, context):
+        photo = _visible()
+        if not photo or photo.scene != context.scene or _swap or _modal():
+            return {'CANCELLED'}
+        output_edge = max(context.scene.render.resolution_x, context.scene.render.resolution_y)
+        actual = round(output_edge * source_edge(photo) / max(photo.image.size))
+        return {'FINISHED'} if preview_view.toggle_actual_pixels(context, actual) else {'CANCELLED'}
+
+
+def _draw_header(self, context):
+    scene = context.scene
+    space = context.space_data
+    if (scene and scene.get(compositor.PHOTO_TAG) and space.mode == 'VIEW'
+            and space.image and space.image.type == 'COMPOSITING'):
+        row = self.layout.row(align=True)
+        row.operator(BR_OT_actual_pixels.bl_idname, text='1:1', icon='ZOOM_SELECTED')
+        if _worker and _worker.uid == scene.get(compositor.PHOTO_TAG):
+            row.label(text='Refining', icon='TIME')
+
+
+def register():
+    bpy.utils.register_class(BR_OT_actual_pixels)
+    bpy.types.IMAGE_HT_header.append(_draw_header)
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
+        handlers.append(reset)
+
+
+def unregister():
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
+        handlers.remove(reset)
+    bpy.types.IMAGE_HT_header.remove(_draw_header)
+    bpy.utils.unregister_class(BR_OT_actual_pixels)

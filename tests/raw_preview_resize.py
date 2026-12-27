@@ -59,3 +59,22 @@ check(3, 'SAMPLE', 50, clipped=False)
 check(4, 'SAMPLE', 100, clipped=False, profile='DCP')
 check(3, 'SAMPLE', 50, clipped=True, legacy=True)
 print('PASS shared WB resize, preserved highlights, percentages, ICC input and legacy Sony crop')
+
+
+def check_highlight_strips():
+    # The first clipped patch crosses a strip boundary. Another strip contains
+    # no clipped pixels at all, and must contribute exactly zero correction.
+    frame = np.full((1937, 2011, 3), 24752, dtype=np.uint16)
+    frame[493:561, :8] = (65535, 59991, 65022)
+    frame[-3:, -8:] = (65000, 57211, 49833)
+    highlights = raw._CameraHighlights(frame, (.5, 1., .625))
+    mask, delta = highlights._correction(frame)
+    reference = np.zeros(frame.shape, dtype=np.float32)
+    reference[mask] = delta
+    assert reference.any()
+    expected = raw._resized(frame, 923) + raw._resized(reference, 923)
+    np.testing.assert_array_equal(highlights.resized(923, 100), expected)
+    print('PASS streamed highlight recovery is identical to full-frame float correction')
+
+
+check_highlight_strips()

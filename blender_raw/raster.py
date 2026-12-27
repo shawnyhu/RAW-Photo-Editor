@@ -205,16 +205,26 @@ def _strips(pixels, h):
 
 def resize(pixels, longest=None, percent=100):
     """Filter in premultiplied linear light, keeping source and result straight."""
-    import OpenImageIO as oiio
-
-    height, width, channels = pixels.shape
+    height, width = pixels.shape[:2]
     w, h = _dimensions(width, height, longest, percent)
     if (w, h) == (width, height):
         return pixels[:] if isinstance(pixels, _EncodedRGB) else pixels
+    return resize_strips(pixels, w, h)
+
+
+def resize_strips(pixels, w, h, *, convert=None):
+    """Filter floating-point strips. An optional converter can skip all-zero strips."""
+    import OpenImageIO as oiio
+
+    height, width, channels = pixels.shape
     # Keep the original image coordinates. The triangle filter then uses
     # exactly the same source samples and weights as a full-frame resize.
-    result = oiio.ImageBuf(oiio.ImageSpec(w, h, channels, oiio.FLOAT), False)
+    result = oiio.ImageBuf(oiio.ImageSpec(w, h, channels, oiio.FLOAT), convert is not None)
     for y, end, top, strip in _strips(pixels, h):
+        if convert is not None:
+            strip = convert(strip)
+            if strip is None:
+                continue
         image = oiio.ImageBuf(strip)
         image.set_origin(0, top, 0)
         image.set_full(0, width, 0, height, 0, 1)

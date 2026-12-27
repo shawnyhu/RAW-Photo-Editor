@@ -340,9 +340,6 @@ def _gallery_header(header, context):
     if available < 170:
         row.popover(panel=BR_PT_gallery_display.bl_idname, text="", icon='OPTIONS')
     else:
-        preview = row.row(align=True)
-        preview.ui_units_x = 3 if compact else 7.5
-        preview.prop(lib, "preview_resolution", text="" if compact else "Preview")
         size = row.row(align=True)
         size.ui_units_x = 2 if compact else 4.5
         size.prop(lib, "thumbnail_scale", text="" if compact else "Size")
@@ -1141,7 +1138,6 @@ class BR_PT_gallery_display(bpy.types.Panel):
 
     def draw(self, context):
         lib = catalog.library(context)
-        self.layout.prop(lib, "preview_resolution")
         self.layout.prop(lib, "thumbnail_scale")
 
 
@@ -1171,7 +1167,6 @@ class BR_PT_gallery_sidebar(bpy.types.Panel):
         heading.label(text="Display and Cache")
         if body:
             body.prop(lib, "thumbnail_scale")
-            body.prop(lib, "preview_resolution")
             body.prop(lib, "pack_cache_images")
             if bpy.data.use_autopack:
                 body.label(text="Blender Auto Pack is on", icon='INFO')

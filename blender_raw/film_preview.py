@@ -45,6 +45,9 @@ class PreviewJob:
 
 _pending = OrderedDict()
 _seen = {}
+# Retain file identities only. The ordinary cache and buffer policy own the EXRs.
+_recent_results = OrderedDict()
+_resized = set()
 _job = None
 _session = None
 _edits = {}
@@ -365,6 +368,21 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
     return (sha256(repr(state).encode('utf-8')).hexdigest(), reusable), missing_raw
 
 
+def interacting():
+    """Delay changes of source scale while the user adjusts a live film recipe."""
+    return bool(_dragging or (_job and _job.draft))
+
+
+def resolution_changed(scene):
+    """A settled view needs one final scan, without the slider debounce."""
+    if bpy.app.background:
+        return
+    _resized.add(scene.session_uid)
+    if bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
+        bpy.app.timers.register(_tick, first_interval=0., persistent=True)
+
+
 def _active_nodes():
     from . import film_node
     found = {}
@@ -390,6 +408,9 @@ def _clear_result(node):
 
 def discard_scan(node):
     key = _key(node)
+    for entry in list(_recent_results):
+        if entry[0] == key:
+            del _recent_results[entry]
     if _job and _job.key == key:
         _job.cancel()
     _seen.pop(key, None)
@@ -635,6 +656,10 @@ def _finish(job, node):
             intact = file_digest(stream, 'sha256').hexdigest() == key
     if not intact:
         result.replace(dest)
+    return _bind_result(node, key, dest)
+
+
+def _bind_result(node, key, dest):
     image = catalog._cached_image(dict(key=key, output=str(dest)))
     previous = _result_image(node)
     if node.bl_idname == retouch_node.TYPE:
@@ -651,6 +676,39 @@ def _finish(job, node):
         preview_guard.discard(previous)
     node.status = "Ready"
     return image
+
+
+def _remember(key, signature, image):
+    digest = image['photo_editor_decode_cache']
+    try:
+        stat = (catalog.cache_dir() / (digest + '.exr')).stat()
+    except OSError:
+        return
+    entry = (key, signature)
+    _recent_results[entry] = (digest, stat.st_size, stat.st_mtime_ns)
+    _recent_results.move_to_end(entry)
+    while len(_recent_results) > 32:
+        _recent_results.popitem(last=False)
+
+
+def _recall(node, key, signature):
+    # Only results with dependencies tracked by _signature are eligible. Never
+    # substitute a slider draft, a similar recipe, or an externally changed file.
+    entry = (key, signature[0])
+    if not signature[1] or entry not in _recent_results:
+        return False
+    digest, size, modified = _recent_results.pop(entry)
+    try:
+        dest = catalog.cache_dir() / (digest + '.exr')
+        stat = dest.stat()
+        if (stat.st_size, stat.st_mtime_ns) != (size, modified):
+            return False
+        image = _bind_result(node, digest, dest)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    node[_stamp_key(node)] = signature[0] + ':' + digest
+    _remember(key, signature[0], image)
+    return True
 
 
 def _complete(job, active):
@@ -680,6 +738,8 @@ def _complete(job, active):
         stamp_key = _stamp_key(node)
         if job.signature[1]:
             node[stamp_key] = job.signature[0] + ':' + image['photo_editor_decode_cache']
+            if not scene.animation_data:
+                _remember(job.key, job.signature[0], image)
         elif stamp_key in node:
             del node[stamp_key]
 
@@ -689,6 +749,8 @@ def _tick():
     if preview_guard.busy():
         return .09
     active = _active_nodes()
+    resized = _resized.copy()
+    _resized.clear()
     now = time.monotonic()
     redraw = False
     if _seen.keys() - active.keys():
@@ -774,7 +836,8 @@ def _tick():
             # Loading a graph can queue the same request as an edit. Check the actual inputs
             # and bound result before launching a worker for either kind of notification.
             stamp = signature[0] + ':' + str(cached.get('photo_editor_decode_cache')) if cached else None
-            if signature[1] and stamp and node.get(_stamp_key(node)) == stamp and catalog.ensure_cache_pixels(cached):
+            if ((signature[1] and stamp and node.get(_stamp_key(node)) == stamp and catalog.ensure_cache_pixels(cached))
+                    or (changed and not scene.animation_data and _recall(node, key, signature))):
                 _pending.pop(key, None)
                 node.status = 'Ready'
                 redraw = True
@@ -784,10 +847,11 @@ def _tick():
                 if portrait and cached:
                     _clear_result(node)
                 if changed and (key in _seen or key not in _pending):
-                    _pending[key] = now + 0.35
+                    scaled = scene.session_uid in resized
+                    _pending[key] = now if scaled else now + 0.35
                     if portrait:
                         node.status = _QUEUED
-                    elif key in _seen:
+                    elif key in _seen and not scaled:
                         # Native controls (notably the upstream Developer EV)
                         # do not notify Film directly. Observe successive edits.
                         if now - _changes.get(key, -1) < .35:
@@ -857,6 +921,8 @@ def _stop(*_args):
     _dragging.clear()
     _pending.clear()
     _seen.clear()
+    _recent_results.clear()
+    _resized.clear()
     if _job:
         _job.cancel()
         _job.process.wait()
