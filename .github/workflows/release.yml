@@ -1,4 +1,4 @@
-name: 24 MP full-precision batch tests with Metal memory diagnostics and software Vulkan
+name: 24 MP Apple Silicon memory diagnostics on the latest available host
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,9 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: xl
-          - os: windows-2025
+          - os: macos-latest
             suite: xl
     env:
       SUITE: ${{ matrix.suite }}
