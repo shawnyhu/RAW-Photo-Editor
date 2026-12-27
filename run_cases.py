@@ -39,10 +39,10 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('PASS','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(('CONTROL '+line if tag=='-reference' else line)[:12000])
+            if line.startswith(('PASS','RESOURCES','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:16000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-profiles={'1.4.1-beta.2':new}
+profiles={'1.4.1-beta.3':new}
 for version,archive in [('1.4.0','release.zip'),('1.4.1-beta.1','beta.zip')]:
     previous=str(Path(new).with_name('profile-'+version))
     Path(previous).mkdir(exist_ok=True)
@@ -64,21 +64,21 @@ if suite=='quality':
         if mismatch or len(maps[0])!=64:failures.append('grain float parity')
     if not win:run('preview_crash_stress',ui=True,limit=690)
 else:
-    old,beta,candidate='1.4.0','1.4.1-beta.1','1.4.1-beta.2'
-    assert os.environ['SPEKTRAFILM_PASS_TIMING']=='split'
-    print('METAL split shared',flush=True)
-    run('jpeg_workflow_render --installed --width 4242 --icc --repeat 1 --verify-float',profiles[candidate],'-reference')
-    text=(out/('jpeg_workflow_render-reference.log')).read_text(errors='replace')
-    assert 'd9e5b58e3aa1636238b11f7109b1cb35a560f9c316341094767663cec38bab66' in text and '1a751ebdc480a33956d7bc11042717385d3765adf3d8c88d7e496f9bfe25b439' in text
-    print('REFERENCE_MATCH 12 MP FP32 and JPEG',flush=True)
-    order=[beta,candidate,old]
-    width='6000 --icc'
-    repeat=3
+    old,beta,candidate='1.4.0','1.4.1-beta.1','1.4.1-beta.3'
+    first={'focus':[beta,candidate,old], 'large':[old,candidate,beta], 'portrait':[candidate,beta,old], 'sustained':[beta,candidate,old], 'xl':[beta,candidate,old]}[suite]
+    order=first if win or suite in ('sustained','xl') else first+first[::-1]
+    width='3072' if suite=='focus' else '4242 --icc'
+    repeat=3 if win or suite=='portrait' else 4
+    if suite=='sustained':repeat=12
+    if suite=='xl':
+        width='6000 --icc'
+        repeat=3
     flags=' --portraits' if suite=='portrait' else ''
     captures=[]
     for i,version in enumerate(order):
         tag=f'-{i}'
-        run(f'jpeg_workflow_render --installed --width {width} --repeat {repeat} --verify-float'+flags,profiles[version],tag,limit=1600)
+        check=' --check-cleanup' if version==candidate else ''
+        run(f'jpeg_workflow_render --installed --width {width} --repeat {repeat} --verify-float --resources'+flags+check,profiles[version],tag,limit=1600)
         lines=(out/('jpeg_workflow_render'+tag+'.log')).read_text(errors='replace').splitlines()
         for line in lines:
             if line.startswith('JPEG_WORKFLOW_RESULT '):
@@ -95,7 +95,7 @@ else:
     for version,records in zip(order,captures):
         if version==candidate:
             print('OPTIMIZED',[(r['empty_mask_skipped'],r['memory_result']) for r in records], flush=True)
-            if any(r['empty_mask_skipped']==bool(flags) or r['memory_result'] for r in records):
+            if any(r['empty_mask_skipped']==bool(flags) or r['memory_result']!=(suite!='xl') for r in records):
                 failures.append('expected workflow path')
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)

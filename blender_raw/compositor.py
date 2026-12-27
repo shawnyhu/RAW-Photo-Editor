@@ -1252,7 +1252,7 @@ def _copy_output_settings(source, target):
         copied.update()
 
 
-def export_scene(settings_scene, format_override="", *, output_settings=None):
+def export_scene(settings_scene, format_override="", *, output_settings=None, temporary_groups=None):
     """Copy the native image and color settings once in the isolated batch process."""
     scene = settings_scene.copy()
     scene.name = ".Blender Photo Editor Export"
@@ -1261,7 +1261,10 @@ def export_scene(settings_scene, format_override="", *, output_settings=None):
     from . import native_effects
     for effect in scene.compositor_effects:
         if effect.node_group and native_effects._has_processing(effect.node_group):
-            effect.node_group = native_effects._clone_group(effect.node_group)
+            copies = {}
+            effect.node_group = native_effects._clone_group(effect.node_group, copies)
+            if temporary_groups is not None:
+                temporary_groups.extend(copies.values())
     scene.blender_raw.owner = False
     scene.blender_raw.photos.clear()
     scene.render.use_sequencer = False

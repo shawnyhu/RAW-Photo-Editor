@@ -6,6 +6,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import bpy
+
 from bl_ext.user_default.raw_photo_editor import jobs, spektrafilm_engine, worker
 
 
@@ -64,3 +66,23 @@ done.terminate.assert_not_called()
 first.cleanup.assert_called_once_with()
 second.cleanup.assert_called_once_with()
 print('PASS timed-out preview decoder cannot block cleanup of other previews')
+
+
+def check_private_groups():
+    groups = bpy.data.node_groups
+    before = set(groups)
+    first, second, child, retained, unrelated = [
+        groups.new(name, 'CompositorNodeTree')
+        for name in ('First', 'Second', 'Shared child', 'Still in use', 'Unrelated')]
+    for parent in (first, second):
+        parent.nodes.new('CompositorNodeGroup').node_tree = child
+    unrelated.nodes.new('CompositorNodeGroup').node_tree = retained
+    worker._release_export_groups([first, child, second, retained])
+    assert set(groups) == before | {retained, unrelated}
+    groups.remove(unrelated)
+    groups.remove(retained)
+    assert set(groups) == before
+
+
+check_private_groups()
+print('PASS only unreferenced worker groups are discarded, including shared children')

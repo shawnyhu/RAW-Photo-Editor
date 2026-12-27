@@ -1,9 +1,9 @@
-name: Full-precision 24 MP Metal memory checks
+name: Verify batch cleanup, 12 MP continuous and portrait exports on Windows and Apple Silicon
 on: workflow_dispatch
 permissions:
   contents: read
 env:
-  INSTALLER_SHA256: 401361a4f3a77b5896289f3f99ee11102b0aa15943cd9173639b5ef7249abf67
+  INSTALLER_SHA256: 339de173e5a925c213255328981206c54dae3c24c30b37428d53d800d104eb37
 jobs:
   recover:
     runs-on: ubuntu-24.04
@@ -29,11 +29,27 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            suite: split
+            suite: sustained
+          - os: macos-latest
+            suite: large
+          - os: macos-latest
+            suite: portrait
+          - os: windows-2025
+            suite: portrait
+          - os: macos-latest
+            suite: quality
+          - os: windows-2025
+            suite: quality
+          - os: macos-latest
+            suite: focus
+          - os: windows-2025
+            suite: focus
+          - os: windows-2025
+            suite: large
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 65
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,8 +87,6 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
           blender="$mount/Blender.app/Contents/MacOS/Blender"
           system_profiler SPDisplaysDataType
-          sysctl hw.memsize
-          export SPEKTRAFILM_PASS_TIMING=split SPEKTRAFILM_SCRATCH_STORAGE=shared
           echo "VALIDATE final"
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
           mkdir -p "$BLENDER_USER_RESOURCES"

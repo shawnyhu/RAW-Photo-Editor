@@ -107,6 +107,23 @@ def _release_pixels(image):
         image.buffers_free()
 
 
+def _release_export_groups(groups):
+    """Remove only private worker clones after Blender releases the scene."""
+    import bpy
+    # Group copies are recorded parent first. A shared child may still
+    # belong to another parent in this list until the next pass.
+    while groups:
+        remaining = []
+        for group in groups:
+            if group.users:
+                remaining.append(group)
+            else:
+                bpy.data.node_groups.remove(group, do_unlink=False)
+        if len(remaining) == len(groups):
+            break
+        groups = remaining
+
+
 def export_batch(req):
     with ExitStack() as stack:
         if req.get("keep_recovery"):
@@ -129,6 +146,7 @@ def _export_items(req, package, batch):
         temp = Path(req["staging"]) / f"{index}{dest.suffix}"
         photo = None
         export_scene = None
+        temporary_groups = []
         try:
             _report_event(log, {"name": item["name"], "stage": "Developing"})
             photo = package.catalog.lookup_photo(bpy.context.scene, item["uid"])
@@ -166,6 +184,7 @@ def _export_items(req, package, batch):
                     raise RuntimeError("The batch output settings are missing from the snapshot")
                 export_scene = package.compositor.export_scene(
                     source_scene, req["format_override"],
+                    temporary_groups=temporary_groups,
                     output_settings=output_scene.render.image_settings if output_scene else None)
                 package.compositor.export_photo(bpy.context, photo, str(temp), export_scene,
                                                 low_memory=req.get("low_memory", False))
@@ -200,6 +219,7 @@ def _export_items(req, package, batch):
                     bpy.data.objects.remove(camera_object)
                     if camera_data and not camera_data.users:
                         bpy.data.cameras.remove(camera_data)
+                _release_export_groups(temporary_groups)
         _report_event(log, result)
 
 

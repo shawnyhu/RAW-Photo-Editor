@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1-beta.3 — 2026-12-27
+
+- Background exports now release private node groups after each photo, including failed renders. Repeated exports no longer accumulate copies of the workflow or references to old temporary images. Shared groups still in use stay intact.
+
 ## 1.4.1-beta.2 — 2026-12-27
 
 - Background exports with a standard photo workflow capture the film input position once. Centered scans no longer need the upstream effects to run again for placement. Translated scans retain their live position.
