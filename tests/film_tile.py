@@ -75,6 +75,27 @@ def policy():
                 count = max(.001, pitch**2 * share / (amount * 1.3))
                 sigma = np.sqrt(max(1.e-6, share * 17) / count)
                 assert radius(params, pitch) >= min(64, np.ceil(3 * sigma))
+    # The Vulkan radius bound applies only when the unchanged native
+    # grain recipe carries the full-image origin through the crop.
+    for dims in ((3600, 2400), (7008, 4672), (4672, 7008)):
+        sigma = 2.7684 * 200 * max(dims) / 35000
+        saved = int(np.ceil(4 * sigma)) - min(256, int(np.ceil(3 * sigma)))
+        for center in ((.5, .5), (.01, .98), (.99, .02)):
+            for grain in (False, True):
+                r = dict(recipe, grain=grain, grain_model=1)
+                with patch.object(film_tile, '_VULKAN', False):
+                    base = film_tile.plan(r, dims, center, span)
+                with patch.object(film_tile, '_VULKAN', True):
+                    bounded = film_tile.plan(r, dims, center, span)
+                assert bounded['box'] == base['box']
+                if not grain:
+                    assert bounded == base
+                    continue
+                x, y, right, top = bounded['padded']
+                l, b, rr, tt = base['padded']
+                assert (rr-l-right+x, tt-b-top+y) == (2*saved, 2*saved)
+                assert bounded['recipe']['_tile'] == (*dims, x, dims[1] - top)
+                assert bounded['recipe']['effects'] == r['effects']
     print('PASS ROI guards, feather, pan reuse, DIR support and compensation', flush=True)
 
 

@@ -3,9 +3,11 @@
 from copy import deepcopy
 from math import ceil, isfinite, sqrt
 from pathlib import Path
+import sys
 from tempfile import NamedTemporaryFile
 
 
+_VULKAN = sys.platform == "win32"
 FEATHER = 48
 # Long edge in millimetres, in the order of SpektraParameters.h FilmFormat.
 _FORMATS_MM = (4.8, 5.79, 10.26, 12.52, 35., 24.89, 52.48, 70.41)
@@ -83,6 +85,11 @@ def plan(recipe, size, center, span):
         tail = 0.
     sigma = max(core, tail * 2.7684) * edge / (_FORMATS_MM[fmt] * 1000)
     padding = ceil(4 * sigma) + 2 if active else 0
+    if active and grain and _VULKAN:
+        # SpektraDir.comp clamps each axis independently at 256 pixels.
+        # Production regions retain the full photo's physical pitch. Keep
+        # two guard pixels, plus the independent grain support below.
+        padding = min(256, ceil(3 * sigma)) + 2
     if grain:
         # Add the layer filter's bounded support and the final blur to
         # DIR. The latter uses the bridge default and a 3-sigma, 64 px cap

@@ -1,0 +1,64 @@
+--- a/src/SpektraVulkanRenderer.cpp
++++ b/src/SpektraVulkanRenderer.cpp
+@@ -1168,5 +1168,35 @@
+ constexpr uint32_t kDefaultVulkanTileHeight = 256u;
+
+-uint32_t estimateVulkanTileOverlap(const RenderParams &params) {
++float filmFormatLongEdgeMm(FilmFormat format);
++float resolvedEnlargerScale(const RenderParams &params);
++
++// Production blurs layer and microstructure independently, then blurs
++// their combined density. Keep the common 64 px extent unless the union
++// of the first two filters plus the final one needs more source pixels.
++uint32_t grainTileSupport(const RenderParams &params, float pitch) {
++  if (!params.grainEnabled || params.grainModel != GrainModel::Production ||
++      !params.grainSublayersEnabled) {
++    return kVulkanGrainSpatialRadiusPx;
++  }
++  const auto support = [](float sigma) -> uint32_t {
++    if (!std::isfinite(sigma) || sigma >= 21.0f) return 64u;
++    return sigma > 0.0f ? static_cast<uint32_t>(std::ceil(3.0f * sigma)) + 1u : 0u;
++  };
++  pitch = std::max(pitch, 1.0e-6f);
++  const float area = std::max(1.0e-4f, params.grainParticleAreaUm2 *
++    std::max({0.001f, params.grainParticleScaleR, params.grainParticleScaleG, params.grainParticleScaleB}) *
++    std::max({0.001f, params.grainParticleScaleLayer0, params.grainParticleScaleLayer1, params.grainParticleScaleLayer2}));
++  // The layer fraction cancels between density and particle count.
++  // tests/film_density_bound.py checks the bundled curves below 16,
++  // with 1 extra for densityMin and 1e-6/1e-3 for the shader floors.
++  const float layer = params.grainBlurDyeCloudsUm *
++    std::sqrt(std::max(0.001f, 17.0f * area / (pitch * pitch)));
++  const float micro = params.grainMicroStructureScale / pitch;
++  const float scale = std::pow(std::max(filmFormatLongEdgeMm(params.filmFormat) / 35.0f, 1.0e-6f), 0.62f);
++  const float finalBlur = params.grainFinalBlurUm * scale / pitch;
++  return std::max(kVulkanGrainSpatialRadiusPx, std::max(support(layer), support(micro)) + support(finalBlur));
++}
++
++uint32_t estimateVulkanTileOverlap(const RenderParams &params, float pitch) {
+   uint32_t overlap = 0u;
+   const bool finalOutput = params.renderOutput == RenderOutputMode::FinalPreview;
+@@ -1208,5 +1238,5 @@
+       (params.grainModel == GrainModel::Production ||
+        params.grainModel == GrainModel::GrainSynthesis)) {
+-    overlap += kVulkanGrainSpatialRadiusPx;
++    overlap += grainTileSupport(params, pitch);
+   }
+   if ((finalPrintSimulation || finalProcessNegative) &&
+@@ -5018,5 +5048,5 @@
+   uint32_t dirRadius = dirBlurPath ? kVulkanSpatialEffectRadiusPx : 0u;
+   const uint32_t grainRadius =
+-    (productionGrainPath || grainSynthesisPath) ? kVulkanGrainSpatialRadiusPx : 0u;
++    (productionGrainPath || grainSynthesisPath) ? grainTileSupport(params, filmPixelSizeUm) : 0u;
+   const uint32_t printDiffusionRadius = printDiffusionPath ? kVulkanSpatialEffectRadiusPx : 0u;
+   const uint32_t scannerPostRadius =
+@@ -7507,5 +7537,9 @@
+     envTileDimension("SPEKTRAFILM_VULKAN_TILE_HEIGHT", kDefaultVulkanTileHeight)
+   );
+-  const uint32_t overlap = estimateVulkanTileOverlap(params);
++  const float pitch = filmFormatLongEdgeMm(params.filmFormat) * 1000.0f /
++    static_cast<float>(source.frameWidth ? std::max(source.frameWidth, source.frameHeight)
++                                         : std::max(fullWidth, fullHeight)) /
++    resolvedEnlargerScale(params);
++  const uint32_t overlap = estimateVulkanTileOverlap(params, pitch);
+   auto growTileForOverlap = [&](uint32_t current, uint32_t fullDimension) {
+     if (overlap <= current) {

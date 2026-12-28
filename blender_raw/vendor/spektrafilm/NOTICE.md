@@ -21,6 +21,12 @@ tables are distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses
 as specified in the [dataset metadata](https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv_metadata.json). The project GPL text is in
 the extension's LICENSE.txt and in the source archive.
 
+On December 28, 2026, RAW Photo Editor updated the Vulkan host in
+`grain-support.patch`. Apply it after `viewport.patch`. The tile overlap and
+the active work area account for the combined support of grain layers,
+microstructure and final density blur. Keep the curve bounds covered by
+`tests/film_density_bound.py` when updating stock data.
+
 On November 24, 2026, RAW Photo Editor adapted the native bridge and resource
 loading for the extension. On November 27, 2026, it updated the stock tables,
 black-and-white processing and default selection in both renderers. The

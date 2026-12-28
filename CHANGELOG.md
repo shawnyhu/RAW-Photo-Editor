@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0-beta.16 — 2026-12-28
+
+- Reduce extra Film Simulation work around 1:1 crops on Windows with Production grain enabled. Keep the same visible region and grain coordinates during pans.
+- Fix Vulkan tile seams when a preset combines strong dye-cloud blur and final grain blur. Both previews and exports now reserve space for the two successive filters. The common 64-pixel overlap stays in use when sufficient.
+
 ## 1.5.0-beta.13 — 2026-12-28
 
 - Reuse Film Simulation pipelines when switching between Fit, 1:1, a pan and the settled view. Keep full float precision and use faster lossless compression for interactive Film previews.
