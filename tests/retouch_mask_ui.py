@@ -71,6 +71,13 @@ def run(folder):
 
     yield from dormant()
     invoke()
+    frame = scene.frame_current
+    for value in ('PRESS', 'RELEASE'):
+        window.event_simulate(type='RIGHT_ARROW', value=value,
+                              x=region.x+region.width//2, y=region.y+region.height//2)
+    yield
+    assert scene.frame_current == frame and editor._active and not editor._active.source
+    print('PASS awaiting Retouch brush holds the timeline', flush=True)
     window.event_simulate(type='ESC', value='PRESS')
     window.event_simulate(type='ESC', value='RELEASE')
     for _ in range(20):

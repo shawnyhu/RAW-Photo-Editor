@@ -23,6 +23,9 @@ assert not marker.exists() and not bpy.app.background
 
 
 def test(folder):
+    from bl_ext.user_default.raw_photo_editor.preview_view import at_actual_pixels
+    assert at_actual_pixels(1921.5, 1920) and not at_actual_pixels(1924, 1920)
+    assert at_actual_pixels(400.8, 400) and not at_actual_pixels(401.2, 400)
     window = bpy.context.window_manager.windows[0]
     bpy.context.preferences.view.show_splash = False
     for value in ('PRESS', 'RELEASE'):

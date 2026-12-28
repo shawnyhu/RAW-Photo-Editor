@@ -29,7 +29,8 @@ def _capture(req, path, load):
 # The worker is about to enter a long, non-interruptible native scan.
 # Offer one more crop to the already initialized renderer. Closing an
 # empty directory and moving a request into it are mutually exclusive.
-_PAN_WINDOW = .40
+_PAN_WINDOW = .32
+_DRAW_LIMIT = .70
 
 
 def offer_pan(slot, request):
@@ -46,8 +47,19 @@ def offer_pan(slot, request):
 
 def _take_pan(slot):
     request = slot / 'pan.json'
-    until = time.monotonic() + _PAN_WINDOW
-    while slot.is_dir() and not request.is_file() and time.monotonic() < until:
+    # The parent removes the first array on the first timer tick after
+    # drawing it. Do not spend the user's pan window loading that array
+    # or uploading a texture. A hidden area must not block the full scan.
+    first = slot.with_suffix('.npy')
+    until = time.monotonic() + _DRAW_LIMIT
+    drawn = False
+    while slot.is_dir() and not request.is_file():
+        now = time.monotonic()
+        if not drawn and (not first.is_file() or now >= until):
+            drawn = True
+            until = now + _PAN_WINDOW
+        if now >= until:
+            break
         time.sleep(.01)
     try:
         slot.rmdir()

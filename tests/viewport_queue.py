@@ -138,8 +138,59 @@ def handoff(folder):
     print('PASS warm pan, stable dimensions, inherited endpoints, failed tile, timeout and switch')
 
 
+def acknowledge(folder):
+    clock = Mock()
+    slot = folder / 'detail-busy.slot'
+    path = slot.with_suffix('.npy')
+    session = queue.film_session
+    def tick(seconds):
+        clock.now += seconds
+        if clock.now > 2:
+            raise AssertionError("A hidden area blocked the full scan")
+
+    clock.sleep.side_effect = tick
+    clock.monotonic.side_effect = lambda: clock.now
+    for mode in ('late', 'hidden', 'cancel'):
+        detail = queue._Detail((), None, (), (200, 200), {}, {}, 1., preview_guard.detail_revision)
+        detail.slot = slot
+        slot.mkdir()
+        np.save(path, np.zeros((32, 32, 4), dtype=np.float32))
+        detail.pending = queue._Tile((0, 0, 32, 32), path)
+        queue._detail = detail
+        queue.load()
+        assert path.exists() and detail.awaiting_draw == path
+        clock.now = 0.
+
+        def step(delay):
+            tick(delay)
+            if mode == 'cancel':
+                queue.clear()
+            if mode == 'late' and clock.now >= .56:
+                detail.drawn = True
+                queue.load()
+                assert not path.exists() and not detail.awaiting_draw
+                if clock.now >= .83:
+                    assert session.offer_pan(slot, {'name': 'late'})
+
+        clock.sleep.side_effect = step
+        with patch.object(session, 'time', clock):
+            result = session._take_pan(slot)
+        if mode == 'late':
+            assert result == {'name': 'late'}
+        else:
+            assert result is None
+            if mode == 'hidden':
+                assert 1. <= clock.now < 1.06
+            else:
+                assert clock.now < .05
+        queue.clear()
+        assert not path.exists() and not slot.exists()
+    print('PASS first paint, delayed pan, hidden area deadline and switch before draw')
+
+
 with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     assert not queue.active()
+    acknowledge(Path(root))
     handoff(Path(root))
     run(TemporaryDirectory(dir=root))
 print('PASS pan coalescing, in-flight request, LRU, memory guards, invalidation and async cleanup')
