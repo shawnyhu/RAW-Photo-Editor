@@ -14,6 +14,7 @@ the full result. Do not use that run for timings.
 Add --trace-pan to --pan-grain to diagnose worker scheduling separately from timing.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
+Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -37,7 +38,7 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom', '--pinned'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -50,6 +51,8 @@ assert not hold_full or pan_grain
 grain = pan_grain or '--grain-reference' in args
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
+pinned = '--pinned' in args
+assert not pinned or args[1:] == ['--pinned']
 detail = '--detail' in args or pan_grain
 measure = detail or grain or '--reference' in args or '--charts' in args
 skip_film = '--skip-film' in args
@@ -58,7 +61,7 @@ rapid_switch = '--rapid-switch' in args
 assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
-WIDTH, HEIGHT = 3600, 2400
+WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
 
 
 def chart(path, blue):
@@ -427,7 +430,7 @@ def check(folder):
         mask = native_effects.effect_node(red.scene.compositor_effects[2])
         print('PREVIEW_MASK', film_preview.preview_status(mask)[0], mask.status, flush=True)
         del mask
-    if browse:
+    if browse or pinned:
         # Keep keystrokes over exposed photo pixels. Use actual window
         # events so an accidental timeline shortcut fails the same test.
         space = area.spaces.active
@@ -439,7 +442,16 @@ def check(folder):
         window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
         yield
         frames = [p.scene.frame_current for p in (red, blue)]
-        for i in range(12):
+        if pinned:
+            bpy.context.window_manager.blender_raw_keep_focus = True
+            start = monotonic()
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+                assert bpy.ops.image.view_pan(offset=(97, -58)) == {'FINISHED'}
+            reference = yield from wait_frame(area, region, red, 'pinned initial', start, full=True)
+            assert np.max(abs(reference[:2] - .5)) > .05
+            signatures = {red.uid: red.decode_key}
+        for i in range(6 if pinned else 12):
             target = red if i % 2 else blue
             key = 'LEFT_ARROW' if i % 2 else 'RIGHT_ARROW'
             start = monotonic()
@@ -449,11 +461,17 @@ def check(folder):
                 assert monotonic() - start < 10, 'Arrow did not select the next photo'
                 yield
             assert frames == [p.scene.frame_current for p in (red, blue)]
-            label = f'browse {i+1} {target.name}'
-            frame = yield from wait_frame(area, region, target, label, start)
-            check_fit(frame, region)
+            label = f'{"pinned" if pinned else "browse"} {i+1} {target.name}'
+            frame = yield from wait_frame(area, region, target, label, start, full=pinned)
+            if pinned:
+                drift = max(abs(frame[:2]-reference[:2])*frame[2:])
+                print(f'pinned {i+1} error {drift:.4f} px', flush=True)
+                assert abs(frame[2] - WIDTH) < 2 and drift < 1., (reference, frame)
+                assert target.decode_key == signatures.setdefault(target.uid, target.decode_key)
+            else:
+                check_fit(frame, region)
             assert catalog.library(bpy.context).photos[catalog.library(bpy.context).active_index] == target
-        print('PASS 12 alternating Viewer keypresses with all six effects', flush=True)
+        print('PASS', '6 pinned' if pinned else '12 alternating', 'Viewer keypresses with all six effects', flush=True)
         return
     if rapid_switch:
         from bl_ext.user_default.raw_photo_editor import adaptive_preview
