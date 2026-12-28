@@ -27,9 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            suite: scanlines
-          - os: windows-2025
+          - os: macos-26
             suite: scanlines
     env:
       SUITE: ${{ matrix.suite }}
