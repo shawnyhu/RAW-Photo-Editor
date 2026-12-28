@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Linear Rec.709 exchange with the native film renderer."""
+from pathlib import Path
+
+import numpy as np
+import OpenImageIO as oiio
+
+
+def _flip_rows(pixels):
+    """Convert top-down EXR to Blender rows in place, with one small scratch strip."""
+    height = len(pixels)
+    half = height // 2
+    rows = min(half, max(1, (1 << 20) // pixels.strides[0]))
+    if not rows:
+        return
+    scratch = np.empty_like(pixels[:rows])
+    for start in range(0, half, rows):
+        end = min(start + rows, half)
+        top = pixels[start:end]
+        bottom = pixels[height - end:height - start]
+        scratch[:len(top)] = top
+        top[:] = bottom[::-1]
+        bottom[:] = scratch[:len(top)][::-1]
+
+
+def _opaque_image(pixels):
+    """Give an isolated CPU compositor its transient float result, without an EXR."""
+    import bpy
+
+    height, width, _ = pixels.shape
+    if not bpy.app.background or bpy.data.colorspace.working_space != 'Linear Rec.709':
+        return None
+    try:
+        image = bpy.data.images.new('.Film Result', width, height, alpha=True, float_buffer=True)
+    except (MemoryError, RuntimeError):
+        return None
+    keep = False
+    try:
+        # Every alpha is exactly one. Blender's default straight and premul
+        # representations coincide. Reassigning properties reloads the buffer.
+        if image.colorspace_settings.name != 'Linear Rec.709' or image.size[:] != (width, height):
+            return None
+        _flip_rows(pixels)
+        image.pixels.foreach_set(pixels.ravel())
+        image.update()
+        keep = True
+        return image
+    finally:
+        if not keep:
+            bpy.data.images.remove(image)
+
+
+def _window_strips(spec, first, count):
+    """Yield local row intervals, limiting each full-width float32 read to 20 MiB."""
+    capacity = (20 << 20) // (spec.width * spec.nchannels * 4)
+    if not capacity:
+        # Even a single scanline would exceed the optional preview budget.
+        raise ValueError("Film preview scanline exceeds the temporary buffer limit")
+    compression = spec.get_string_attribute('compression').partition(':')[0].lower()
+    zipped = compression == 'zip'
+    rows = min(capacity, 256 if zipped and spec.width >= 4096 else 128)
+    start = 0
+    while start < count:
+        stop = min(start + rows, count)
+        # ZIP chunks start at the data window's first row, even for negative
+        # origins. Avoid inflating a shared chunk twice between reads. ZIPS
+        # compresses a single row. Very wide panoramas may need sub-chunk reads.
+        if zipped and rows >= 16 and stop < count:
+            stop -= (first + stop - spec.y) % 16
+        yield start, stop
+        start = stop
+
+
+def _read_window(reader, spec, tile):
+    """Read a padded, bottom-origin rectangle from a top-down Developer EXR."""
+    left, bottom, right, top = tile['padded']
+    if (tuple(tile['size']) != (spec.width, spec.height) or not 0 <= left < right <= spec.width
+            or not 0 <= bottom < top <= spec.height):
+        raise ValueError("Film preview window does not match the developed image")
+    # Developer EXRs use scanline compression. Keep only the selected columns
+    # and limit the temporary full-width strip even for panoramic photographs.
+    pixels = np.empty((top-bottom, right-left, spec.nchannels), dtype=np.float32)
+    first = spec.y + spec.height - top
+    for start, stop in _window_strips(spec, first, len(pixels)):
+        rows = reader.read_scanlines(0, 0, first + start, first + stop, spec.z, 0, spec.nchannels, oiio.FLOAT)
+        if rows is None:
+            raise OSError(reader.geterror())
+        pixels[start:stop] = rows[:, left:right]
+        del rows
+    return pixels
+
+
+def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
+    """Keep exposure, alpha handling and validation identical across Film passes."""
+    recipe = dict(recipe)
+    engine = recipe.pop('engine', 'lite')
+    if engine != 'lite':
+        raise ValueError(f"Unsupported film engine: {engine}")
+    if __package__:
+        from . import spektrafilm_engine
+    else:
+        import spektrafilm_engine
+
+    reader = oiio.ImageInput.open(str(source))
+    if reader is None:
+        raise OSError(f"Cannot open film input: {oiio.geterror()}")
+    try:
+        spec = reader.spec()
+        if spec.deep or spec.depth != 1:
+            raise ValueError("Expected a flat 2D film input")
+        spektrafilm_engine.validate_dimensions(spec.width, spec.height)
+        channels = tuple(spec.channelnames)
+        if channels not in {("R", "G", "B"), ("R", "G", "B", "A")}:
+            raise ValueError(f"Expected an RGB or RGBA film input, got {channels}")
+        pixels = reader.read_image(format=oiio.FLOAT) if tile is None else _read_window(reader, spec, tile)
+        if pixels is None:
+            raise OSError(reader.geterror())
+    finally:
+        reader.close()
+
+    if draft and max(spec.width, spec.height) > 640:
+        # Downsample associated colors and coverage together before unpremultiplying.
+        # The preview worker sends the original domain alongside this temporary file.
+        scale = 640 / max(spec.width, spec.height)
+        w, h = (max(1, round(x * scale)) for x in (spec.width, spec.height))
+        result = oiio.ImageBufAlgo.resize(oiio.ImageBuf(pixels), filtername='triangle',
+                                          roi=oiio.ROI(0, w, 0, h))
+        if result.has_error:
+            raise RuntimeError(result.geterror())
+        pixels = result.get_pixels(oiio.FLOAT)
+        del result
+        recipe['_draft'] = True
+    domain = spec.width, spec.height
+    if raw_exposure:
+        # Match the compositor Exposure node in the working space. Alpha is unchanged.
+        pixels[..., :3] *= np.float32(2.0 ** raw_exposure)
+    # Release the RGB input before the native call allocates its output. Keep
+    # only coverage for transparent images, never a view into the source frame.
+    # Check coverage in strips to avoid allocating a frame-sized boolean mask.
+    rows = 64
+    alpha = None
+    if len(channels) == 3:
+        rgba = np.empty((*pixels.shape[:2], 4), dtype=np.float32)
+        rgba[..., :3] = pixels
+        rgba[..., 3] = 1
+        pixels = rgba
+        del rgba
+    elif not all((pixels[y:y + rows, :, 3] == 1).all() for y in range(0, len(pixels), rows)):
+        if tile is None and raw_exposure is not None and not np.any(pixels[..., 3]):
+            raise ValueError('Decoded RAW film input is fully transparent')
+        alpha = pixels[..., 3:4].copy()
+        for y in range(0, len(pixels), rows):
+            rgb = pixels[y:y + rows, :, :3]
+            coverage = alpha[y:y + rows]
+            np.divide(rgb, coverage, out=rgb, where=coverage != 0)
+            rgb[coverage[..., 0] == 0] = 0
+            pixels[y:y + rows, :, 3] = 1
+        del rgb, coverage
+    pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
+    if len(channels) == 3 and raw_exposure is None:
+        pixels = pixels[..., :3]
+    # Validate each strip while the restored output is still hot in cache.
+    # A frame-sized finiteness mask costs another 125 MiB at 7008 × 4672.
+    for y in range(0, len(pixels), rows):
+        strip = pixels[y:y + rows]
+        if alpha is not None:
+            strip[..., :3] *= alpha[y:y + rows]
+            strip[..., 3:4] = alpha[y:y + rows]
+        elif strip.shape[2] == 4:
+            strip[..., 3] = 1
+        if not np.isfinite(strip).all():
+            raise RuntimeError("Spektrafilm returned invalid pixels")
+    return pixels, domain, alpha is None
+
+
+def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
+            released_pixels=0, interactive=False):
+    """Return the file domain, or a caller-owned temporary Blender image when requested."""
+    pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft)
+    height, width, count = pixels.shape
+    # A large result may replace one released float decode of at least the
+    # same dimensions in pixels. Never extend the allowance beyond 33 MP.
+    limit = max(16_000_000, min(released_pixels, 33_000_000))
+    if (memory and temporary and not draft and count == 4 and opaque
+            and width * height <= limit):
+        image = _opaque_image(pixels)
+        if image is not None:
+            return image
+
+    spec = oiio.ImageSpec(width, height, count, oiio.FLOAT)
+    spec.attribute("oiio:ColorSpace", "Linear Rec.709")
+    # Keep all float channels. Spend less CPU on lossless compression of the
+    # interactive EXR that the active Viewer is waiting to read back.
+    spec.attribute("compression", "none" if temporary else "zip:1" if interactive else "zip")
+    writer = oiio.ImageOutput.create(str(destination))
+    if writer is None or not writer.open(str(destination), spec):
+        raise OSError(f"Cannot open film output: {writer.geterror() if writer else oiio.geterror()}")
+    try:
+        if not writer.write_image(pixels):
+            raise OSError(writer.geterror())
+    finally:
+        if not writer.close():
+            raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
+    return domain
