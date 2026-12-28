@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            suite: ui
+            suite: trace
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

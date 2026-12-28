@@ -15,6 +15,7 @@ Add --trace-pan to --pan-grain to diagnose worker scheduling separately from tim
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
+Use --pinned-detail alone to check the first visible crop on the second photo.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -38,7 +39,7 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom', '--pinned'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom', '--pinned', '--pinned-detail'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -51,8 +52,9 @@ assert not hold_full or pan_grain
 grain = pan_grain or '--grain-reference' in args
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
-pinned = '--pinned' in args
-assert not pinned or args[1:] == ['--pinned']
+pinned_detail = '--pinned-detail' in args
+pinned = '--pinned' in args or pinned_detail
+assert not pinned or len(args) == 2
 detail = '--detail' in args or pan_grain
 measure = detail or grain or '--reference' in args or '--charts' in args
 skip_film = '--skip-film' in args
@@ -70,7 +72,7 @@ def chart(path, blue):
     rgb[..., 0] = np.linspace(130, 255, WIDTH, dtype=np.uint8)
     rgb[..., 1] = np.linspace(0, 160, HEIGHT, dtype=np.uint8)[:, None]
     rgb[..., 2] = 40
-    if measure and not blue:
+    if (measure and not blue) or (pinned_detail and blue):
         # Two-pixel line pairs around the panned inspection point. The 1:1
         # framebuffer must resolve them before we report a visible detail.
         x = np.arange(int(WIDTH*.52), int(WIDTH*.68))
@@ -236,18 +238,26 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
 
 
-def observe_detail(start, area, readings):
+def observe_detail(start, area, readings, target=None):
     import gpu
     if bpy.context.area != area or readings:
         return
     region = bpy.context.region
-    if abs(view(region)[2] - WIDTH) > 2:
+    frame = view(region)
+    if abs(frame[2] - WIDTH) > 2:
         return
-    if detail:
+    if target and max(abs(frame[:2] - target) * (WIDTH, HEIGHT)) >= 3:
+        return
+    if detail or pinned_detail:
         from bl_ext.user_default.raw_photo_editor import viewport_tile
         tile = viewport_tile._detail
         if not tile or not tile.drawn:
             return
+        if target:
+            x, y = frame[:2] * (WIDTH, HEIGHT)
+            if not any(t.texture is not None and t.box[0] <= x-24 < x+24 <= t.box[2]
+                       and t.box[1] <= y-2 < y+2 <= t.box[3] for t in tile.tiles):
+                return
         assert tile.size == (WIDTH, HEIGHT) and tuple(area.spaces.active.image.size) != tile.size
     elif tuple(area.spaces.active.image.size) != (WIDTH, HEIGHT):
         return
@@ -260,8 +270,23 @@ def observe_detail(start, area, readings):
         print(f'1:1 drawn +{readings[0]:.3f}s line contrast {contrast:.4f}', flush=True)
 
 
+def trace_worker():
+    """Install before the first Fit so that the shared renderer records its timings."""
+    from unittest.mock import patch
+    launch = jobs._start
+
+    def start(req, *args, **kwargs):
+        if req.get('mode') != 'film_session':
+            return launch(req, *args, **kwargs)
+        req = dict(req, trace_worker=str(jobs._worker), trace_path=str(Path(scratch.name) / 'worker.trace'))
+        with patch.object(jobs, '_worker', str(Path(__file__).with_name('trace_pan_worker.py').resolve())):
+            return launch(req, *args, **kwargs)
+
+    jobs._start = start
+
+
 def trace_pan(start):
-    """Trace parent scheduling only. Use this separately from latency comparisons."""
+    """Trace both processes separately from latency comparisons."""
     from contextlib import ExitStack
     from time import time
     from unittest.mock import patch
@@ -335,7 +360,13 @@ def trace_pan(start):
         return accepted
 
     def report():
-        for event in events:
+        path = Path(scratch.name) / 'worker.trace'
+        for line in path.read_text(encoding='utf-8').splitlines():
+            name, begin, end = line.split()
+            if float(end) >= start:
+                events.append((round(float(begin)-start, 4), 'worker', name, 'ms',
+                               round((float(end)-float(begin))*1000, 2)))
+        for event in sorted(events, key=lambda event: event[0]):
             print('PAN_TRACE', *event, flush=True)
 
     stack.callback(report)
@@ -347,7 +378,7 @@ def trace_pan(start):
     return stack
 
 
-def inspect_pans(window, area, region, start, readings):
+def inspect_pans(window, area, region, start, readings, expected):
     from bl_ext.user_default.raw_photo_editor import viewport_tile
     while not readings:
         assert monotonic() - start < 150, 'First grain detail did not resolve'
@@ -358,6 +389,7 @@ def inspect_pans(window, area, region, start, readings):
     initial = view(region)
     used_viewer = False
     for step, target in enumerate((initial[0] - .30, initial[0])):
+        expected[:] = [target, initial[1]]
         width = area.spaces.active.image.size[0]
         offset = round((target - view(region)[0]) * width)
         with bpy.context.temp_override(window=window, area=area, region=region):
@@ -393,6 +425,8 @@ def inspect_pans(window, area, region, start, readings):
         if not used_viewer:
             assert len(state.tiles) == 2 and original in state.tiles
         print('PAN_WORKER', step, 'secondary' if state.worker else 'shared', flush=True)
+        print('PAN_PAINT', step, 'visible_s', round(readings[0] - (started - start), 4),
+              'source', 'viewer' if used_viewer else 'tile', flush=True)
         print('PAN_GRAIN', step, 'visible_s', round(monotonic()-started, 4),
               'source', 'viewer' if used_viewer else 'tile',
               'boxes', [t.box for t in state.tiles], flush=True)
@@ -475,8 +509,25 @@ def check(folder):
                 yield
             assert frames == [p.scene.frame_current for p in (red, blue)]
             label = f'{"pinned" if pinned else "browse"} {i+1} {target.name}'
-            frame = yield from wait_frame(area, region, target, label, start, full=pinned,
-                                          focus=reference if pinned else None)
+            probe = None
+            if pinned_detail and i == 0:
+                readings = []
+                probe = bpy.types.SpaceImageEditor.draw_handler_add(
+                    observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
+            try:
+                frame = yield from wait_frame(area, region, target, label, start, full=pinned,
+                                              focus=reference if pinned else None)
+            finally:
+                if probe is not None:
+                    bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+            if pinned_detail and i == 0:
+                # Only the target photo has line pairs. A stale source or a
+                # matching canvas with the old pixels must never qualify.
+                assert readings, 'No visible detail tile on the first pinned photo switch'
+                offset = 4 * (round(frame[1] * HEIGHT) * WIDTH + round(frame[0] * WIDTH) - 24)
+                line = np.array(area.spaces.active.image.pixels[offset:offset+192])[::4]
+                assert np.mean(abs(line[2:] - line[:-2])) > .16
+                print(f'PINNED_DETAIL blue.jpg tile_s {readings[0]:.3f}', flush=True)
             if pinned:
                 drift = max(abs(frame[:2]-reference[:2])*frame[2:])
                 print(f'pinned {i+1} error {drift:.4f} px', flush=True)
@@ -518,9 +569,10 @@ def check(folder):
         assert abs(before[2] - WIDTH) < 2 and np.max(abs(before[:2] - .5)) > .01, before
         print('zoom target', before, flush=True)
     readings = []
+    expected = list(before[:2]) if pan_grain else []
     if measure:
         probe = bpy.types.SpaceImageEditor.draw_handler_add(
-            observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
+            observe_detail, (start, area, readings, expected), 'WINDOW', 'POST_PIXEL')
     try:
         if hold_full:
             from unittest.mock import patch
@@ -533,12 +585,12 @@ def check(folder):
 
             print('PAN_GRAIN diagnostic only, full scan binding deferred', flush=True)
             with patch.object(film_preview, '_poll_job', defer_scan):
-                yield from inspect_pans(window, area, region, start, readings)
+                yield from inspect_pans(window, area, region, start, readings, expected)
         elif trace:
             with trace_pan(start):
-                yield from inspect_pans(window, area, region, start, readings)
+                yield from inspect_pans(window, area, region, start, readings, expected)
         elif pan_grain:
-            yield from inspect_pans(window, area, region, start, readings)
+            yield from inspect_pans(window, area, region, start, readings, expected)
         after = yield from wait_frame(area, region, red, 'zoom', start, full=True)
     finally:
         if measure:
@@ -637,5 +689,7 @@ if '--charts' in args:
     print('Saved comparison photos to', marker, flush=True)
 else:
     scratch = TemporaryDirectory(prefix='photo-preview-ui-')
+    if trace:
+        trace_worker()
     steps = check(Path(scratch.name))
     bpy.app.timers.register(tick, first_interval=.85, persistent=True)
