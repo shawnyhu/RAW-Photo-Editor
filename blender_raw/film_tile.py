@@ -34,11 +34,12 @@ def plan(recipe, size, center, span):
             or cy + span[1]/2 <= 0 or cy - span[1]/2 >= height):
         return None
 
-    # The public native bridge has no frame-origin input for grain. Halation
-    # can measure a global boost, and diffusion can use downsampled grids.
-    # Keep these and any film-plane resampling on the whole-frame path.
+    # Production grain has a full-frame coordinate path. Halation can
+    # measure a global boost and diffusion can use downsampled grids.
     settings = {**(recipe.get('parameters') or {}), **(recipe.get('effects') or {})}
-    if (recipe.get('engine', 'lite') != 'lite' or recipe.get('grain') or recipe.get('halation')
+    grain = recipe.get('grain', False)
+    if (recipe.get('engine', 'lite') != 'lite' or recipe.get('halation')
+            or (grain and recipe.get('grain_model') != 1)
             or any(settings.get(key) for key in (
                 'grainEnabled', 'halationEnabled', 'cameraDiffusionEnabled', 'printDiffusionEnabled',
                 'scannerEnabled', 'autoExposure', 'enlargerOffsetXPercent', 'enlargerOffsetYPercent'))
@@ -61,12 +62,20 @@ def plan(recipe, size, center, span):
         tail = 0.
     sigma = max(core, tail * 2.7684) * edge / (_FORMATS_MM[fmt] * 1000)
     padding = ceil(4 * sigma) + 2 if active else 0
+    if grain:
+        # Add the layer filter's worst-case radius and the final blur to
+        # DIR. The latter uses the bridge default and a 3-sigma, 64 px cap
+        # on both backends. Leave an extra pixel for float rounding.
+        mm = _FORMATS_MM[fmt]
+        blur = max(0., settings.get('grainFinalBlurUm', 7.17))
+        sigma = blur * (mm / 35.)**.62 * edge / (mm * 1000.)
+        padding += 64 + min(64, ceil(3 * sigma) + 1)
     w, h = (min(d, ceil(s) + 2 * FEATHER + 1) for d, s in zip(size, span))
     x, y = _start(width, w, cx), _start(height, h, cy)
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)
     # The native bridge limits DIR radii to 100 and 1000 µm. Expand one
     # dimension if necessary instead of clamping a compensated parameter.
-    if active:
+    if active and not grain:
         minimum = ceil(edge * max(core / 100, tail / 1000))
         if max(pw, ph) < minimum:
             if width >= minimum and (pw >= ph or height < minimum):
@@ -82,7 +91,11 @@ def plan(recipe, size, center, span):
     # full-photo metering and the original export recipe untouched.
     local = deepcopy(recipe)
     local['_draft'] = True  # Separate native session, no 640px slider resize.
-    if active:
+    if grain:
+        # The native grain pass uses global pixel centers and pitch for
+        # every spatial pass. EXR scanlines start at the top of the photo.
+        local['_tile'] = (width, height, left, height - (bottom + ph))
+    elif active:
         ratio = edge / max(pw, ph)
         effects = dict(local.get('effects') or {})
         effects[_CORE] = core * ratio

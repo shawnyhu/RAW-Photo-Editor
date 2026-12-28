@@ -1,3 +1,9 @@
+2026-12-28 — RAW Photo Editor viewport grain
+
+Add a preview-only crop entry point on Metal and Vulkan. Keep film pitch
+and Production grain coordinates anchored to the original full image.
+Include the renderer changes in viewport.patch for both native builds.
+
 2026-12-27 — RAW Photo Editor 1.4.2-beta.1 Metal scratch reuse
 
 Use non-overlapping lifetimes of the direct DIR and Production grain passes

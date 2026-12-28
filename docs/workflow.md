@@ -16,9 +16,11 @@ Use **Add Scene Effect** above the stack to add a card. In a narrow panel the bu
 
 Select a photo to fit it in the Viewer. The first image is sized for the editor. Zoom with the mouse wheel or trackpad and pan as usual. Once the view settles, the editor develops more detail if the screen needs it. You can keep moving while **Refining** appears. The viewer keeps your focus point when the new image arrives.
 
+Double-click the detail you want to inspect in the photo workspace. The editor centers it in the visible area at 1:1. Double-click again to fit. This gesture is available with the regular image sampling tool.
+
 Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button changes magnification. The beta has no preview resolution selector. A previous selection saved in an older project does not lock the Viewer to that size.
 
-With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Panning moves this temporary detail with the subject. The rest of the photo sharpens when the full scan arrives. Wait for that scan to judge automatic levels. Grain, halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
+With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Production grain stays anchored to the same image pixels. Pan to check another area while the full scan runs. On photos up to 24 MP the editor can prepare a new detail when it fits the memory budget. Recent areas stay sharp when you pan back. The full scan takes over automatically. Wait for it to judge automatic levels. Halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
 
 When idle, the Gallery can prepare one adjacent linked 8-bit RGB JPEG up to 24 MP. Changing the original or development settings invalidates a mismatched preview. Larger images and other formats open on demand.
 
@@ -60,7 +62,7 @@ In **Raw Developer → Auto Exposure**, click **Smart Exposure** directly, even 
 
 Smart measures up to 96 regions of the developed image. Detail, local contrast and color help identify important areas, including subjects away from the center. The offline portrait models give more weight to confirmed faces. Groups are metered together. A bright area in any color channel can reduce the lift, while tiny reflections have little effect. The meter also accounts for bright, low-contrast scenes and dark scenes with a few lights. If face detection is unavailable, the matrix meter still works.
 
-The result is one exposure adjustment in stops across the frame. It cannot restore detail lost in the original capture. A backlit face can still require a tradeoff with bright surroundings. Film, grading and display settings downstream can also change the final brightness. Analysis runs in the background while editing. The full-resolution export measures the developed original again, so small faces and highlights can change the reading slightly. For a closer check, select **Full**.
+The result is one exposure adjustment in stops across the frame. It cannot restore detail lost in the original capture. A backlit face can still require a tradeoff with bright surroundings. Film, grading and display settings downstream can also change the final brightness. Analysis runs in the background while editing. The full-resolution export measures the developed original again, so small faces and highlights can change the reading slightly. For a closer check, zoom to **1:1**.
 
 ## Transform
 

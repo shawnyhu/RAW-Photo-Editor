@@ -117,7 +117,7 @@ extern "C" PhotoFilmSession *photo_film_batch_prepare(int preview) {
 
 static int render_frame(float *source, float *result, int width, int height,
                         SpektraAppRenderParams &recipe, double frame, char *error, size_t error_size,
-                        PhotoFilmSession *session = nullptr) {
+                        PhotoFilmSession *session = nullptr, const int32_t *region = nullptr) {
   // Full film simulation requires calibrated, matching material families.
   // Direct scans and Print Only do not use a film/print pairing.
   if (recipe.process == 0) {
@@ -162,7 +162,9 @@ static int render_frame(float *source, float *result, int width, int height,
       if (SpektraRendererIsAvailable(renderer.get())) {
         SpektraImageBuffer in{source, width, height, width * 16, 4, 4};
         SpektraImageBuffer out{result, width, height, width * 16, 4, 4};
-        if (SpektraRendererRender(renderer.get(), &in, &out, &recipe, frame)) return reuse ? 2 : 1;
+        if (SpektraRendererRenderRegion(renderer.get(), &in, &out, &recipe, frame, region)) {
+          return reuse ? 2 : 1;
+        }
       }
       std::snprintf(error, error_size, "%s", SpektraRendererLastError(renderer.get()));
     } catch (const std::exception &failure) {
@@ -180,7 +182,7 @@ static int render_frame(float *source, float *result, int width, int height,
 
 static int render_parameters(PhotoFilmSession *session, float *source, float *result, int width, int height,
                              const PhotoFilmParameter *parameters, size_t count,
-                             double frame, char *error, size_t error_size) {
+                             double frame, char *error, size_t error_size, const int32_t *region = nullptr) {
   auto recipe = SpektraAppMakeDefaultRenderParams();
   for (size_t i = 0; i < count; ++i) {
     const auto &p = parameters[i];
@@ -209,7 +211,7 @@ static int render_parameters(PhotoFilmSession *session, float *source, float *re
       return 0;
     }
   }
-  return render_frame(source, result, width, height, recipe, frame, error, error_size, session);
+  return render_frame(source, result, width, height, recipe, frame, error, error_size, session, region);
 }
 
 extern "C" int photo_film_render_parameters(float *source, float *result, int width, int height,
@@ -221,7 +223,8 @@ extern "C" int photo_film_render_parameters(float *source, float *result, int wi
 // Status 1 creates a renderer, 2 reuses it. An error always invalidates the session.
 static int render_session(bool preview, PhotoFilmSession **slot, float *source, float *result,
                           int width, int height, const PhotoFilmParameter *parameters,
-                          size_t count, double frame, char *error, size_t error_size) {
+                          size_t count, double frame, char *error, size_t error_size,
+                          const int32_t *region = nullptr) {
   if (!slot) return 0;
   std::unique_ptr<PhotoFilmSession> state(*slot ? *slot : new (std::nothrow) PhotoFilmSession);
   *slot = nullptr;
@@ -232,7 +235,7 @@ static int render_session(bool preview, PhotoFilmSession **slot, float *source, 
   if (state->preview != preview) state->renderer.reset();
   state->preview = preview;
   int status = render_parameters(state.get(), source, result, width, height, parameters, count, frame,
-                                 error, error_size);
+                                 error, error_size, region);
   if (status) *slot = state.release();
   return status;
 }
@@ -249,6 +252,17 @@ extern "C" int photo_film_render_preview(PhotoFilmSession **slot, float *source,
                                         int width, int height, const PhotoFilmParameter *parameters,
                                         size_t count, double frame, char *error, size_t error_size) {
   return render_session(true, slot, source, result, width, height, parameters, count, frame, error, error_size);
+}
+
+// One synchronous preview crop. The origin is relative to the top-left
+// pixel of the source EXR. No crop state is retained in a session.
+extern "C" int photo_film_render_detail(PhotoFilmSession **slot, float *source, float *result,
+                                       int width, int height, const PhotoFilmParameter *parameters,
+                                       size_t count, double frame, char *error, size_t error_size,
+                                       const int32_t *region) {
+  if (!region) return 0;
+  return render_session(true, slot, source, result, width, height, parameters, count, frame,
+                        error, error_size, region);
 }
 
 // Preserve the scalar C entry points used by earlier versions of the node.

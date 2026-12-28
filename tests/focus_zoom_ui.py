@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check point-centered 1:1, Reader refinement and the double-click binding.
+
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 \
+    --python-exit-code 1 -P tests/focus_zoom_ui.py -- /path/to/fresh-marker
+"""
+from contextlib import closing
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+import traceback
+
+import bpy
+import numpy as np
+import OpenImageIO as oiio
+
+from bl_ext.user_default.raw_photo_editor import adaptive_preview, catalog, edited_preview, gallery, jobs
+
+
+marker = Path(sys.argv[sys.argv.index('--') + 1])
+assert not marker.exists() and not bpy.app.background
+
+
+def test(folder):
+    window = bpy.context.window_manager.windows[0]
+    bpy.context.preferences.view.show_splash = False
+    for value in ('PRESS', 'RELEASE'):
+        window.event_simulate(type='ESC', value=value)
+    yield
+    with bpy.context.temp_override(window=window, area=window.screen.areas[0]):
+        assert bpy.ops.blender_raw.new_workspace() == {'FINISHED'}
+    while not window.workspace.get('blender_raw_workspace') or gallery._timers:
+        yield
+    path = folder / 'test.jpg'
+    size = (1920, 1080)
+    with closing(oiio.ImageOutput.create(str(path))) as writer:
+        assert writer.open(str(path), oiio.ImageSpec(*size, 3, oiio.UINT8))
+        assert writer.write_image(np.full((*size[::-1], 3), 128, np.uint8))
+    assert bpy.ops.blender_raw.import_photos(filepath=str(path)) == {'FINISHED'}
+    photo = catalog.library(bpy.context).photos[0]
+    photo.scene.render.compositor_device = 'CPU'
+    assert bpy.ops.blender_raw.open_photo(uid=photo.uid) == {'FINISHED'}
+    area = next(a for a in window.screen.areas if a.type == 'IMAGE_EDITOR')
+    space = area.spaces.active
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+
+    def context():
+        return bpy.context.temp_override(window=window, area=area, region=region)
+
+    def framing():
+        a, b = region.view2d.region_to_view(0, 0)
+        c, d = region.view2d.region_to_view(region.width, region.height)
+        return ((a+c)/2, (b+d)/2), region.width / (c-a)
+
+    def focus(x, y):
+        # Blender's event_simulate only accepts PRESS, RELEASE or NOTHING.
+        # Verify the merged double-click keymap, then invoke at a real mouse position.
+        window.event_simulate(type='MOUSEMOVE', value='NOTHING', x=region.x+x, y=region.y+y)
+        yield
+        with context():
+            result = bpy.ops.blender_raw.focus_at_cursor('INVOKE_DEFAULT')
+        yield
+        return result
+
+    while (adaptive_preview._visible() != photo or edited_preview.fitting(photo.scene)
+           or not space.image or not space.image.has_data or bpy.app.is_job_running('COMPOSITE')):
+        assert not photo.error, photo.error
+        yield
+    yield
+    bindings = bpy.context.window_manager.keyconfigs.user.keymaps['Image'].keymap_items
+    key, = [k for k in bindings if k.idname == 'blender_raw.focus_at_cursor']
+    assert key.active and key.type == 'LEFTMOUSE' and key.value == 'DOUBLE_CLICK'
+    assert not (key.ctrl or key.alt or key.shift or key.oskey or key.any)
+    assert max(space.image.size) < max(size)
+    center, fit = framing()
+    assert abs(center[0]-.5) < .01 and abs(center[1]-.5) < .01
+    assert (yield from focus(60, 45)) == {'PASS_THROUGH'}
+    assert abs(framing()[1] - fit) < .1
+    with context():
+        assert bpy.ops.wm.tool_set_by_id(name='builtin.annotate') == {'FINISHED'}
+        assert not bpy.ops.blender_raw.focus_at_cursor.poll()
+        assert bpy.ops.wm.tool_set_by_id(name='builtin.sample') == {'FINISHED'}
+        space.show_repeat = True
+        assert not bpy.ops.blender_raw.focus_at_cursor.poll()
+        space.show_repeat = False
+        assert bpy.ops.blender_raw.focus_at_cursor.poll()
+        assert bpy.ops.image.view_pan(offset=(37.5, -21.5)) == {'FINISHED'}
+    yield
+    # In overlap mode Scopes may cover the native center of the Viewer.
+    panel = next(r for r in area.regions if r.type == 'UI')
+    right = min(region.width, panel.x-region.x) if space.show_region_ui and panel.width > 2 else region.width
+    tools = next(r for r in area.regions if r.type == 'TOOLS')
+    left = max(0, tools.x+tools.width-region.x) if space.show_region_toolbar and tools.width > 2 else 0
+    cx, cy = (left+right)//2, region.height//2
+    x, y = round(left+.6*(right-left)), cy-28
+    expected = region.view2d.region_to_view(x, y)
+    assert (yield from focus(x, y)) == {'FINISHED'}
+    while (tuple(space.image.size) != size or adaptive_preview._swap or bpy.app.is_job_running('COMPOSITE')):
+        assert not photo.error, photo.error
+        yield
+    yield
+    center = region.view2d.region_to_view(cx, cy)
+    _, width = framing()
+    error = max(abs(old-new)*n for old, new, n in zip(expected, center, size))
+    assert abs(width-size[0]) < 1. and error < 1., (center, expected, width, error)
+    assert (yield from focus(cx, cy)) == {'FINISHED'}
+    center, width = framing()
+    assert abs(width-fit) < .02 * fit and max(abs(c-.5) for c in center) < .01, (center, width, fit)
+    print(f'PASS Photo Viewer detail centered to {error:.3f} px after refinement and returned to Fit', flush=True)
+
+
+scratch = TemporaryDirectory(prefix='focus-zoom-')
+steps = test(Path(scratch.name))
+deadline = monotonic() + 70
+
+
+def tick():
+    try:
+        assert monotonic() < deadline
+        next(steps)
+        return .08
+    except StopIteration:
+        marker.write_text('PASS')
+    except Exception:
+        traceback.print_exc()
+    jobs.stop_previews()
+    scratch.cleanup()
+    bpy.ops.wm.quit_blender()
+
+
+bpy.app.timers.register(tick, first_interval=.8)

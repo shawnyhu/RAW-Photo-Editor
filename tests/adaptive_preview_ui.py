@@ -7,6 +7,8 @@ blender --offline-mode --enable-event-simulate --window-geometry 20 20 1200 850 
 Only a local Linux build without a Film backend may append --skip-film.
 Use --baseline with the 1.4.2-beta.1 extension for the manual Full/Proxy comparison.
 Use --detail on the tiled build and --reference on beta.3 to time drawn 1:1 detail.
+Use --pan-grain for repeated pans with full-density Production grain, or
+--grain-reference on the earlier whole-frame-only grain path.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 """
 from contextlib import closing
@@ -27,9 +29,11 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference'}
-detail = '--detail' in args
-measure = detail or '--reference' in args
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference'}
+pan_grain = '--pan-grain' in args
+grain = pan_grain or '--grain-reference' in args
+detail = '--detail' in args or pan_grain
+measure = detail or grain or '--reference' in args
 skip_film = '--skip-film' in args
 baseline = '--baseline' in args
 rapid_switch = '--rapid-switch' in args
@@ -50,6 +54,9 @@ def chart(path, blue):
         # framebuffer must resolve them before we report a visible detail.
         x = np.arange(int(WIDTH*.52), int(WIDTH*.68))
         rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
+        if grain:
+            x = np.arange(int(WIDTH*.18), int(WIDTH*.45))
+            rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
     if blue:
         rgb = rgb[..., ::-1].copy()
     with closing(oiio.ImageOutput.create(str(path))) as output:
@@ -73,6 +80,9 @@ def workflow(photo):
     nodes = [native_effects.effect_node(effect) for effect in scene.compositor_effects]
     assert [node.bl_idname for node in nodes] == kinds
     if not skip_film:
+        if grain:
+            film_node.apply_stock_defaults(nodes[4], 'fujifilm_eterna_250')
+            nodes[4].grain = True
         nodes[4].live_preview = True
 
 
@@ -200,6 +210,31 @@ def observe_detail(start, area, readings):
         print(f'1:1 drawn +{readings[0]:.3f}s line contrast {contrast:.4f}', flush=True)
 
 
+def inspect_pans(window, area, region, start, readings):
+    from bl_ext.user_default.raw_photo_editor import viewport_tile
+    while not readings:
+        assert monotonic() - start < 150, 'First grain detail did not resolve'
+        yield
+    state = viewport_tile._detail
+    assert state and state.recipe['grain'] and state.recipe['grain_model'] == 1
+    original = state.tiles[0]
+    delta = round(.30 * state.view.image_width)
+    for step, offset in enumerate((-delta, delta)):
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.image.view_pan(offset=(offset, 0)) == {'FINISHED'}
+        started = monotonic()
+        readings.clear()
+        while not readings:
+            yield
+            assert monotonic() - started < 120, 'Pan timed out'
+            assert viewport_tile._detail is state, 'Full scan overtook the pan test'
+        assert len(state.tiles) == 2 and original in state.tiles
+        print('PAN_GRAIN', step, 'visible_s', round(monotonic()-started, 4),
+              'boxes', [t.box for t in state.tiles], flush=True)
+    assert state.pending is None and original.texture is not None
+    print('PASS Production grain pan and return reuse the first texture', flush=True)
+
+
 def check(folder):
     assert not bpy.app.background
     bpy.context.preferences.view.show_splash = False
@@ -235,6 +270,7 @@ def check(folder):
 
     initial = yield from wait_frame(area, region, red, 'first fit', select(red))
     check_fit(initial, region)
+    print('PREVIEW_DEVICE', red.scene.render.compositor_device, flush=True)
     if rapid_switch:
         from bl_ext.user_default.raw_photo_editor import adaptive_preview
         fitted_key = red.decode_key
@@ -270,6 +306,8 @@ def check(folder):
         probe = bpy.types.SpaceImageEditor.draw_handler_add(
             observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
     try:
+        if pan_grain:
+            yield from inspect_pans(window, area, region, start, readings)
         after = yield from wait_frame(area, region, red, 'zoom', start, full=True)
     finally:
         if measure:
@@ -291,6 +329,8 @@ def check(folder):
         print(f'1:1 focus drift {drift:.3f} px', flush=True)
         assert drift < 3., (before, after)
 
+    if grain:
+        return
     start = monotonic()
     if baseline:
         catalog.library(bpy.context).preview_resolution = 'PROXY'

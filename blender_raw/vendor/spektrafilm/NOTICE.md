@@ -60,6 +60,15 @@ The source profile JSON, compiled library tables and stock indices are unchanged
 The shipped Vulkan grain shader was rebuilt with glslangValidator 15.2.0
 using `glslangValidator -V shaders/vulkan/SpektraGrain.comp -o shaders/SpektraGrain.comp.spv`.
 
+On December 28, 2026, RAW Photo Editor added the preview entry point
+`photo_film_render_detail` to `photo_bridge.mm` and `photo_film.def`. Both
+build scripts apply `viewport.patch` to the GPL renderer sources after
+`grain-layout.patch`. The Metal host and kernel pass full image dimensions
+and the top-left origin of the crop to the grain calculation. Vulkan uses
+the existing grain shader's coordinate fields, including any internal tile
+offset. Both derive physical pixel size from the full frame. The patch
+preserves the original full-frame API, stock tables and particle model.
+
 On December 27, 2026, RAW Photo Editor extended `metal_pipelines.py` to reuse
 completed DIR and grain scratch allocations for subsequent Production passes
 on protected Metal frames. Reuse is limited to the direct DIR path with

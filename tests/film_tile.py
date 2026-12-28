@@ -150,6 +150,43 @@ def compare(folder, *, native):
         np.testing.assert_array_equal(np.load(dest, allow_pickle=False), roi)
 
 
+def grain_parity(folder):
+    """Check both origins and the shifted overlap before applying preview levels."""
+    size, span = (1280, 768), (185, 151)
+    source, dest = folder / 'grain.exr', folder / 'grain.npy'
+    chart(source, size, 3)
+    recipe = dict(RECIPE, film='fujifilm_eterna_250', grain=True, grain_model=1)
+    full = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
+    clean = film_backend._render_pixels(source, dict(recipe, grain=False), raw_exposure=.375)[0][::-1]
+    assert np.mean(abs(full - clean)) > 1e-6
+    previous = None
+    for center in ((.57, .41), (.62, .425), (.03, .97)):
+        tile = json.loads(json.dumps(film_tile.plan(recipe, size, center, span)))
+        assert tile and tile['recipe']['effects'] == recipe['effects']
+        left, bottom, right, top = tile['padded']
+        assert tile['recipe']['_tile'] == [*size, left, size[1] - top]
+        x, y, r, t = tile['box']
+        film_tile.render(tile, source, .375, dest)
+        pixels = np.load(dest, allow_pickle=False)
+        patch = full[y:t, x:r]
+        print('FILM_ROI grain', center, 'padded', tile['padded'],
+              'max_error', float(abs(pixels - patch).max()), flush=True)
+        np.testing.assert_allclose(pixels, patch, atol=2e-4, rtol=8e-4)
+        if previous:
+            px, py, pr, pt, prior = previous
+            l, b = max(x, px), max(y, py)
+            rr, tt = min(r, pr), min(t, pt)
+            if l < rr and b < tt:
+                np.testing.assert_allclose(pixels[b-y:tt-y, l-x:rr-x], prior[b-py:tt-py, l-px:rr-px],
+                                           atol=2e-4, rtol=8e-4)
+        previous = x, y, r, t, pixels
+    again = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
+    np.testing.assert_array_equal(full, again)
+    with np.testing.assert_raises(ValueError):
+        engine.render_rgba(pixels, **recipe, _draft=True, _tile=(100, 100, 0, 0))
+    print('PASS Eterna 250 Production full, pan overlap, corner and second full scan', flush=True)
+
+
 def mock_render(pixels, **recipe):
     height, width = pixels.shape[:2]
     if recipe.get('_draft'):
@@ -175,4 +212,8 @@ with TemporaryDirectory() as scratch:
         with engine.preview_session() as session:
             compare(Path(scratch), native=True)
             assert session.created == session.draft.created == session.draft.reused == 1
+            grain_parity(Path(scratch))
+        with engine.export_session(), np.testing.assert_raises(ValueError):
+            engine.render_rgba(np.ones((16, 16, 4), np.float32), grain=True, grain_model=1,
+                               _draft=True, _tile=(128, 128, 0, 0))
 print('PASS full-EV Film detail, independent draft, linear RGBA and edge parity', flush=True)

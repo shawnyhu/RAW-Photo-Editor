@@ -49,7 +49,7 @@ LITE_FILES = {
     "extension.patch", "windows.patch", "photo_bridge.mm", "photo_film.def",
     "additional-stock-data.tar.gz", "pack_stock_data.py", "pack_stock_grain.py",
     "stock_grain.toml", "stock_grain_areas.json", "stock-tables.patch",
-    "grain-layout.patch", "grain_layout.py", "metal_pipelines.py", "metal_memory.hpp",
+    "grain-layout.patch", "viewport.patch", "grain_layout.py", "metal_pipelines.py", "metal_memory.hpp",
     "stock_defaults.json", "bw-stock-model.patch", "frame-resources.patch",
     "dyeworks-eterna-print-filters.json", "NOTICE.md", "CHANGELOG.txt",
 }
@@ -131,7 +131,7 @@ def verify_lite(package):
         if name.endswith(".dylib"):
             assert b"photo_film_last_memory_mode\0" in library, "Rebuild the Metal memory guard"
         for symbol in ("photo_film_probe", "photo_film_render_parameters",
-                       "photo_film_render_batch", "photo_film_render_preview", "photo_film_batch_end"):
+                       "photo_film_render_batch", "photo_film_render_preview", "photo_film_render_detail", "photo_film_batch_end"):
             assert symbol.encode() + b"\0" in library, f"{name} missing {symbol}"
     archives = {
         "core-source.tar.gz": {"LICENSE.txt", "Legal/THIRD_PARTY_NOTICES.txt",

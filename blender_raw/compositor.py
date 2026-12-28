@@ -971,10 +971,23 @@ def photo_trees(photo):
     return scene_pipeline.photo_trees(photo)
 
 
+def _software_display():
+    # On software OpenGL, each GPU compositor pass becomes another CPU
+    # emulation job. The native CPU compositor avoids those round trips.
+    if bpy.app.background:
+        return False
+    import gpu
+    try:
+        renderer = gpu.platform.renderer_get().lower()
+    except (AttributeError, RuntimeError):
+        return False
+    return any(name in renderer for name in ('llvmpipe', 'softpipe', 'swiftshader'))
+
+
 def _fit_compositor_device(scene):
     render = scene.render
     longest_side = max(render.resolution_x, render.resolution_y) * render.resolution_percentage // 100
-    if longest_side > _GPU_COMPOSITOR_LIMIT:
+    if longest_side > _GPU_COMPOSITOR_LIMIT or _software_display():
         if render.compositor_device == 'GPU':
             scene[_AUTO_CPU_TAG] = True
             render.compositor_device = 'CPU'

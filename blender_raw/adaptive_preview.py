@@ -204,7 +204,7 @@ def _update(now, can_start):
                     film_preview.preview_status(node)[0] == 'ERROR'
                     for _, node, _ in scene_pipeline.node_instances(scene, film_node.FILM_TYPE))
                 if not failed:
-                    return .2
+                    return .06 if viewport_tile.active() else .2
         _swap = None
         viewport_tile.clear()
     if not views or _modal() or jobs.export_running():
@@ -272,18 +272,45 @@ def running():
     return _worker is not None
 
 
+def _toggle_actual_pixels(context, *, focus=None):
+    photo = _visible()
+    if not photo or photo.scene != context.scene or _modal():
+        return False
+    output_edge = max(context.scene.render.resolution_x, context.scene.render.resolution_y)
+    actual = round(output_edge * source_edge(photo) / max(photo.image.size))
+    return preview_view.toggle_actual_pixels(context, actual, focus=focus)
+
+
 class BR_OT_actual_pixels(bpy.types.Operator):
     bl_idname = 'blender_raw.actual_pixels'
     bl_label = 'Fit / Actual Pixels'
-    bl_description = 'Toggle between fitting the photo and inspecting one developed pixel per display pixel'
+    bl_description = ('Toggle between Fit and actual pixels. In the photo workspace, '
+                      'double-click a detail to center it at 1:1 and double-click again to fit')
 
     def execute(self, context):
-        photo = _visible()
-        if not photo or photo.scene != context.scene or _modal():
-            return {'CANCELLED'}
-        output_edge = max(context.scene.render.resolution_x, context.scene.render.resolution_y)
-        actual = round(output_edge * source_edge(photo) / max(photo.image.size))
-        return {'FINISHED'} if preview_view.toggle_actual_pixels(context, actual) else {'CANCELLED'}
+        return {'FINISHED'} if _toggle_actual_pixels(context) else {'CANCELLED'}
+
+
+class BR_OT_focus_at_cursor(bpy.types.Operator):
+    bl_idname = 'blender_raw.focus_at_cursor'
+    bl_label = 'Inspect Photo at Cursor'
+    bl_description = 'Center this detail at actual pixels or return to the whole photo'
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        from . import viewer_background
+        if (not viewer_background.is_viewer(context) or not context.region
+                or context.region.type != 'WINDOW' or context.space_data.show_repeat):
+            return False
+        image = context.space_data.image
+        tool = context.workspace.tools.from_space_image_mode('VIEW')
+        return bool(image and image.type == 'COMPOSITING' and image.has_data
+                    and (not tool or tool.idname == 'builtin.sample'))
+
+    def invoke(self, context, event):
+        focus = context.region.view2d.region_to_view(event.mouse_region_x, event.mouse_region_y)
+        return {'FINISHED'} if _toggle_actual_pixels(context, focus=focus) else {'PASS_THROUGH'}
 
 
 def _draw_header(self, context):
@@ -297,17 +324,32 @@ def _draw_header(self, context):
             row.label(text='Refining', icon='TIME')
 
 
+_focus_key = None
+
+
 def register():
+    global _focus_key
     viewport_tile.register()
     bpy.utils.register_class(BR_OT_actual_pixels)
+    bpy.utils.register_class(BR_OT_focus_at_cursor)
+    config = bpy.context.window_manager.keyconfigs.addon
+    if config and not bpy.app.background:
+        km = config.keymaps.new(name='Image', space_type='IMAGE_EDITOR', region_type='WINDOW')
+        _focus_key = km, km.keymap_items.new(BR_OT_focus_at_cursor.bl_idname, 'LEFTMOUSE', 'DOUBLE_CLICK')
     bpy.types.IMAGE_HT_header.append(_draw_header)
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
         handlers.append(reset)
 
 
 def unregister():
+    global _focus_key
+    if _focus_key:
+        km, item = _focus_key
+        km.keymap_items.remove(item)
+        _focus_key = None
     viewport_tile.unregister()
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
         handlers.remove(reset)
     bpy.types.IMAGE_HT_header.remove(_draw_header)
+    bpy.utils.unregister_class(BR_OT_focus_at_cursor)
     bpy.utils.unregister_class(BR_OT_actual_pixels)

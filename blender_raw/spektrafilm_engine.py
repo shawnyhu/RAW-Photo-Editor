@@ -99,6 +99,9 @@ def _library():
     for fn in (render_batch, render_preview):
         fn.argtypes = [ct.POINTER(ct.c_void_p), *render_params.argtypes]
         fn.restype = ct.c_int
+    if detail := getattr(lib, "photo_film_render_detail", None):
+        detail.argtypes = [*render_preview.argtypes, ct.POINTER(ct.c_int32)]
+        detail.restype = ct.c_int
     end_batch.argtypes, end_batch.restype = [ct.c_void_p], None
     if prepare := getattr(lib, "photo_film_batch_prepare", None):
         prepare.argtypes, prepare.restype = [ct.c_int], ct.c_void_p
@@ -383,11 +386,21 @@ def render(rgb, **recipe):
 
 def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
                 grain=False, grain_model=None, halation=False, frame=0.0, effects=None, parameters=None,
-                _draft=False):
+                _draft=False, _tile=None):
     """Native buffers contain contiguous float32, straight RGB and an opaque fourth channel."""
     height, width = _frame_size(rgba, 4)
     if rgba.dtype != np.float32 or not rgba.flags.c_contiguous:
         raise ValueError("Expected a contiguous float32 RGBA buffer")
+    batch = _batch.get()
+    if _tile is not None:
+        if not (_draft and batch and batch.draft and grain and grain_model == 1):
+            raise ValueError("Film crops are restricted to Production grain in the preview worker")
+        if len(_tile) != 4 or not all(type(n) is int for n in _tile):
+            raise ValueError("Expected full frame dimensions and a top-left crop origin")
+        full_width, full_height, left, top = _tile
+        validate_dimensions(full_width, full_height)
+        if not (0 <= left <= full_width - width and 0 <= top <= full_height - height):
+            raise ValueError("Film preview crop is outside the full image")
     settings = dict(parameters or {})
     if HOST_PARAMETERS.intersection(settings):
         raise ValueError("The compositor and Raw Developer own color encoding, RAW decode and metering")
@@ -429,12 +442,16 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
     out = np.empty_like(rgba)
     error = ct.create_string_buffer(2048)
     args = (rgba.ctypes.data, out.ctypes.data, width, height, params, len(params), frame, error, len(error))
-    batch = _batch.get()
     if batch is None:
         status = _library().photo_film_render_parameters(*args)
     else:
         if batch.draft is not None:
             fn = _library().photo_film_render_preview
+            if _tile is not None:
+                fn = getattr(_library(), "photo_film_render_detail", None)
+                if fn is None:
+                    raise RuntimeError("Restart Blender to enable grain in local previews")
+                args = (*args, (ct.c_int32 * 4)(*_tile))
             if _draft:
                 batch = batch.draft
         else:

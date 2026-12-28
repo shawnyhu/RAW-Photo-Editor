@@ -27,6 +27,7 @@ class PreviewJob:
     interactive: bool = False
     draft: bool = False
     input_token: str = ''
+    waiting_mask: tuple = ()
 
     @property
     def done(self):
@@ -49,6 +50,10 @@ _seen = {}
 _recent_results = OrderedDict()
 _resized = set()
 _job = None
+_mask_job = None
+# A second decoder holds full-size portrait buffers next to the Film renderer.
+# Keep large images and custom graphs on the single-worker path.
+_PARALLEL_PIXELS = 12_000_000
 _session = None
 _edits = {}
 _changes = {}
@@ -94,7 +99,7 @@ def _worker_phase(node):
     key = _key(node)
     if key in _pending:
         return 'QUEUED'
-    if _job and _job.key == key and not _job.cancelled:
+    if any(job and job.key == key and not job.cancelled for job in (_job, _mask_job)):
         return 'PROCESSING'
     return None
 
@@ -371,7 +376,7 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
 
 
 def busy():
-    return bool(_job or _pending)
+    return bool(_job or _mask_job or _pending)
 
 
 def interacting():
@@ -414,8 +419,9 @@ def discard_scan(node):
     for entry in list(_recent_results):
         if entry[0] == key:
             del _recent_results[entry]
-    if _job and _job.key == key:
-        _job.cancel()
+    for job in (_job, _mask_job):
+        if job and job.key == key:
+            job.cancel()
     _seen.pop(key, None)
     _pending.pop(key, None)
     _restore_draft(node)
@@ -755,8 +761,93 @@ def _complete(job, active):
             del node[stamp_key]
 
 
+def _optional_mask(node):
+    """A zero-strength automatic node may still supply another node's mask."""
+    return (node.bl_idname == retouch_node.TYPE and not retouch_node.enabled(node)
+            and not node.mask_edits and 'Skin Mask' in node.outputs and not node.outputs['Skin Mask'].is_linked)
+
+
+def _parallel_pair(active, now):
+    """Only overlap independent reads of the same immutable Developer EXR."""
+    if (bpy.app.background or len(_pending) != 2 or _dragging or jobs.export_running()
+            or any(due > now for due in _pending.values())):
+        return
+    film_key, mask_key = _pending
+    if active[film_key][1].bl_idname == retouch_node.TYPE:
+        film_key, mask_key = mask_key, film_key
+    scene, film, parents = active[film_key]
+    owner, mask, nested = active[mask_key]
+    if (scene != owner or parents or nested or film.bl_idname != film_node.FILM_TYPE
+            or not _optional_mask(mask) or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS):
+        return
+    # The same checks as the direct preview also verify the actual bypass
+    # links inside Retouch and Transform, animation and the Image socket.
+    from . import viewport_tile
+    direct = viewport_tile.direct_input(scene, film)
+    if direct and all(_seen[key][1] for key in (film_key, mask_key)):
+        return film_key, mask_key
+
+
+def _launch(key, active, draft=False):
+    scene, node, _ = active[key]
+    _dragging.discard(key)
+    if not draft:
+        del _pending[key]
+    try:
+        node.status = _DETECTING if node.bl_idname == retouch_node.TYPE else "Rendering film preview"
+        return _start(key, scene, node, draft=True) if draft else _start(key, scene, node)
+    except Exception as exc:
+        _restore_draft(node)
+        node.status = str(exc) or "Preview failed"
+
+
+def _launch_mask(scan, active, now):
+    """Leave the request on the serial queue until the first detail arrives."""
+    from . import viewport_tile
+    key, signature, deferred = scan.waiting_mask
+    if (scan.cancelled or jobs.export_running() or _dragging or len(_pending) != 1
+            or key not in _pending or _pending[key] > now or _seen.get(key) != signature
+            or _seen.get(scan.key) != scan.signature):
+        scan.waiting_mask = ()
+        return
+    if viewport_tile.awaiting_first():
+        scan.waiting_mask = (key, signature, True)
+        return
+    scan.waiting_mask = ()
+    if deferred and not viewport_tile.active():
+        return  # A failed or abandoned tile falls back to the serial queue.
+    scene, mask, _ = active[key]
+    uid = scene.get('blenderraw_photo_id')
+    if _optional_mask(mask) and not (uid and jobs.developing(uid)):
+        return _launch(key, active)
+
+
+def _poll_job(job, active, now):
+    if not job:
+        return
+    if not job.cancelled:
+        # Coalesce edits while retaining a warm worker. A deleted, muted or
+        # paused node still stops its child immediately.
+        if job.key not in _seen or (not job.interactive and (
+                job.signature != _seen.get(job.key) or job.key in _pending)):
+            job.cancel()
+        elif job.interactive and now - _session.last > 300 and job.process.poll() is None:
+            job.process.kill()
+    if job.process.poll() is None and not (job.interactive and job.done.is_file()):
+        return job
+    try:
+        _complete(job, active)
+    except Exception as exc:
+        if job.key in active:
+            node = active[job.key][1]
+            _restore_draft(node)
+            node.status = str(exc) or "Preview failed"
+    finally:
+        job.cleanup()
+
+
 def _tick():
-    global _job, _session
+    global _job, _mask_job, _session
     if preview_guard.busy():
         return .09
     active = _active_nodes()
@@ -872,26 +963,17 @@ def _tick():
             redraw |= changed
 
     _dragging.intersection_update(_pending)
-    previous_job = _job
-    if _job and not _job.cancelled:
-        # Coalesce edits while retaining a warm worker. A deleted, muted or
-        # paused node still stops its child immediately.
-        if _job.key not in _seen or (not _job.interactive and (
-                _job.signature != _seen.get(_job.key) or _job.key in _pending)):
-            _job.cancel()
-        elif _job.interactive and now - _session.last > 300 and _job.process.poll() is None:
-            _job.process.kill()
-    if _job and (_job.process.poll() is not None or (_job.interactive and _job.done.is_file())):
-        job, _job = _job, None
-        try:
-            _complete(job, active)
-        except Exception as exc:
-            if job.key in active:
-                node = active[job.key][1]
-                _restore_draft(node)
-                node.status = str(exc) or "Preview failed"
-        finally:
-            job.cleanup()
+    previous_job, previous_mask = _job, _mask_job
+    if (_mask_job and jobs.export_running() and not _mask_job.cancelled
+            and _mask_job.process.poll() is None):
+        _mask_job.cancel()
+        _seen.pop(_mask_job.key, None)
+    _job = _poll_job(_job, active, now)
+    _mask_job = _poll_job(_mask_job, active, now)
+    if not _job and _mask_job:
+        # Film may finish or pause first. Preserve the valid mask in flight
+        # for the brush, without admitting any other concurrent work.
+        _job, _mask_job = _mask_job, None
     if _session and not (_job and _job.interactive) and (
             now - _session.last > 25 or _session.process.poll() is not None or not active or
             (jobs.export_running() and not _pending)):
@@ -906,18 +988,20 @@ def _tick():
             uid = scene.get("blenderraw_photo_id")
             if uid and jobs.developing(uid):
                 continue
-            _dragging.discard(key)
-            if not draft:
-                del _pending[key]
+            if jobs.export_running() and _optional_mask(node):
+                continue
             redraw = True
-            try:
-                node.status = _DETECTING if node.bl_idname == retouch_node.TYPE else "Rendering film preview"
-                _job = _start(key, scene, node, draft=True) if draft else _start(key, scene, node)
-            except Exception as exc:
-                _restore_draft(node)
-                node.status = str(exc) or "Preview failed"
+            pair = _parallel_pair(active, now)
+            if pair:
+                _job = _launch(pair[0], active)
+                if _job and _job.interactive:
+                    _job.waiting_mask = (pair[1], _seen[pair[1]], False)
+            else:
+                _job = _launch(key, active, draft)
             break
-    if redraw or _job is not previous_job:
+    if _job and _job.waiting_mask:
+        _mask_job = _launch_mask(_job, active, now)
+    if redraw or _job is not previous_job or _mask_job is not previous_mask:
         jobs.redraw()
     if _job or _pending:
         return .07 if _session else .15
@@ -926,7 +1010,7 @@ def _tick():
 
 @persistent
 def _stop(*_args):
-    global _job, _session
+    global _job, _mask_job, _session
     _edits.clear()
     _changes.clear()
     _dragging.clear()
@@ -934,15 +1018,26 @@ def _stop(*_args):
     _seen.clear()
     _recent_results.clear()
     _resized.clear()
-    if _job:
-        _job.cancel()
-        _job.process.wait()
-        _job.cleanup()
-        _job = None
+    for job in (_job, _mask_job):
+        if job:
+            job.cancel()
+            job.process.wait()
+            job.cleanup()
+    _job = _mask_job = None
     if _session:
         _session.close()
         _session = None
     if hasattr(bpy.data, 'images'):
+        _restore_drafts()
+
+
+@persistent
+def _before_history_change(*_args):
+    # Never attach an in-flight mask or scan to a restored graph. Ordinary
+    # undo while idle can retain the warm renderer and file-only cache index.
+    if _job or _mask_job:
+        _stop()
+    else:
         _restore_drafts()
 
 
@@ -956,8 +1051,9 @@ def register():
         bpy.app.timers.register(migrate_exposure_caches, first_interval=0.0)
     if not bpy.app.background:
         bpy.app.handlers.save_pre.insert(0, _restore_drafts)
-        bpy.app.handlers.undo_pre.append(_restore_drafts)
         bpy.app.handlers.load_pre.append(_stop)
+        for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+            handlers.append(_before_history_change)
         bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
 
 
@@ -971,7 +1067,9 @@ def unregister():
         bpy.app.timers.unregister(_tick)
     if _stop in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_stop)
-    for handlers in (bpy.app.handlers.save_pre, bpy.app.handlers.undo_pre):
-        if _restore_drafts in handlers:
-            handlers.remove(_restore_drafts)
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        if _before_history_change in handlers:
+            handlers.remove(_before_history_change)
+    if _restore_drafts in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.remove(_restore_drafts)
     _stop()

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Show a transient Film detail in one Image Editor, never in an image datablock."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -87,23 +87,47 @@ def direct_input(scene, node):
         pass  # A hand-edited graph still belongs to the native compositor.
 
 
+# Keep only a handful of textures for the lifetime of the current zoom.
+# The size bound counts pixels even before a texture has replaced its array.
+_MAX_TILES = 4
+_MAX_PIXELS = 8_000_000
+
+
+@dataclass
+class _Tile:
+    box: tuple
+    path: Path
+    pixels: object = None
+    texture: object = None
+
+    @property
+    def area(self):
+        x, y, r, t = self.box
+        return (r - x) * (t - y)
+
+
 @dataclass
 class _Detail:
     key: tuple
     view: object
     signature: tuple
     size: tuple
-    box: tuple
-    path: Path
+    recipe: dict
+    inputs: dict
     started: float
     revision: int
-    pixels: object = None
-    texture: object = None
+    pending: object = None
+    tiles: list = field(default_factory=list)
+    worker: object = None
+    geometry: tuple = ()
+    demand: tuple = ()
+    due: float = 0.
     drawn: bool = False
 
 
 _detail = None
 _handle = None
+_retired = []
 
 
 def _redraw(detail):
@@ -114,16 +138,96 @@ def _redraw(detail):
                     area.tag_redraw()
 
 
+def active():
+    return _detail is not None
+
+
+def awaiting_first():
+    return _detail is not None and not _detail.tiles
+
+
+def _reap():
+    for worker in tuple(_retired):
+        process, scratch = worker
+        if process.poll() is not None:
+            scratch.cleanup()
+            _retired.remove(worker)
+    return .1 if _retired else None
+
+
+def _retire(worker):
+    # Avoid waiting for the child to release graphics resources inside
+    # a mouse event or draw callback.
+    process, _ = worker
+    if process.poll() is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+    _retired.append(worker)
+    if not bpy.app.timers.is_registered(_reap):
+        bpy.app.timers.register(_reap, first_interval=.1, persistent=True)
+
+
 def clear():
     global _detail
     detail, _detail = _detail, None
-    if detail:
+    if not detail:
+        return
+    if detail.worker:
+        _retire(detail.worker)
+    if detail.pending:
         try:
-            detail.path.unlink(missing_ok=True)
+            detail.pending.path.unlink(missing_ok=True)
         except OSError:
-            pass  # The worker also reaps stale results before its next tile.
-        if detail.drawn:
-            _redraw(detail)
+            pass  # The shared worker reaps abandoned first tiles too.
+    if detail.drawn:
+        _redraw(detail)
+
+
+def _send(detail, plan, folder):
+    name = "detail-" + uuid4().hex
+    film_session.publish(folder / 'detail.json', dict(detail.inputs, plan=plan, name=name))
+    detail.pending = _Tile(tuple(plan['box']), folder / (name + '.npy'))
+
+
+def _covers(box, target):
+    # Let a small pan use the feathered margin. At the actual image edge
+    # the entire footprint is usable and plan() will clamp both rectangles.
+    x, y, right, top = box
+    l, b, r, t = target
+    margin = film_tile.FEATHER
+    return x <= l + margin and y <= b + margin and right >= r - margin and top >= t - margin
+
+
+def _pan(detail, now):
+    """Coalesce motion to the most recent visible rectangle, one request at a time."""
+    if not detail.demand or detail.pending or now < detail.due or _retired:
+        return
+    from . import jobs
+    if jobs.export_running():
+        return
+    center, span = detail.demand
+    detail.demand = ()
+    plan = film_tile.plan(detail.recipe, detail.size, center, span)
+    if not plan:
+        return
+    for index in range(len(detail.tiles) - 1, -1, -1):
+        if _covers(detail.tiles[index].box, plan['box']):
+            detail.tiles.append(detail.tiles.pop(index))
+            return
+    # The first detail uses the existing Film worker. Only start a second,
+    # Python-only worker after an actual pan, when the first worker may be
+    # in a long native full-frame scan. Bound its additional GPU footprint.
+    x, y, r, t = plan['padded']
+    if (r - x) * (t - y) > 3_000_000 or detail.size[0] * detail.size[1] > 24_000_000:
+        return
+    if detail.worker and detail.worker[0].poll() is not None:
+        detail.worker[1].cleanup()
+        detail.worker = None
+    if not detail.worker:
+        detail.worker = jobs._start(dict(mode='film_session'))
+    _send(detail, plan, Path(detail.worker[1].name))
 
 
 def _request(scene, views):
@@ -152,13 +256,13 @@ def _request(scene, views):
     if missing or not signature[1] or (key, signature[0]) in film_preview._recent_results:
         return
     session = film_preview.warm_session()
-    name = "detail-" + uuid4().hex
-    request = dict(plan=plan, name=name, source=bpy.path.abspath(image.filepath, library=image.library), exposure=exposure,
-                   levels=levels, previous=bpy.path.abspath(last.filepath, library=last.library))
-    film_session.publish(session.folder / 'detail.json', request)
+    inputs = dict(source=bpy.path.abspath(image.filepath, library=image.library), exposure=exposure,
+                  levels=levels, previous=bpy.path.abspath(last.filepath, library=last.library))
     session.last = time.monotonic()
-    _detail = _Detail(key, view, (signature, levels, last.session_uid), size, plan['box'],
-                      session.folder / (name + '.npy'), session.last, preview_guard.detail_revision)
+    detail = _Detail(key, view, (signature, levels, last.session_uid), size, recipe,
+                     inputs, session.last, preview_guard.detail_revision)
+    _send(detail, plan, session.folder)
+    _detail = detail
 
 
 def request(scene, views):
@@ -196,6 +300,8 @@ def poll(scene, views):
             clear()
         else:
             load()
+            if _detail is detail:
+                _pan(detail, time.monotonic())
     except Exception as exc:
         clear()
         print('Photo detail expired:', exc)
@@ -206,17 +312,26 @@ def load():
     # No Blender image data or node trees are read or modified here.
     detail = _detail
     try:
-        if detail and detail.revision != preview_guard.detail_revision:
+        from . import jobs
+        if detail and (detail.revision != preview_guard.detail_revision or jobs.export_running()):
             clear()
             return
-        if detail and detail.pixels is None and detail.texture is None and detail.path.is_file():
-            x, y, right, top = detail.box
-            pixels = np.load(detail.path, allow_pickle=False)
-            detail.path.unlink()
-            if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
-                raise ValueError('Invalid preview texture')
-            detail.pixels = pixels.ravel()
-            _redraw(detail)
+        if not detail or not detail.pending:
+            return
+        tile = detail.pending
+        if not tile.path.is_file():
+            return
+        x, y, right, top = tile.box
+        pixels = np.load(tile.path, allow_pickle=False)
+        tile.path.unlink()
+        if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
+            raise ValueError('Invalid preview texture')
+        tile.pixels = pixels.ravel()
+        detail.tiles.append(tile)
+        detail.pending = None
+        while len(detail.tiles) > _MAX_TILES or sum(t.area for t in detail.tiles) > _MAX_PIXELS:
+            detail.tiles.pop(0)
+        _redraw(detail)
     except Exception as exc:
         clear()
         print('Photo detail load failed:', exc)
@@ -224,8 +339,7 @@ def load():
 
 def _draw():
     detail = _detail
-    if (not detail or detail.revision != preview_guard.detail_revision
-            or (detail.pixels is None and detail.texture is None)):
+    if not detail or detail.revision != preview_guard.detail_revision:
         return
     ctx = bpy.context
     space = ctx.space_data
@@ -242,19 +356,32 @@ def _draw():
     sx, sy = (right-u)/detail.size[0], (top-v)/detail.size[1]
     if min(sx, sy) < .94:
         return
-    x, y, x1, y1 = detail.box
-    width, height = x1-x, y1-y
+    # Read the actual post-draw geometry. Only the timer may enqueue work.
+    center = ((ctx.region.width * .5 - u) / (right - u),
+              (ctx.region.height * .5 - v) / (top - v))
+    demand = (center, (ctx.region.width / sx, ctx.region.height / sy))
+    if detail.geometry != demand:
+        detail.geometry = detail.demand = demand
+        detail.due = time.monotonic() + .065
+    if not detail.tiles:
+        return
     blend, depth = gpu.state.blend_get(), gpu.state.depth_test_get()
     try:
-        if detail.texture is None:
-            data = gpu.types.Buffer('FLOAT', len(detail.pixels), detail.pixels)
-            detail.texture = gpu.types.GPUTexture((width, height), format='RGBA16F', data=data)
-            detail.pixels = None
         gpu.state.blend_set('ALPHA')
         gpu.state.depth_test_set('NONE')
-        draw_texture_2d(detail.texture, (u + x*sx, v + y*sy), width*sx, height*sy,
-                        is_scene_linear_with_rec709_srgb_target=True)
-        detail.drawn = True
+        for tile in detail.tiles:
+            x, y, x1, y1 = tile.box
+            if (u + x1*sx <= 0 or v + y1*sy <= 0 or
+                    u + x*sx >= ctx.region.width or v + y*sy >= ctx.region.height):
+                continue
+            width, height = x1-x, y1-y
+            if tile.texture is None:
+                data = gpu.types.Buffer('FLOAT', len(tile.pixels), tile.pixels)
+                tile.texture = gpu.types.GPUTexture((width, height), format='RGBA16F', data=data)
+                tile.pixels = None
+            draw_texture_2d(tile.texture, (u + x*sx, v + y*sy), width*sx, height*sy,
+                            is_scene_linear_with_rec709_srgb_target=True)
+            detail.drawn = True
     except Exception as exc:
         clear()
         print('Photo detail display failed:', exc)
@@ -272,6 +399,12 @@ def register():
 def unregister():
     global _handle
     clear()
+    if bpy.app.timers.is_registered(_reap):
+        bpy.app.timers.unregister(_reap)
+    for process, scratch in _retired:
+        process.wait()
+        scratch.cleanup()
+    _retired.clear()
     if _handle is not None:
         bpy.types.SpaceImageEditor.draw_handler_remove(_handle, 'WINDOW')
         _handle = None

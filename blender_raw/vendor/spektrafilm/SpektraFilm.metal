@@ -174,6 +174,10 @@ struct SpektraKernelParams {
   uint spectralTransmittanceMode;
   uint _padPerf0;
   float time;
+  uint frameWidth;
+  uint frameHeight;
+  uint frameX;
+  uint frameY;
 };
 
 static bool spektra_color_adaptation_enabled(constant SpektraKernelParams &params, uint flag) {
@@ -319,8 +323,10 @@ static float2 spektra_output_pixel_film_um(
   constant uint2 &dims
 ) {
   const float scale = max(params.enlargerScale, 1.0);
-  const float2 safeDims = float2(max(dims.x, 1u), max(dims.y, 1u));
-  const float2 outputUv = (float2(gid) + 0.5) / safeDims;
+  // Pixel indices enter the grain seed in original top-down film coordinates.
+  const float2 safeDims = float2(max(params.frameWidth, dims.x), max(params.frameHeight, dims.y));
+  const uint2 absolutePixel = gid + uint2(params.frameX, params.frameY);
+  const float2 outputUv = (float2(absolutePixel) + 0.5) / safeDims;
   const float2 sourceUv = float2(0.5) +
     (outputUv - float2(0.5)) / scale +
     float2(params.enlargerOffsetXPercent, params.enlargerOffsetYPercent) * (0.01 / scale);

@@ -141,7 +141,7 @@ def _reveal_row(grid, position, *, center=False):
     return max(0, min(offset, grid.maximum))
 
 
-def _layout(context, shown):
+def visible_horizontal_span(context):
     # In overlap mode the two open side regions occupy part of the WINDOW.
     region = context.region
     left, right = 0, region.width
@@ -152,6 +152,12 @@ def _layout(context, shown):
             left = min(right, side.x + side.width - region.x)
         elif side.type == 'UI' and context.space_data.show_region_ui and region.x <= side.x < region.x + region.width:
             right = side.x - region.x
+    return left, right
+
+
+def _layout(context, shown):
+    region = context.region
+    left, right = visible_horizontal_span(context)
     width = max(1, right - left)
     scale = max(0.75, context.preferences.system.ui_scale or 1.0)
     pad = round(8 * scale)

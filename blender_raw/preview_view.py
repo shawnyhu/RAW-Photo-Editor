@@ -100,18 +100,31 @@ def restore_views(scene, snapshots):
     return count
 
 
-def toggle_actual_pixels(context, full_long_edge):
-    """Toggle Fit / one output pixel per screen pixel in this window's Viewer."""
+def toggle_actual_pixels(context, full_long_edge, *, focus=None):
+    """Toggle Fit / 1:1, optionally centering a normalized point in this Viewer."""
     viewers = (v for v in _viewers(context.scene) if v[0] == context.window)
     viewer = max(viewers, key=lambda v: (v[1] == context.area, v[2].width * v[2].height),
                  default=None)
     if not viewer or not full_long_edge or full_long_edge <= 0:
         return False
     window, area, region = viewer
+    if focus is not None and (area != context.area or not all(0. <= x <= 1. for x in focus)):
+        return False
     view = _snapshot(*viewer)
     with bpy.context.temp_override(window=window, area=area, region=region):
         if isclose(view.zoom * max(view.size), full_long_edge, abs_tol=1., rel_tol=.001):
             return bpy.ops.image.view_all.poll() and 'FINISHED' in bpy.ops.image.view_all(fit_view=True)
-        area.spaces.active.zoom_percentage = 100. * full_long_edge / max(view.size)
+        zoom = full_long_edge / max(view.size)
+        if focus is not None:
+            from . import gallery
+            # The Scopes sidebar can cover the native center of the Viewer.
+            # Account for this at the target zoom in current image pixels.
+            if not bpy.ops.image.view_pan.poll():
+                return False
+            left, right = gallery.visible_horizontal_span(bpy.context)
+            dx = (focus[0] - view.center[0]) * view.image_width + (view.width - left - right) / (2 * zoom)
+            dy = (focus[1] - view.center[1]) * view.image_height
+            bpy.ops.image.view_pan(offset=(dx, dy))
+        area.spaces.active.zoom_percentage = 100. * zoom
         area.tag_redraw()
         return True

@@ -1,0 +1,165 @@
+diff --git a/src/SpektraParameters.h b/src/SpektraParameters.h
+--- a/src/SpektraParameters.h
++++ b/src/SpektraParameters.h
+@@ -324,6 +324,13 @@
+   int32_t rowBytes = 0;
+   int32_t components = 4;
+   int32_t bytesPerComponent = 4;
++
++  // Optional physical film coordinates for a padded preview crop. These
++  // never change buffer addressing, strides, or the output render window.
++  uint32_t frameWidth = 0;
++  uint32_t frameHeight = 0;
++  uint32_t frameX = 0;
++  uint32_t frameY = 0;
+ };
+
+ struct MutableImageView {
+diff --git a/src/SpektraAppBridge.h b/src/SpektraAppBridge.h
+--- a/src/SpektraAppBridge.h
++++ b/src/SpektraAppBridge.h
+@@ -263,6 +263,15 @@
+   double time
+ );
+
++int32_t SpektraRendererRenderRegion(
++  SpektraRendererRef renderer,
++  const SpektraImageBuffer *source,
++  SpektraImageBuffer *destination,
++  const SpektraAppRenderParams *params,
++  double time,
++  const int32_t *region
++);
++
+ SpektraAppRenderParams SpektraAppMakeDefaultRenderParams(void);
+ int32_t SpektraAppSetIntParam(SpektraAppRenderParams *params, const char *name, int32_t value);
+ int32_t SpektraAppSetBoolParam(SpektraAppRenderParams *params, const char *name, int32_t value);
+diff --git a/src/SpektraAppBridge.mm b/src/SpektraAppBridge.mm
+--- a/src/SpektraAppBridge.mm
++++ b/src/SpektraAppBridge.mm
+@@ -536,6 +536,17 @@
+   const SpektraAppRenderParams *params,
+   double time
+ ) {
++  return SpektraRendererRenderRegion(renderer, source, destination, params, time, nullptr);
++}
++
++int32_t SpektraRendererRenderRegion(
++  SpektraRendererRef renderer,
++  const SpektraImageBuffer *source,
++  SpektraImageBuffer *destination,
++  const SpektraAppRenderParams *params,
++  double time,
++  const int32_t *region
++) {
+   if (!renderer || !renderer->renderer || !source || !destination || !params) {
+     if (renderer) {
+       renderer->lastError = "Render called with a null argument.";
+@@ -549,6 +560,19 @@
+   sourceView.rowBytes = source->rowBytes;
+   sourceView.components = source->components;
+   sourceView.bytesPerComponent = source->bytesPerComponent;
++  if (region) {
++    if (source->width <= 0 || source->height <= 0 ||
++        region[0] < source->width || region[1] < source->height ||
++        region[2] < 0 || region[2] > region[0] - source->width ||
++        region[3] < 0 || region[3] > region[1] - source->height) {
++      renderer->lastError = "Film preview crop is outside the full image.";
++      return 0;
++    }
++    sourceView.frameWidth = region[0];
++    sourceView.frameHeight = region[1];
++    sourceView.frameX = region[2];
++    sourceView.frameY = region[3];
++  }
+
+   spektrafilm::MutableImageView destinationView{};
+   destinationView.data = destination->data;
+diff --git a/src/SpektraMetalRenderer.mm b/src/SpektraMetalRenderer.mm
+--- a/src/SpektraMetalRenderer.mm
++++ b/src/SpektraMetalRenderer.mm
+@@ -299,6 +299,10 @@
+   uint32_t spectralTransmittanceMode;
+   uint32_t _padPerf0;
+   float time;
++  uint32_t frameWidth;
++  uint32_t frameHeight;
++  uint32_t frameX;
++  uint32_t frameY;
+ };
+
+ constexpr uint32_t kGrainSynthesisComponentCount = 12u;
+@@ -4407,7 +4411,14 @@
+       impl_->diagnostics.uploadBytes += bufferBytes;
+     }
+
+-    KernelParams kernelParams = toKernelParams(params, time, width, height);
++    // Derive pitch at the original resolution for both DIR and grain.
++    const int32_t frameWidth = source.frameWidth ? int32_t(source.frameWidth) : width;
++    const int32_t frameHeight = source.frameHeight ? int32_t(source.frameHeight) : height;
++    KernelParams kernelParams = toKernelParams(params, time, frameWidth, frameHeight);
++    kernelParams.frameWidth = frameWidth;
++    kernelParams.frameHeight = frameHeight;
++    kernelParams.frameX = source.frameX;
++    kernelParams.frameY = source.frameY;
+     kernelParams.densityCurveLookupMode = static_cast<uint32_t>(impl_->densityCurveLookupMode);
+     kernelParams.spectralTransmittanceMode = static_cast<uint32_t>(impl_->spectralTransmittanceMode);
+     applyProfileHalationDefaults(kernelParams, params, *filmCurves);
+diff --git a/shaders/SpektraFilm.metal b/shaders/SpektraFilm.metal
+--- a/shaders/SpektraFilm.metal
++++ b/shaders/SpektraFilm.metal
+@@ -174,6 +174,10 @@
+   uint spectralTransmittanceMode;
+   uint _padPerf0;
+   float time;
++  uint frameWidth;
++  uint frameHeight;
++  uint frameX;
++  uint frameY;
+ };
+
+ static bool spektra_color_adaptation_enabled(constant SpektraKernelParams &params, uint flag) {
+@@ -319,8 +323,10 @@
+   constant uint2 &dims
+ ) {
+   const float scale = max(params.enlargerScale, 1.0);
+-  const float2 safeDims = float2(max(dims.x, 1u), max(dims.y, 1u));
+-  const float2 outputUv = (float2(gid) + 0.5) / safeDims;
++  // Pixel indices enter the grain seed in original top-down film coordinates.
++  const float2 safeDims = float2(max(params.frameWidth, dims.x), max(params.frameHeight, dims.y));
++  const uint2 absolutePixel = gid + uint2(params.frameX, params.frameY);
++  const float2 outputUv = (float2(absolutePixel) + 0.5) / safeDims;
+   const float2 sourceUv = float2(0.5) +
+     (outputUv - float2(0.5)) / scale +
+     float2(params.enlargerOffsetXPercent, params.enlargerOffsetYPercent) * (0.01 / scale);
+diff --git a/src/SpektraVulkanRenderer.cpp b/src/SpektraVulkanRenderer.cpp
+--- a/src/SpektraVulkanRenderer.cpp
++++ b/src/SpektraVulkanRenderer.cpp
+@@ -4818,7 +4818,8 @@
+     std::max<uint64_t>(halationBoostMaxChunkCount, 1u) * 4u * sizeof(float)
+   );
+   const float filmPixelSizeUm = filmFormatLongEdgeMm(params.filmFormat) * 1000.0f /
+-    static_cast<float>(std::max(coordinateWidth, coordinateHeight)) /
++    static_cast<float>(source.frameWidth ? std::max(source.frameWidth, source.frameHeight)
++                                         : std::max(coordinateWidth, coordinateHeight)) /
+     resolvedEnlargerScale(params);
+   const bool finalOutput = params.renderOutput == RenderOutputMode::FinalPreview;
+   const bool rcmOutput = finalOutput && params.outputRole == OutputRole::Rcm;
+@@ -6434,7 +6435,16 @@
+     pushConstants._pad2 = 0u;
+     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, grainPipeline);
+     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, corePipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+-    vkCmdPushConstants(commandBuffer, corePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pushConstants), &pushConstants);
++    // Keep all input/output addressing local. Only grain needs the global
++    // coordinates, including the offset of any internal Vulkan sub-tile.
++    auto grainConstants = pushConstants;
++    if (source.frameWidth) {
++      grainConstants.fullWidth = source.frameWidth;
++      grainConstants.fullHeight = source.frameHeight;
++      grainConstants.tileOriginX += source.frameX;
++      grainConstants.tileOriginY += source.frameY;
++    }
++    vkCmdPushConstants(commandBuffer, corePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(grainConstants), &grainConstants);
+     vkCmdDispatch(commandBuffer, activeGroupsX(), activeGroupsY(), depth);
+     insertComputeBarrier();
+   };
