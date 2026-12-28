@@ -1,6 +1,6 @@
 # RAW Photo Editor、Capture One 和 Lightroom 的预览对照
 
-这套工具用两张自制图卡和本地录屏测量可见响应。脚本是独立的开发工具，日常使用插件无需安装 Python 或 FFmpeg。它不会上传录屏。
+这套工具用两张自制图卡和本地录屏测量可见响应。脚本是独立的开发工具，日常使用插件无需安装 Python 或 FFmpeg。它不会上传录屏。可先查看[两款软件的公开测试和交互资料](public-preview-evidence.md)。
 
 ## 准备
 

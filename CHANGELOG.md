@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0-beta.10 — 2026-12-28
+
+- Use Blender’s CPU compositor for previews when Windows reports Microsoft Basic Render Driver through D3D12. Hardware-backed D3D12 displays keep their device selection. Film Simulation and full development use the same renderers as before.
+
 ## 1.5.0-beta.9 — 2026-12-28
 
 - Pan during an active Reader composite. The existing Film worker can accept another visible crop while it is waiting for the full image. It uses the previously validated recipe and avoids starting another process during compositing.
