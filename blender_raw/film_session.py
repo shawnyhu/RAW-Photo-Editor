@@ -127,7 +127,7 @@ def _detail(folder, req, session):
         except OSError:
             pass
     plan = req['plan']
-    session.draft.prepare(preview=True)
+    session.prepare(preview=True)
     levels = req['levels']
     if levels == 'auto':
         # The provisional display uses the last full field of view. Measuring
@@ -219,7 +219,7 @@ def serve(folder, load):
                     if not full_ready:
                         # No pixel data or Blender state comes from this hint.
                         # The detail pass joins the same setup before rendering.
-                        session.draft.prepare(preview=True)
+                        session.prepare(preview=True)
                 except OSError:
                     pass
             if detail.is_file():
@@ -229,8 +229,9 @@ def serve(folder, load):
                     _serve_details(folder, req, session)
                 except Exception:
                     traceback.print_exc()
-                    session.draft.reset()
+                    session.reset()
                 last = time.monotonic()
+                full_ready = inbox.is_file()
             if not full_ready:
                 time.sleep(.03)
                 continue
@@ -238,8 +239,7 @@ def serve(folder, load):
             inbox.unlink()
             work = Path(req['folder'])
             try:
-                target = session.draft if req['draft'] else session
-                target.prepare(preview=True)
+                session.prepare(preview=True)
                 if 'snapshot' in req:
                     token = None
                     _capture(req, capture, load)
@@ -248,9 +248,8 @@ def serve(folder, load):
                     raise RuntimeError('The film input changed during capture')
                 size = film_backend.process(req.get('source', capture), work / 'result.exr', req['recipe'],
                                             raw_exposure=req.get('exposure'), draft=req['draft'],
-                                            temporary=req['draft'])
-                result = dict(size=size, captured=token, created=session.created, reused=session.reused,
-                              draft_created=session.draft.created, draft_reused=session.draft.reused)
+                                            temporary=req['draft'], interactive=True)
+                result = dict(size=size, captured=token, created=session.created, reused=session.reused)
             except Exception as exc:
                 traceback.print_exc()
                 session.reset()

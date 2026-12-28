@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bpy
 import numpy as np
@@ -115,6 +115,94 @@ def scheduling():
     print('PASS coalescing, active photo priority, busy and modal deferral, delayed downshift')
 
 
+def interrupted_decode(directory):
+    scene = SimpleNamespace(session_uid=12)
+    a, b = (SimpleNamespace(uid=uid, scene=scene, decode_key=uid, image=SimpleNamespace(size=(1600, 1000)))
+            for uid in ('a', 'b'))
+    output = directory / 'native.exr'
+    request = dict(output=str(output), mode='preview', settings={})
+    process, scratch = Mock(), Mock()
+    process.poll.return_value = None
+    with (patch.object(engine, 'bpy', SimpleNamespace(app=SimpleNamespace(background=False))),
+          patch.object(engine, '_worker', None), patch.object(engine, '_failure', None),
+          patch.object(engine, '_intent', None), patch.object(engine, '_swap', None),
+          patch.object(engine, '_visible', return_value=b), patch.object(engine, '_modal', return_value=False),
+          patch.object(engine, 'source_edge', return_value=3200), patch.object(engine, 'bound_limit', return_value=1600),
+          patch.object(engine.preview_view, 'capture_views', return_value=[SimpleNamespace(zoom=2.)]),
+          patch.object(engine.preview_guard, 'busy', return_value=False),
+          patch.object(engine.viewport_tile, 'clear'), patch.object(jobs, 'redraw'),
+          patch.object(jobs, '_start', return_value=(process, scratch)) as launch,
+          patch.object(jobs, '_wake_scheduler'), patch.object(jobs, '_terminate_worker') as terminate,
+          patch.object(jobs, 'export_running', return_value=False) as exporting,
+          patch.object(jobs, '_worker_error', return_value='failed') as failure,
+          patch.object(engine, '_refine') as refine):
+        engine.request_actual_pixels(a)
+        engine._worker = engine._start_decode(a.uid, request, engine._due)
+        path = Path(launch.call_args.args[0]['output'])
+        assert path.parent.parent == directory and path != output and request['output'] == str(output)
+        path.with_name('.partial.exr').write_bytes(b'unfinished')
+        engine.selecting(a)
+        process.kill.assert_not_called()
+        engine.selecting(b)
+        engine.selecting(a)
+        engine.selecting(b)
+        process.kill.assert_called_once()
+        process.wait.assert_not_called()
+        terminate.assert_not_called()
+        engine.request_actual_pixels(b)
+        engine._update(engine._due, True)
+        assert engine.running() and path.parent.exists()
+        refine.assert_not_called()
+        process.returncode = process.poll.return_value = -9
+        engine._update(engine._due, True)
+        refine.assert_called_once()
+        assert refine.call_args.args[:2] == (b, 0)
+        assert not engine.running() and not path.parent.exists() and not output.exists()
+        scratch.cleanup.assert_called_once()
+        failure.assert_not_called()
+        assert engine._failure is None
+
+        # A failure before a new same-photo request must not delay that
+        # request either. A genuine current failure still gets a backoff.
+        engine._worker = engine._start_decode(b.uid, request, 2.)
+        b.decode_key = 'new'
+        engine.request_actual_pixels(b)
+        assert engine._poll(3.)
+        failure.assert_not_called()
+        engine._worker = engine._start_decode(b.uid, request, 4.)
+        with patch('builtins.print') as report:
+            engine.tick(True)
+            report.assert_called_once()
+        failure.assert_called_once()
+        assert engine._failure[0] == engine._intent
+
+        # Export takes priority and may publish its own cache before this
+        # cancelled decoder acknowledges the request to exit.
+        process.poll.return_value = None
+        engine._worker = engine._start_decode(b.uid, request, 5.)
+        path = Path(launch.call_args.args[0]['output'])
+        path.write_bytes(b'preview')
+        output.write_bytes(b'export')
+        exporting.return_value = True
+        engine._update(6., True)
+        assert process.kill.call_count == 2 and engine.running()
+        process.returncode = process.poll.return_value = 0
+        engine._update(7., True)
+        assert output.read_bytes() == b'export' and not path.parent.exists()
+        assert not engine.running()
+        refine.assert_called_once()
+
+        process.poll.return_value = None
+        engine._worker = engine._start_decode(b.uid, request, 8.)
+        path = Path(launch.call_args.args[0]['output'])
+        engine.stop([a.uid])
+        assert engine.running()
+        engine.stop([b.uid])
+        terminate.assert_called_once_with(process)
+        assert not engine.running() and not path.parent.exists()
+    print('PASS superseded refinement, delayed cancellation, failure ownership, export and teardown')
+
+
 def decodes(directory):
     path = directory / 'sample.jpg'
     with closing(oiio.ImageOutput.create(str(path))) as writer:
@@ -137,7 +225,16 @@ def decodes(directory):
         requests = [catalog.request(photo, 'preview', n, preview_limit=limit) for n in (None, node)]
         assert requests[0]['key'] != requests[1]['key']
         assert (requests[0]['key'] == full['key']) == (limit == 0)
-        worker.process_image(requests[0])
+        if limit:
+            worker.process_image(requests[0])
+        else:
+            # End-to-end check of private EXR staging in the bundled decoder.
+            engine._worker = engine._start_decode(photo.uid, requests[0], 0.)
+            staging = Path(engine._worker.staging.name)
+            engine._worker.process.wait(timeout=30)
+            assert not Path(requests[0]['output']).exists()
+            assert engine._poll(1.) and not staging.exists()
+            assert Path(requests[0]['output']).is_file()
         # A missing variant must leave the Reader and its previous WB untouched.
         previous = photo.decode_key
         with patch.object(jobs, '_start', side_effect=OSError('no decoder')):
@@ -215,6 +312,7 @@ def recall(directory):
 policy()
 scheduling()
 with TemporaryDirectory() as temp, patch.object(catalog, 'cache_dir', return_value=Path(temp)):
+    interrupted_decode(Path(temp))
     decodes(Path(temp))
     dng_cache(Path(temp))
     recall(Path(temp))

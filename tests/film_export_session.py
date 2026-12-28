@@ -137,9 +137,9 @@ def exercise(node):
     assert not session.handle.value and engine._batch.get() is None
     # A capture failure can abandon the prepared renderer before the first frame.
     with engine.preview_session() as preview:
-        preview.draft.prepare(preview=True)
+        preview.prepare(preview=True)
         preview.reset()
-        assert not preview.draft.handle.value and preview.draft._preparing is None
+        assert not preview.handle.value and preview._preparing is None
     with patch.object(lib, 'photo_film_batch_prepare', return_value=None):
         with engine.export_session() as fallback:
             fallback.prepare()

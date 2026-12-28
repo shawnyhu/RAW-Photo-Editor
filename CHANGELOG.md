@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0-beta.13 — 2026-12-28
+
+- Reuse Film Simulation pipelines when switching between Fit, 1:1, a pan and the settled view. Keep full float precision and use faster lossless compression for interactive Film previews.
+- Cancel obsolete detail decodes on photo changes and export. A previous photo's decoder error no longer delays refinement of the current one.
+
 ## 1.5.0-beta.12 — 2026-12-28
 
 - Keep local detail available when you zoom while the first Film preview is still rendering on a slower device. Only the matching live scan can extend the wait.

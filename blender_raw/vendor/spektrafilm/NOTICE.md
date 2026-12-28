@@ -50,6 +50,12 @@ On December 24, 2026, RAW Photo Editor added the separate
 An isolated preview worker may reuse compiled pipelines between recipes for the
 same size and frame. Export sessions retain their original recipe checks.
 
+On December 28, 2026, RAW Photo Editor extended interactive reuse in
+`photo_bridge.mm` to previews of different sizes within one frame.
+Both backends release transient storage after synchronous readback.
+`metal_pipelines.py` clears dimension-dependent Gaussian filters on resize.
+Errors discard the renderer. Export size, frame and recipe checks remain in force.
+
 On December 26, 2026, RAW Photo Editor corrected RGB grain lookup and
 particle area calibration for 23 film profiles with channel-first emulsion
 tables. Both builds apply `grain-layout.patch` and run `grain_layout.py`

@@ -111,7 +111,7 @@ def plan(recipe, size, center, span):
     # long edge. Compensate the two spatial controls, leaving geometry,
     # full-photo metering and the original export recipe untouched.
     local = deepcopy(recipe)
-    local['_draft'] = True  # Separate native session, no 640px slider resize.
+    local['_draft'] = True  # Transient display only, no 640px slider resize.
     if grain:
         # The native grain pass uses global pixel centers and pitch for
         # every spatial pass. EXR scanlines start at the top of the photo.

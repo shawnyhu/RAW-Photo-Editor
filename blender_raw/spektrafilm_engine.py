@@ -142,11 +142,11 @@ _batch = ContextVar("film_render_batch", default=None)
 
 
 class _Batch:
-    """A lazy renderer, optionally paired with a separate interactive draft."""
+    """One serial worker owns one renderer. Export has stricter reuse rules."""
     def __init__(self):
         self.handle = ct.c_void_p()
         self.created = self.reused = 0
-        self.draft = None
+        self.preview = False
         self._preparing = None
 
     def prepare(self, *, preview=False):
@@ -175,8 +175,6 @@ class _Batch:
 
     def reset(self):
         self.finish_prepare()
-        if self.draft is not None:
-            self.draft.reset()
         if self.handle.value:
             _library().photo_film_batch_end(self.handle)
             self.handle.value = None
@@ -196,9 +194,9 @@ def export_session():
 
 @contextmanager
 def preview_session():
-    """Isolated worker only. Keep separate renderers for draft and settled sizes."""
+    """Reuse pipelines across Fit, detail, drafts and the settled preview."""
     with export_session() as batch:
-        batch.draft = _Batch()
+        batch.preview = True
         yield batch
 
 
@@ -393,7 +391,7 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
         raise ValueError("Expected a contiguous float32 RGBA buffer")
     batch = _batch.get()
     if _tile is not None:
-        if not (_draft and batch and batch.draft and grain and grain_model == 1):
+        if not (_draft and batch and batch.preview and grain and grain_model == 1):
             raise ValueError("Film crops are restricted to Production grain in the preview worker")
         if len(_tile) != 4 or not all(type(n) is int for n in _tile):
             raise ValueError("Expected full frame dimensions and a top-left crop origin")
@@ -445,15 +443,13 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
     if batch is None:
         status = _library().photo_film_render_parameters(*args)
     else:
-        if batch.draft is not None:
+        if batch.preview:
             fn = _library().photo_film_render_preview
             if _tile is not None:
                 fn = getattr(_library(), "photo_film_render_detail", None)
                 if fn is None:
                     raise RuntimeError("Restart Blender to enable grain in local previews")
                 args = (*args, (ct.c_int32 * 4)(*_tile))
-            if _draft:
-                batch = batch.draft
         else:
             fn = _library().photo_film_render_batch
         batch.finish_prepare()

@@ -228,9 +228,10 @@ with TemporaryDirectory() as scratch:
         assert not engine.backend_error(), engine.backend_error()
         with engine.preview_session() as session:
             compare(Path(scratch), native=True)
-            assert session.created == session.draft.created == session.draft.reused == 1
+            assert session.created == 1 and session.reused == 2
             grain_parity(Path(scratch))
+            assert session.created == 1 and session.reused == 8
         with engine.export_session(), np.testing.assert_raises(ValueError):
             engine.render_rgba(np.ones((16, 16, 4), np.float32), grain=True, grain_model=1,
                                _draft=True, _tile=(128, 128, 0, 0))
-print('PASS full-EV Film detail, independent draft, linear RGBA and edge parity', flush=True)
+print('PASS full-EV Film detail, shared preview pipeline, linear RGBA and edge parity', flush=True)

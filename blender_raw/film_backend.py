@@ -154,7 +154,7 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
 
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
-            released_pixels=0):
+            released_pixels=0, interactive=False):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft)
     height, width, count = pixels.shape
@@ -169,7 +169,9 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
 
     spec = oiio.ImageSpec(width, height, count, oiio.FLOAT)
     spec.attribute("oiio:ColorSpace", "Linear Rec.709")
-    spec.attribute("compression", "none" if temporary else "zip")
+    # Keep all float channels. Spend less CPU on lossless compression of the
+    # interactive EXR that the active Viewer is waiting to read back.
+    spec.attribute("compression", "none" if temporary else "zip:1" if interactive else "zip")
     writer = oiio.ImageOutput.create(str(destination))
     if writer is None or not writer.open(str(destination), spec):
         raise OSError(f"Cannot open film output: {writer.geterror() if writer else oiio.geterror()}")

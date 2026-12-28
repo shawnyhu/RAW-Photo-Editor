@@ -1,3 +1,9 @@
+2026-12-28 — RAW Photo Editor interactive preview reuse
+
+Keep one native renderer in the serial preview worker across Fit, local
+detail, draft and full preview sizes. Reset the Metal Gaussian filter
+cache when the image dimensions change. Preserve export session rules.
+
 2026-12-28 — RAW Photo Editor viewport grain
 
 Add a preview-only crop entry point on Metal and Vulkan. Keep film pitch

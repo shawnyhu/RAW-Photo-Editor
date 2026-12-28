@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 
 import bpy
@@ -29,6 +30,8 @@ def selecting(photo):
     global _swap, _intent, _failure
     if bpy.app.background:
         return
+    if _worker and _worker.uid != photo.uid:
+        _worker.cancel()
     viewport_tile.clear()
     if _swap and (not photo.scene or _swap[0] != photo.scene.session_uid or edited_preview.fitting(photo.scene)):
         _swap = None
@@ -88,6 +91,42 @@ class _Decode:
     process: object
     folder: object
     started: float
+    intent: tuple | None
+    staging: TemporaryDirectory
+    destination: Path
+    cancelled: bool = False
+
+    def cancel(self):
+        # Keep the slot until poll confirms exit. In particular, an A-B-A
+        # sequence must not adopt a partial result or start a third decoder.
+        if not self.cancelled:
+            self.cancelled = True
+            if self.process.poll() is None:
+                try:
+                    self.process.kill()
+                except ProcessLookupError:
+                    pass
+
+    def cleanup(self):
+        try:
+            self.folder.cleanup()
+        finally:
+            self.staging.cleanup()
+
+
+def _start_decode(uid, req, now):
+    from . import jobs
+    # The decoder writes a unique temporary EXR beside its output. Keep both
+    # in a private directory on the cache volume so cancellation can remove
+    # partial files without touching a simultaneous export of the same key.
+    destination = Path(req['output'])
+    staging = TemporaryDirectory(prefix='.refine-', dir=destination.parent)
+    try:
+        process, folder = jobs._start(dict(req, output=str(Path(staging.name) / 'preview.exr')))
+    except Exception:
+        staging.cleanup()
+        raise
+    return _Decode(uid, process, folder, now, _intent, staging, destination)
 
 
 _worker = None
@@ -135,8 +174,7 @@ def _refine(photo, limit, views, now):
             requests.append((node, catalog.request(photo, 'preview', node, preview_limit=limit)))
     for node, req in requests:
         if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req, node):
-            process, folder = jobs._start(req)
-            _worker = _Decode(photo.uid, process, folder, now)
+            _worker = _start_decode(photo.uid, req, now)
             if not limit and node is None and views:
                 viewport_tile.prepare(scene, views, source_edge(photo))
             jobs.redraw()
@@ -165,15 +203,22 @@ def _poll(now):
     from . import jobs
     work = _worker
     if work.process.poll() is None:
-        if now - work.started < 120:
-            return False
-        jobs._terminate_worker(work.process)
+        if now - work.started >= 120:
+            try:
+                work.process.kill()
+            except ProcessLookupError:
+                pass
+        return False
     _worker = None
     try:
-        if work.process.returncode:
-            raise RuntimeError(jobs._worker_error(work.folder))
+        if not work.cancelled:
+            if work.process.returncode:
+                if work.intent == _intent:
+                    raise RuntimeError(jobs._worker_error(work.folder))
+            elif not work.destination.is_file():
+                (Path(work.staging.name) / 'preview.exr').replace(work.destination)
     finally:
-        work.folder.cleanup()
+        work.cleanup()
     return True
 
 
@@ -181,6 +226,8 @@ def _update(now, can_start):
     global _intent, _due, _swap, _failure
     from . import film_preview, jobs
     if _worker:
+        if jobs.export_running():
+            _worker.cancel()
         if not _poll(now):
             return .05
         jobs.redraw()
@@ -254,6 +301,8 @@ def tick(can_start):
 @persistent
 def reset(*_args):
     global _swap, _intent, _failure
+    if _worker:
+        _worker.cancel()
     viewport_tile.clear()
     _swap = _intent = _failure = None
 
@@ -273,7 +322,7 @@ def stop(uids=None):
         work, _worker = _worker, None
         if work.process.poll() is None:
             jobs._terminate_worker(work.process)
-        work.folder.cleanup()
+        work.cleanup()
 
 
 def running():

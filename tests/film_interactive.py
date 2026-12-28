@@ -138,32 +138,32 @@ def worker_check(folder, source, scene, film, exposure):
     compare(captured)
     with patch.object(preview, '_snapshot', side_effect=AssertionError('Re-captured unchanged input')):
         film_node.apply_stock_defaults(film, 'kodak_portra_800')
-        assert scan(draft=True)['draft_created'] == 1
-        assert scan(draft=True)['draft_reused'] == 1
-        assert scan()['reused'] == 1
+        assert scan(draft=True)['reused'] == 1
+        assert scan(draft=True)['reused'] == 2
+        assert scan()['reused'] == 3
         compare(captured)
     before = read(captured)
     exposure.inputs['Exposure'].default_value = 1.
-    assert scan()['reused'] == 2
+    assert scan()['reused'] == 4
     np.testing.assert_allclose(read(captured)[..., :3], before[..., :3] * 2, atol=1e-5)
     compare(captured)
     film_node.apply_stock_defaults(film, 'ilford_hp5_plus')
-    assert scan(direct=(source, 1.))['reused'] == 3
+    assert scan(direct=(source, 1.))['reused'] == 5
     compare(source, 1.)
     small = folder / 'small.exr'
     with closing(oiio.ImageOutput.create(str(small))) as out:
         assert out.open(str(small), oiio.ImageSpec(128, 96, 4, oiio.FLOAT))
         assert out.write_image(read(source)[:96, :128].copy())
-    assert scan(direct=(small, .125))['created'] == 2
+    assert scan(direct=(small, .125))['reused'] == 6
     compare(small, .125)
     assert preview._session is session
     scan(direct=(folder / 'missing.exr', 0.), fail=True)
-    assert scan(direct=(source, .25))['created'] == 3
+    assert scan(direct=(source, .25))['created'] == 2
     compare(source, .25)
     assert preview._session is session
     preview._stop()
     assert session.process.poll() is not None and not session.folder.exists()
-    print('PASS native preview process reuse, separate draft, new recipe, EV and error recovery', flush=True)
+    print('PASS native preview pipeline reuse, draft, new size, recipe, EV and error recovery', flush=True)
 
 
 def run(folder, real):
