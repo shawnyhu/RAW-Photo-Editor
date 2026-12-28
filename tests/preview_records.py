@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check paired beta.11+ preview records without Blender or private originals.
 
-Run python tests/preview_records.py 1.5.0-beta.16 [path/to/candidate.zip].
+Run python tests/preview_records.py 1.5.0-beta.17 [path/to/candidate.zip].
 This checks the integrity of the recorded comparison, not the binaries' behavior.
 """
 import csv
@@ -78,6 +78,44 @@ def check_browse(browse, pinned, resize_suite):
                     assert float(r['first_s']) <= float(r['aligned_s']) <= float(r['settled_s'])
 
 
+def check_pinned(records, checks):
+    expected = {(r['job'], r['test'], r['profile']) for r in checks
+                if r['result'] == '0' and 'pinned' in r['test']}
+    assert expected == {(r['job'], r['test'], r['version']) for r in records}
+    for identity in expected:
+        rows = [r for r in records if (r['job'], r['test'], r['version']) == identity]
+        assert [int(r['round']) for r in rows] == list(range(1, 7))
+        for i, r in enumerate(rows):
+            assert r['photo'] == ('blue.jpg' if i % 2 == 0 else 'red.jpg')
+            assert 0 < float(r['first_s']) <= float(r['aligned_s']) <= float(r['settled_s'])
+            assert 0 <= float(r['center_error_px']) < 1
+
+
+def check_pan_trace(records, checks):
+    measured = {(r['job'], r['test'], r['version']) for r in records}
+    expected = {(r['job'], r['test'], r['profile']) for r in checks
+                if r['result'] == '0' and 'trace' in r['test']}
+    assert measured == expected and len(measured) == len(records) > 0
+    for r in records:
+        assert 0 <= float(r['sent_s']) <= float(r['first_worker_s']) < float(r['first_loaded_s'])
+        # The draw time is rounded to milliseconds. The parent and child
+        # report absolute event times to the nearest tenth of a millisecond.
+        assert float(r['first_loaded_s']) <= float(r['first_drawn_s']) + .001
+        assert float(r['first_drawn_s']) <= float(r['moved_s']) + .001
+        assert float(r['first_worker_ms']) >= float(r['first_native_ms']) > 0
+        assert min(float(r[k]) for k in ('pan_paint_s', 'return_paint_s')) > 0
+        if r['pan_source'] == 'viewer':
+            continue
+        assert r['pan_source'] == 'tile' and r['pan_worker'] in ('shared', 'secondary')
+        assert float(r['pan_worker_ms']) >= float(r['pan_native_ms']) > 0
+        assert float(r['moved_s']) <= float(r['pan_worker_s']) < float(r['pan_loaded_s'])
+        elapsed = float(r['pan_paint_s']) + float(r['moved_s']) - float(r['pan_loaded_s'])
+        assert abs(elapsed * 1000 - float(r['load_to_draw_ms'])) < .01
+        assert elapsed >= -.0002
+        submitted = float(r['offer_s']) - float(r['moved_s'])
+        assert abs(submitted * 1000 - float(r['move_to_offer_ms'])) < .01
+
+
 def verify(candidate, archive=None):
     root = Path(__file__).resolve().parents[1] / 'docs' / 'benchmarks'
 
@@ -87,8 +125,14 @@ def verify(candidate, archive=None):
 
     checks = read('checks')
     successful = {(r['job'], r['platform'], r['profile']) for r in checks if r['result'] == '0'}
-    bounds_only = candidate in {'1.5.0-beta.14', '1.5.0-beta.15', '1.5.0-beta.16'}
+    pan_timing = candidate == '1.5.0-beta.17'
+    bounds_only = pan_timing or candidate in {'1.5.0-beta.14', '1.5.0-beta.15', '1.5.0-beta.16'}
     data = {name: read(name) for name in ('preview', 'six-node')}
+    if pan_timing:
+        data['pan-trace'] = read('pan-trace')
+        check_pan_trace(data['pan-trace'], checks)
+        data['pinned'] = read('pinned')
+        check_pinned(data['pinned'], checks)
     if not bounds_only:
         data.update({name: read(name) for name in ('trace', 'browse')})
     resize_suite = any(r['test'] == 'film_preview_session' for r in checks)
@@ -122,11 +166,13 @@ def verify(candidate, archive=None):
             assert ref == support_map[candidate, 'default', setting]
             assert (ref == support_map[baseline, 'default', setting]) == (setting == 'standard')
     if bounds_only:
-        assert baseline == '1.5.0-beta.13'
+        assert baseline == ('1.5.0-beta.16' if pan_timing else '1.5.0-beta.13')
         for job in {r['job'] for r in data['preview']}:
             runs = sorted((r for r in data['preview'] if r['job'] == job), key=lambda r: int(r['process']))
-            a, b, c, d = [r['version'] for r in runs]
+            versions = [r['version'] for r in runs]
+            a, b, c, d = versions[:4]
             assert a == d and b == c and a != b
+            assert versions[4:] == ([b, a, a, b] if pan_timing and runs[0]['platform'].startswith('macOS') else [])
     if resize_suite:
         check_mixed(data['mixed'], baseline, candidate)
     if 'detail' in data:
@@ -142,11 +188,18 @@ def verify(candidate, archive=None):
             def rows(name):
                 return [r for r in data[name] if r['platform'] == platform and r['version'] == version]
 
-            cases = [('Production', 'pan_new_s')]
+            if pan_timing:
+                assert rows('pan-trace')
+                if version == candidate:
+                    required = {'focus_zoom_ui', 'viewport_queue', 'adaptive_preview_ui-pinned',
+                                'adaptive_preview_ui-rapid', 'adaptive_preview_ui-cache', 'preview_crash_stress-stress'}
+                    assert required <= {r['test'] for r in checks if r['platform'] == platform
+                                        and r['profile'] == version and r['result'] == '0'}
+            cases = [('Production', 'pan_paint_s' if pan_timing else 'pan_new_s')]
             if bounds_only:
-                count = 4 if platform.startswith('Windows') else 2
+                count = 4 if pan_timing or platform.startswith('Windows') else 2
                 assert len(rows('preview')) == count
-                assert len({r['job'] for r in rows('preview')}) == count // 2
+                assert len({r['job'] for r in rows('preview')}) == (2 if platform.startswith('Windows') else 1)
             else:
                 count = 2
                 assert len(rows('trace')) == 1 and len(rows('preview')) == 4
@@ -160,8 +213,14 @@ def verify(candidate, archive=None):
                     if bounds_only:
                         assert min(float(r[k]) for k in ('pan_new_s', 'pan_back_s')) > 0
                         assert r['pan_source'] in ('tile', 'viewer') and r['return_source'] in ('tile', 'viewer')
-                print(platform, version, grain, *(f'{k} {median(float(r[k]) for r in batch):.4f}'
-                                                for k in ('tile_drawn_s', metric, 'full_settled_s')))
+                    if pan_timing:
+                        assert 0 < float(r['pan_paint_s']) <= float(r['pan_new_s']) + .0001
+                        assert 0 < float(r['return_paint_s']) <= float(r['pan_back_s']) + .0001
+                fields = ['tile_drawn_s', metric]
+                if pan_timing:
+                    fields.append('return_paint_s')
+                fields.append('full_settled_s')
+                print(platform, version, grain, *(f'{k} {median(float(r[k]) for r in batch):.4f}' for k in fields))
 
             if resize_suite and version == candidate:
                 check_geometry(rows('geometry'))

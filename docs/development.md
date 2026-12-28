@@ -174,6 +174,10 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 单独运行 `viewer_keep_focus_ui.py` 检查侧栏、跳过照片、不同尺寸、反射和纵横画幅。用 `--early-zoom` 观察首次适屏时的放大，记录触发时的 Film 状态。用 `--trace-pan` 把解码完成、绑定、发出图块请求、主线程发现文件及其上传显示分开。带探针的时间用来定位等待，不合并到正常速度对照。
 
+从 beta.17 的测试脚本开始，`PAN_PAINT` 在目标中心误差小于 3 个原图像素、上传的纹理覆盖取样区、帧缓冲能分辨两像素条纹时计时。`PAN_GRAIN` 仍记录测试定时器恢复后的时间。两者都从执行平移命令后算起，`0` 是平移到新区，`1` 是返回。若整幅合成先到，`source viewer` 表示改用 Viewer 像素检查，无法推断实际屏幕绘制时刻。
+
+`--trace-pan` 还会让测试子进程通过 `tests/trace_pan_worker.py` 运行已安装的入口。父子进程共用单调时钟。`PAN_TRACE` 后第一列为相对放大操作的秒数。`worker` 行记录调用开始时间及该调用持续的毫秒数。`_detail` 包含 `_read_window`、`render_rgba` 和处理后写盘等操作，部分耗时重叠。`render_rgba` 包含原生调用及等待，不能当作纯 GPU 时间。测试探针随源码分发，日常预览不启用。
+
 若要定位切图等待，在上面的 `-P tests/adaptive_preview_ui.py` 前加 `-P tests/switch_probe.py`，末尾选择 `--pinned` 或 `--browse`。同时保存标准错误流。每次进入 `gallery._activate` 时重新计时。`SWITCH_PROBE` 行给出主线程调用的开始偏移和耗时，单位均为毫秒。嵌套调用会重复计入时间，不能相加。合成结束回调、恢复查焦位置、缩略图读回和屏幕上实际显示的时间应分别查看。
 
 可用自有的大尺寸原片复测实际画幅。第一条命令在后台比较旧、新颗粒边距，临时目录需要能容纳全幅浮点 EXR。第二条命令在窗口核对定点查焦，最后两个参数为已知的实际显影宽、高。请使用横向照片，避免在日志或仓库内提交私人照片。
@@ -196,11 +200,14 @@ blender -b --offline-mode --python-exit-code 1 -P tests/film_mixed_batch.py -- -
 
 用 `PREVIEW_GEOMETRY` 检查同一帧复用、换帧重建和独立渲染的浮点结果。EXR 用例可加 `-- /path/to/rgba.exr`，隔离测量已处理图像的读写和字节数。`--compare-preview` 对同一 Film 输入先做一次独立的预览渲染，再继续原有导出。核对 `PREVIEW_MIXED` 和 `MIXED_BATCH_ITEM` 的浮点摘要及保护模式。此项会改变设备负载，正常导出测速须另跑。
 
+用 `blender -b --offline-mode --python-exit-code 1 -P tests/film_window_read.py` 单独复测显影 EXR 的图块读取。默认使用平滑渐变和随机浮点数据。追加 `-- /path/to/file.jpg /path/to/file.arw` 可对比自有原片，显影后的尺寸至少为 2048×1536。每张图取 10 处矩形，每处交错运行已安装的读取逻辑和按 ZIP 块对齐的四种批次，检查浮点位模式一致。计时包含打开和关闭文件，不包含生成测试文件、Film 渲染或图像上传。该实验不修改扩展行为。
+
 用以下命令可在普通 Python 环境复核已提交的两平台对照表。安装包路径为可选参数。脚本校验版本与安装包摘要、按键顺序、预览时间先后、焦点漂移、相同平台和输入的胶片浮点、最终 JPEG 解码像素及人像蒙版摘要。它会列出有警告的测试，并在记录存在失败时退出非零。例如 beta.11 会报告 Windows 提前放大的失败。复核记录不能代替重新运行 Blender。
 
 ```sh
 python tests/preview_records.py 1.5.0-beta.13 dist/raw_photo_editor-1.5.0-beta.13.zip
 python tests/preview_records.py 1.5.0-beta.16 dist/raw_photo_editor-1.5.0-beta.16.zip
+python tests/preview_records.py 1.5.0-beta.17 dist/raw_photo_editor-1.5.0-beta.17.zip
 ```
 
 #### Windows 颗粒与分块接缝
