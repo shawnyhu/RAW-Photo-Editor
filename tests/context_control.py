@@ -4,8 +4,10 @@
 blender --factory-startup --offline-mode --enable-event-simulate \
     --python-exit-code 1 --python tests/context_control.py -- /tmp/custom.ok
 Repeat with a fresh marker and --native after it. The only graph difference is
-the type of each pass-through group. Capture stderr separately from the marker.
-A pass means the Viewer completed, not that no context warnings were logged.
+the type of each pass-through group.
+Add --overlap to either variant for repeated main-thread operator polls
+during composition. Capture stderr separately from the marker and count
+warnings even if Blender exits normally.
 """
 from _thread import get_ident
 from collections import Counter
@@ -18,7 +20,8 @@ import traceback
 import bpy
 
 args = sys.argv[sys.argv.index('--') + 1:]
-assert args[1:] in ([], ['--native'])
+assert set(args[1:]) <= {'--native', '--overlap'}
+overlap = '--overlap' in args
 marker = Path(args[0])
 assert not marker.exists() and not bpy.app.background
 assert '--factory-startup' in sys.argv
@@ -39,6 +42,20 @@ class ContextProbeGroup(bpy.types.CompositorNodeCustomGroup):
         return tree.bl_idname == 'CompositorNodeTree'
 
 
+class WM_OT_context_control(bpy.types.Operator):
+    """Exercise Blender's C to Python callback entry on the main thread."""
+    bl_idname = "wm.context_control"
+    bl_label = "Context Control"
+
+    @classmethod
+    def poll(cls, context):
+        counts['operator_polls'] += 1
+        return get_ident() == main
+
+    def execute(self, context):
+        return {'FINISHED'}
+
+
 def group(name):
     tree = bpy.data.node_groups.new(name, 'CompositorNodeTree')
     for direction in ('INPUT', 'OUTPUT'):
@@ -52,6 +69,9 @@ def draw(self, context):
     # Model repeated RNA callbacks while the native panel is being drawn.
     for _ in range(128):
         assert context.scene.context_probe == 42
+    if overlap:
+        for _ in range(512):
+            assert bpy.ops.wm.context_control.poll()
     counts['header_draws'] += 1
 
 
@@ -70,6 +90,8 @@ def test():
     scene.render.resolution_percentage = 100
     scene.render.use_compositing = True
     bpy.utils.register_class(ContextProbeGroup)
+    if overlap:
+        bpy.utils.register_class(WM_OT_context_control)
     inner, source, target = group('Pass-through')
     inner.links.new(source, target)
     tree, _, output = group('Control')
@@ -85,28 +107,43 @@ def test():
     tree.links.new(source, output)
     scratch = bpy.data.node_groups.new('Viewer initialization', 'CompositorNodeTree')
     scratch.nodes.new('CompositorNodeViewer')
-    viewer = next(i for i in bpy.data.images if i.type == 'COMPOSITING')
+    per_scene = hasattr(scene, 'viewer_image')
+    viewer = scene.viewer_image if per_scene else next(i for i in bpy.data.images if i.type == 'COMPOSITING')
     area = next(a for a in window.screen.areas if a.type == 'VIEW_3D')
     area.type = 'IMAGE_EDITOR'
-    area.spaces.active.image = viewer
+    if per_scene:
+        area.ui_type = 'RENDER_VIEWER'
+    else:
+        area.spaces.active.image = viewer
     bpy.types.Scene.context_probe = bpy.props.IntProperty(get=lambda self: 42)
     bpy.types.IMAGE_HT_header.append(draw)
     bpy.app.handlers.composite_post.append(completed)
     effect = scene.compositor_effects.new('Control')
     effect.node_group = tree
+    if per_scene:
+        area.spaces.active.render_stage = 'COMPOSITOR'
+        area.spaces.active.render_display_compositor = 'ACTIVE_VIEWER'
     deadline = monotonic() + 120
-    for turn in range(36):
+    for turn in range(96 if overlap else 36):
         before = counts['completed']
         scene.compositor_effects.active = effect
         area.tag_redraw()
         while counts['completed'] <= before or bpy.app.is_job_running('COMPOSITE'):
             assert monotonic() < deadline, (turn, counts)
+            if overlap and bpy.app.is_job_running('COMPOSITE'):
+                # Simulate the repeated operator polls in a busy UI. Only
+                # inspect state here. Never modify the running compositor.
+                for _ in range(512):
+                    assert bpy.ops.wm.context_control.poll()
             yield
         assert viewer.has_data and tuple(viewer.size) == (640, 384)
         if turn == 0:
             print('CONTEXT_CONTROL first', node_type, dict(counts), flush=True)
     assert bool(counts['worker_polls']) == (node_type == 'ContextProbeGroup'), counts
     assert counts['header_draws'] > 0, counts
+    if overlap:
+        assert counts['operator_polls'] > 0
+        bpy.utils.unregister_class(WM_OT_context_control)
     bpy.app.handlers.composite_post.remove(completed)
     bpy.types.IMAGE_HT_header.remove(draw)
     del bpy.types.Scene.context_probe
@@ -122,7 +159,7 @@ steps = test()
 def tick():
     try:
         next(steps)
-        return .01
+        return .001 if overlap else .01
     except StopIteration:
         bpy.ops.wm.quit_blender()
     except Exception:

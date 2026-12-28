@@ -142,6 +142,8 @@ blender --factory-startup --offline-mode --enable-event-simulate --python-exit-c
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/context_probe.py -P tests/preview_crash_stress.py -- /path/to/probe.json
 ```
 
+在两个裸宿主命令的标记路径后追加 `--overlap`，可将每次运行增加到 96 次合成，并在绘制界面和轮询合成状态时重复调用测试操作的 `poll`。该脚本只在主线程上访问界面。脚本按宿主能力选择 5.3 的全局 Viewer 或 5.4 Alpha 的场景 Viewer。上游修复前后的比较应同时记录 Blender 构建号、轮询次数与独立进程数。
+
 ### 完整照片工作流的回归测试
 
 在隔离配置中安装扩展，检查控制台中实际调用的版本。将下列命令的 `blender` 换成本机的可执行文件。Windows 托管机需要先按工作流配置 Vulkan。每轮记录相同输入尺寸、首次导出与后续导出的耗时。大图测试使用带 RGB ICC 的 JPEG。程序只计入工作进程从显影至最终 JPEG 保存和元数据写入的时间。
