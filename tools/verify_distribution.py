@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {
     "README.md", "CHANGELOG.md", "LICENSE", ".gitignore", ".gitattributes", "AGENTS.md",
     "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
+    "docs/benchmarks/preview-comparison.md",
+    "docs/benchmarks/1.5.0-beta.7-preview.csv", "docs/benchmarks/1.5.0-beta.7-six-node.csv",
     "docs/benchmarks/1.5.0-beta.6-preview.csv", "docs/benchmarks/1.5.0-beta.6-six-node.csv",
     "docs/benchmarks/1.5.0-beta.5-preview.csv", "docs/benchmarks/1.5.0-beta.5-six-node.csv",
     "docs/benchmarks/1.4.2-beta.1-six-node.csv",

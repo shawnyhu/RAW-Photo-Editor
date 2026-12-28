@@ -145,15 +145,25 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 平移过程中完整扫描可能先于第二块到达。`PAN_GRAIN` 里的 `source viewer` 表示已切到整幅 Viewer，脚本会检查 1:1 缩放、平移中心误差和该处的两像素条纹。`source tile` 表示在绘制后的帧缓冲读到了局部结果。要单独验证第二块与返回缓存，在 `--pan-grain` 后增加 `--hold-full`。该检查会延迟绑定已完成的整幅扫描，强制验证两块真实纹理和第一块的复用。结果只用于功能验证，不能用于性能对比。
 
+1.5.0-beta.7 与 beta.6 比较时，两版都用 `--pan-grain`，保持图卡、颗粒、平移距离一致，另在两个独立安装配置中交换运行顺序。记录 `PAN_WORKER` 和 `PAN_GRAIN`。后者为 `source tile` 时，`shared` 表示首个渲染进程也完成了第二块，`secondary` 表示另启了进程。诊断新版调度时另跑一次 `--pan-grain --trace-pan`。检查 `PAN_TRACE` 中的图块文件年龄、主线程取回、绘制、合成忙碌状态、平移防抖及提交时序。文件年龄依赖系统时钟，其他时间以进入 1:1 为起点，带探针的样本单列。
+
+在启用插件的独立配置中检查方向键、按需检测、编辑遮罩和取消操作。第一条需要全新标记文件，后两条分别检查标准输出中的 `RETOUCH_MASK_UI_PASS` 和 `RETOUCH_STATUS_UI_PASS`。检查窗口退出码及 Python 异常，不能只看进程退出码。
+
+```sh
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/viewer_navigation_ui.py -- /path/to/arrows.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/retouch_mask_ui.py -- --installed
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/retouch_status_ui.py -- --installed
+```
+
 #### 与 Capture One 做同机交互对照
 
-在安装测试版的 Blender 中生成两张可重复使用的 JPEG。目录须尚未创建。省略 `--pan-grain` 可生成与普通放大测试一致的单区域图卡。两款软件都打开同一组文件。
+在安装测试版的 Blender 中生成两张可重复使用的 JPEG。目录须尚未创建。省略 `--pan-grain` 可生成与普通放大测试一致的单区域图卡。用 RAW Photo Editor、Capture One 和 Lightroom 打开同一组文件。按[录屏计时指南](benchmarks/preview-comparison.md)记录首个可辨帧。用装有 FFmpeg 的电脑运行 `python tests/measure_preview.py` 可先验证工具，测试本身不需要这三款软件。
 
 ```sh
 blender -b --offline-mode --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/comparison --charts --pan-grain
 ```
 
-1. 用同一台电脑、显卡、屏幕缩放比例和预览区域尺寸，记下软件版本、硬件加速状态、预览缓存设置以及是否已生成预览。先比较默认显影，另列六节点带颗粒工作负载。两款软件的胶片算法不同，不能直接比较这两种负载的计算效率。
+1. 用同一台电脑、显卡、屏幕缩放比例和预览区域尺寸，记下软件版本、硬件加速状态、预览缓存设置以及是否已生成预览。先比较默认显影，另列六节点带颗粒工作负载。各软件的胶片算法不同，不能直接比较这两种负载的计算效率。
 2. 同帧率录屏，记录输入事件。从适屏双击红图右侧条纹查看 100%，平移到左侧条纹，再回到起点。逐帧记下从输入到条纹可辨的时间、返回是否立即可辨、焦点漂移以及拖动时是否出现空白、颗粒跳动。用相同方式测切到蓝图和返回红图的第一帧，不能把切图前的旧画面计入。
 3. 分开记录第一次与缓存后至少五次结果，交换测试先后次序，报告中位数、最慢一次和录屏时间分辨率。另用同一批高像素 RAW 和实际人像复测。用每个软件自己的完整导出作画质基准。下面的 Blender 上下文探针只用于诊断，计时期间应关闭。
 

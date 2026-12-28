@@ -11,7 +11,7 @@ For development on a new machine, start with the [developer handoff / 开发交�
 ## Workflow
 
 - **Import a mixed selection.** [Photo Gallery](docs/workflow.md#originals-and-adjustments) accepts RAW, JPEG, PNG, TIFF, BMP and WebP files in one batch. **Raw Reader → Raw Developer** handles the input automatically. For Sony α7 V Compressed (HQ) ARW files, choose **LibRaw**.
-- **[Inspect details](docs/workflow.md#viewing-and-checking-focus).** In the beta, double-click a detail to center it at **1:1**. Pan to check focus, then double-click again to fit the photo. Export uses the full development.
+- **[Inspect details](docs/workflow.md#viewing-and-checking-focus).** In the beta, double-click a detail to center it at **1:1**. Pan to check focus, then double-click again to fit the photo. With the sampling tool active, press **Left** or **Right** over the Viewer to step through the filtered selection. Export uses the full development.
 - **Set up a photo in one click.** Choose [Add Scene Effect → Add Photo Workflow](docs/workflow.md#other-effects) to add missing stages and order all six cards on the current photo. Existing settings are preserved.
 - **Meter the scene.** [Smart Exposure](docs/workflow.md#smart-exposure) considers contrast, faces and highlights offline. Use **−1/3**, **0** and **+1/3** under Exposure to fine-tune or reset manual compensation independently.
 - **[Transform the image](docs/workflow.md#transform).** Rotate in 90° steps, flip horizontally or vertically, crop to an aspect ratio and correct perspective with guides or automatic line detection.
