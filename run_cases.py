@@ -67,15 +67,15 @@ for version,archive in [('1.5.0-beta.20','release.zip')]:
     profiles[version]=previous
 for suite in ['normal']:
     candidate,ref='1.5.0-beta.21','1.5.0-beta.20'
-    order=[candidate,ref,ref,candidate]
-    suite_tag='order'
+    order=[ref,candidate,candidate,ref,candidate,ref,ref,candidate]
+    suite_tag='input'
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
-    repeat={'normal':2,'portrait':2,'large24':2 if win else 7,'large33':4}[suite]
+    repeat={'normal':1,'portrait':2,'large24':2 if win else 7,'large33':4}[suite]
     flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
     captures=[]
     for i,version in enumerate(order):
         tag=f'-{suite_tag}-{i}'
-        run(f'jpeg_workflow_render --installed --width {width} --repeat {repeat} --icc --verify-float --resources --check-cleanup'+flags,profiles[version],tag,limit=3600)
+        run(f'jpeg_workflow_render --installed --width {width} --repeat {repeat} --icc --verify-float --trace-film-input --resources --check-cleanup'+flags,profiles[version],tag,limit=3600)
         lines=(out/('jpeg_workflow_render'+tag+'.log')).read_text(errors='replace').splitlines()
         for line in lines:
             if line.startswith('JPEG_WORKFLOW_RESULT '):
@@ -83,7 +83,7 @@ for suite in ['normal']:
                 assert record['version']==version and record['width']==width
                 captures.append(record['runs'])
     assert len(captures)==len(order) and all(len(c)==repeat for c in captures)
-    for k in ['film_sha256','sha256']+(['mask_sha256'] if suite=='portrait' else []):
+    for k in ['film_sha256','sha256','input_sha256','settings_sha256']+(['mask_sha256'] if suite=='portrait' else []):
         groups=[sorted({b[i][k] for b in captures}) for i in range(repeat)]
         print('PARITY',k,groups,flush=True)
         if any(len(g)!=1 for g in groups) or len({g[0] for g in groups})!=(repeat if flags else 1):

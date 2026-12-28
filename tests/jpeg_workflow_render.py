@@ -15,6 +15,8 @@ It requires a real skin mask and compares mask bytes before the film pass.
 --check-cleanup asserts that only the original node groups survive each export.
 Use --resources to log data-block counts and macOS process peak RSS after export.
 Use --trace-setup to measure how much of Film startup still blocks the first render.
+Use --trace-film-input for a separate diagnostic run with the input buffer,
+settings digest and process CPU time across the native call.
 """
 from argparse import ArgumentParser
 from contextlib import closing, nullcontext
@@ -26,7 +28,7 @@ import runpy
 from statistics import median
 import sys
 from tempfile import TemporaryDirectory
-from time import perf_counter
+from time import perf_counter, process_time
 import tomllib
 from unittest.mock import patch
 
@@ -162,6 +164,16 @@ def export(folder, photo, index, batch):
 
     def timed_render(*values, **kwargs):
         nonlocal verify_seconds
+        inspect = getattr(options, 'trace_film_input', False)
+        if inspect:
+            # The native engine can reuse its input. Inspect it before the call.
+            begin_hash = perf_counter()
+            pixels, = values
+            assert pixels.dtype == np.float32 and pixels.flags.c_contiguous and pixels.shape[-1] == 4
+            native['input_sha256'] = hashlib.sha256(pixels).hexdigest()
+            settings = json.dumps(kwargs, sort_keys=True, allow_nan=False).encode()
+            native['settings_sha256'] = hashlib.sha256(settings).hexdigest()
+            verify_seconds += perf_counter() - begin_hash
         start = perf_counter()
         if trace:
             native['before_film'] = _footprint()['footprint']
@@ -180,7 +192,11 @@ def export(folder, photo, index, batch):
         else:
             monitor = nullcontext()
         with monitor:
+            if inspect:
+                cpu_start = process_time()
             result = render(*values, **kwargs)
+            if inspect:
+                native['film_cpu_seconds'] = round(process_time() - cpu_start, 4)
         native['film_seconds'] = round(perf_counter() - start, 4)
         if sys.platform == 'darwin':
             mode = getattr(engine._library(), 'photo_film_last_memory_mode', None)
@@ -300,6 +316,7 @@ if __name__ == '__main__':
     parser.add_argument('--verify-float', action='store_true')
     parser.add_argument('--resources', action='store_true')
     parser.add_argument('--trace-setup', action='store_true')
+    parser.add_argument('--trace-film-input', action='store_true')
     parser.add_argument('--sequence', action='store_true')
     parser.add_argument('--portraits', action='store_true')
     parser.add_argument('--check-cleanup', action='store_true',

@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - os: windows-2025
-            suite: order
+            suite: input
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
