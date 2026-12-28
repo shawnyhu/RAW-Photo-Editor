@@ -429,9 +429,14 @@ def trace_pan(start):
         return result
 
     def submit(*args):
-        mark('request')
+        staged = getattr(tile, 'staged', lambda: False)()
+        original = tile._detail
+        mark('request', 'staged' if len(args) > 2 else 'bound')
         request(*args)
-        mark('sent')
+        if staged and tile._detail is original:
+            mark('adopted')
+        else:
+            mark('sent')
 
     def receive():
         nonlocal previous
@@ -846,6 +851,11 @@ def check(folder):
         elif trace:
             with trace_pan(start):
                 yield from inspect_pans(window, area, region, start, readings, expected)
+                from bl_ext.user_default.raw_photo_editor import viewport_tile
+                deadline = monotonic() + 15.
+                while getattr(viewport_tile, 'staged', lambda: False)():
+                    assert monotonic() < deadline, 'Deferred Reader never resumed'
+                    yield
         elif pan_grain:
             yield from inspect_pans(window, area, region, start, readings, expected)
         after = yield from wait_frame(area, region, red, 'zoom', start, full=True)

@@ -53,6 +53,31 @@ def preparation(folder):
     print('PASS detail preparation in an idle child, matching Fit scan only')
 
 
+def staged_timeout(folder):
+    detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 5., preview_guard.detail_revision)
+    queue._detail = detail
+    assert not queue.wait_for_paint(5.1)
+    detail.staged = (1, folder, (), ())
+    assert queue.wait_for_paint(5.1)
+    assert not queue.wait_for_paint(7.5)  # Hidden image editor.
+    detail.tiles = [queue._Tile((1, 2, 5, 6), folder / 'a.npy', texture=object())]
+    detail.first_paint = 5.4
+    assert queue.wait_for_paint(5.45) and not queue.wait_for_paint(5.6)
+    detail.warm_pan = True
+    assert queue.wait_for_paint(5.9) and not queue.wait_for_paint(7.51)
+    detail.warm_pan = False
+    detail.tiles.append(queue._Tile((6, 2, 9, 6), folder / 'b.npy'))
+    assert queue.wait_for_paint(6.)
+    detail.tiles[-1].texture = object()
+    detail.pan_paint = 6.
+    assert queue.wait_for_paint(6.02) and not queue.wait_for_paint(6.1)
+    preview_guard.invalidate_focus()
+    assert detail.invalidated()
+    queue.during_composite()
+    assert not queue.active()
+    print('PASS staged zoom, warm pan, deadline and grade invalidation while busy')
+
+
 def pan_deadlines(folder):
     detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 1., preview_guard.detail_revision)
     queue._detail = detail
@@ -77,7 +102,10 @@ def pan_deadlines(folder):
             assert not detail.pending
             queue._pan(detail, now)
         assert detail.pending and detail.pending.box[0] < .7*3600 < detail.pending.box[2]
-        assert queue.next_poll(.06) == .06
+        with patch.object(queue.time, 'monotonic', return_value=2.2):
+            assert queue.next_poll(.06) == .016
+        with patch.object(queue.time, 'monotonic', return_value=4.2):
+            assert queue.next_poll(.06) == .06
         assert queue.film_session._take_pan(folder / 'test.slot')['name'] == detail.pending.path.stem
         detail.pending = None
         detail.slot = folder / 'expired.slot'
@@ -386,6 +414,7 @@ def acknowledge(folder):
 with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     assert not queue.active()
     preparation(Path(root))
+    staged_timeout(Path(root))
     pan_deadlines(Path(root))
     acknowledge(Path(root))
     handoff(Path(root))

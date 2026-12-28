@@ -97,9 +97,15 @@ def _display_pixels(pixels, plan, levels):
     if levels:
         rgb = pixels[..., :3]
         if tuple(levels) == levels_math.even_points(levels[0], levels[-1]):
-            rgb -= levels[0]
-            rgb /= levels[-1] - levels[0]
-            np.clip(rgb, 0, 1, out=rgb)
+            # Each RGBA row is contiguous even in the bottom-up cropped
+            # view. Work on complete rows so NumPy can vectorize the three
+            # passes. Borrow R for A during the divide, avoiding overflow
+            # of a synthetic sample in very narrow manual ranges.
+            alpha[:] = pixels[..., 0]
+            pixels -= levels[0]
+            pixels /= levels[-1] - levels[0]
+            np.clip(pixels, 0, 1, out=pixels)
+            alpha.fill(1.)
         else:
             for y in range(0, len(rgb), 128):
                 rgb[y:y+128] = levels_math.map_values(rgb[y:y+128], levels)
@@ -147,8 +153,12 @@ def _detail(folder, req, session):
                 pixels = previous.read_scanlines(0, 0, y, min(end, y + 128), spec.z, 0, 4, oiio.FLOAT)
                 if pixels is None or not (pixels[..., 3] == 1).all():
                     return
-                low = min(low, float(pixels[..., :3].min()))
-                high = max(high, float(pixels[..., :3].max()))
+                # This decoded strip is disposable. Duplicating an RGB
+                # value preserves the extrema and allows contiguous
+                # reductions without treating opaque alpha as white.
+                pixels[..., 3] = pixels[..., 0]
+                low = min(low, float(pixels.min()))
+                high = max(high, float(pixels.max()))
                 del pixels
             bounds = levels_math.auto_points(low, high)
             levels = levels_math.even_points(*bounds) if bounds else None
@@ -205,6 +215,7 @@ def serve(folder, load):
     capture = folder / 'input.exr'
     token = None
     last = time.monotonic()
+    responsive_until = 0.
     with engine.preview_session() as session:
         # Parent normally reaps this worker first. Bound idle lifetime even if
         # the UI crashes or exits without running the extension's unregister.
@@ -220,9 +231,12 @@ def serve(folder, load):
                         # No pixel data or Blender state comes from this hint.
                         # The detail pass joins the same setup before rendering.
                         session.prepare(preview=True)
+                        # Poll faster only while awaiting the hinted zoom.
+                        responsive_until = time.monotonic() + 1.5
                 except OSError:
                     pass
             if detail.is_file():
+                responsive_until = 0.
                 req = json.loads(detail.read_text(encoding='utf-8'))
                 detail.unlink()
                 try:
@@ -233,8 +247,9 @@ def serve(folder, load):
                 last = time.monotonic()
                 full_ready = inbox.is_file()
             if not full_ready:
-                time.sleep(.03)
+                time.sleep(.006 if time.monotonic() < responsive_until else .03)
                 continue
+            responsive_until = 0.
             req = json.loads(inbox.read_text(encoding='utf-8'))
             inbox.unlink()
             work = Path(req['folder'])

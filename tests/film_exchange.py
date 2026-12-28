@@ -25,19 +25,61 @@ def check_decode_release(folder):
                       ('source', 'GENERATED'), ('is_float', False), ('packed_file', object()),
                       ('size', (4000, 4000)), ('use_multiview', True)):
         with patch.object(image, prop, bad):
-            assert not export_memory._release_decode(image)
+            assert not export_memory._release_pixels(image)
     image.get.return_value = 'wrong'
-    assert not export_memory._release_decode(image)
+    assert not export_memory._release_pixels(image)
     image.buffers_free.assert_not_called()
     image.get.return_value = 'owned'
     image.buffers_free.side_effect = lambda: setattr(image, 'has_data', False)
-    assert export_memory._release_decode(image) == 24_000_000
+    assert export_memory._release_pixels(image) == 24_000_000
     image.get.assert_called_with(catalog._CACHE_KEY)
     image.buffers_free.assert_called_once()
     image.has_data = True
     path.unlink()
-    assert not export_memory._release_decode(image)
+    assert not export_memory._release_pixels(image)
     image.buffers_free.assert_called_once()
+
+
+def check_captured_portrait(folder):
+    """Full-size masks may be dropped but must never enlarge the Film budget."""
+    mask_path = folder / 'result.exr'
+    decoded_path = folder / 'decoded.exr'
+    chart = np.arange(89*53*3, dtype=np.float32).reshape(89, 53, 3) / 32768.
+    source = oiio.ImageBuf(chart)
+    assert source.write(str(mask_path), oiio.HALF)
+    assert source.write(str(decoded_path), oiio.FLOAT)
+    decoded = bpy.data.images.load(str(decoded_path), check_existing=False)
+    mask = bpy.data.images.load(str(mask_path), check_existing=False)
+    try:
+        mask.colorspace_settings.name = 'Non-Color'
+        decoded[catalog._CACHE_KEY] = decoded_path.stem
+        images = (decoded, mask)
+        expected = [tuple(im.pixels[:]) for im in images]
+        assert all(im.has_data for im in images)
+        scene, effect = Mock(), Mock()
+        node = Mock()
+        node.node_tree.nodes.get.return_value = Mock(bl_idname='CompositorNodeImage', image=decoded)
+        masks = [(mask, mask_path)]
+        release = export_memory.release_captured_inputs
+        with (patch.object(export_memory.scene_pipeline, 'effects', return_value=[effect]),
+              patch.object(export_memory.native_effects, 'effect_node', return_value=node)):
+            scene.render.engine = 'BLENDER_WORKBENCH'
+            assert not release(scene, masks)
+            scene.render.engine = export_memory._PhotoSource.bl_idname
+            assert not release(scene)  # Small decode without a portrait.
+            assert not export_memory._release_pixels(mask, mask_path=decoded_path)
+            assert all(im.has_data for im in images)
+            assert release(scene, masks) == 89*53
+            assert not any(im.has_data for im in images)
+            assert not release(scene, masks)  # Checking does not fault the buffers in.
+            assert not any(im.has_data for im in images)
+            assert [tuple(im.pixels[:]) for im in images] == expected
+            decoded[catalog._CACHE_KEY] = 'unrelated'
+            assert not release(scene, masks)  # Mask release alone grants no allowance.
+            assert decoded.has_data and not mask.has_data
+    finally:
+        bpy.data.images.remove(mask)
+        bpy.data.images.remove(decoded)
 
 
 def check_metal_resources(folder):
@@ -174,6 +216,8 @@ with TemporaryDirectory() as tmp:
     check_exchange(Path(tmp))
     check_bake(Path(tmp))
     if bpy.app.background:
+        check_captured_portrait(Path(tmp))
+        print('PASS release portrait before Film and exact reload without extending result budget')
         check_private_image(Path(tmp))
         print('PASS private float image orientation, exact HDR pixels and alpha fallback')
 print('PASS private film EXR round trip, opaque, near-opaque, partial, transparent and invalid coverage')

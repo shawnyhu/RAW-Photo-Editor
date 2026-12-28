@@ -383,7 +383,7 @@ def _detach_centered(scene, root, node, stack):
 
 
 def _process(scene, root, node, path, folder, output, *, temporary=False, mode='RENDER',
-             optimize=False, omit_empty=False):
+             optimize=False, omit_empty=False, masks=()):
     direct = direct_raw_input(scene, node, folder, mode)
     if node.bl_idname == retouch_node.TYPE:
         from . import portrait_mask
@@ -400,7 +400,7 @@ def _process(scene, root, node, path, folder, output, *, temporary=False, mode='
     released = 0
     if optimize and temporary and mode == 'RENDER' and sys.platform == 'darwin' and _centered(folder):
         from . import export_memory
-        released = export_memory.release_captured_inputs(scene)
+        released = export_memory.release_captured_inputs(scene, masks)
     return film_backend.process(pixels, output, params, temporary=temporary, memory=optimize,
                                 released_pixels=released)
 
@@ -408,6 +408,7 @@ def _process(scene, root, node, path, folder, output, *, temporary=False, mode='
 @contextmanager
 def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
     with ExitStack() as stack:
+        masks = []
         for index, ((root, node), path) in enumerate(passes.items()):
             work = folder / f'film-{index}'
             work.mkdir()
@@ -415,7 +416,7 @@ def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
             switch = (retouch_node.empty_mask_switch(node)
                       if optimize and node.bl_idname == retouch_node.TYPE else None)
             result = _process(scene, root, node, path, work, output, temporary=True, mode=mode,
-                              optimize=optimize, omit_empty=switch is not None)
+                              optimize=optimize, omit_empty=switch is not None, masks=masks)
             if switch is not None and result is False:
                 _change(stack, switch, 'default_value', False)
                 continue
@@ -424,6 +425,7 @@ def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
             stack.callback(bpy.data.images.remove, image)
             if node.bl_idname == retouch_node.TYPE:
                 retouch_node.configure_image(image, output)
+                masks.append((image, output))
                 edited = None
                 if node.mask_edits:
                     from . import retouch_maps
@@ -432,6 +434,7 @@ def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
                     edited = bpy.data.images.load(str(edit_path), check_existing=False)
                     stack.callback(bpy.data.images.remove, edited)
                     edited.colorspace_settings.name = 'Non-Color'
+                    masks.append((edited, edit_path))
                 stack.callback(retouch_node.apply_result, node, node.node_tree.nodes[retouch_node.CACHE_NODE].image,
                                retouch_node.edited_image(node))
                 retouch_node.apply_result(node, image, edited)

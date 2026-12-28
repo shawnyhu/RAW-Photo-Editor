@@ -170,6 +170,47 @@ def reference(source, output, ev):
         return reader.read_image(format=oiio.FLOAT)[::-1]
 
 
+def display_rows():
+    # The visible rectangle skips padding on both sides and has a negative
+    # row stride. Compare all channels and padding against the RGB-only path.
+    rng = np.random.default_rng(27)
+    plan = dict(size=(357, 205), box=(0, 0, 357, 205))
+    for low, high in ((0., 1.), (.15783, .78364), (-.385, 1.375), (0., 1.2e-38)):
+        pixels = rng.random((209, 399, 4), dtype=np.float32)
+        pixels[..., :3] *= high
+        pixels[::3, ::7, 0] = -0.
+        pixels[..., 3] = 1.
+        expected = pixels.copy()
+        rgb = expected[206:1:-1, 18:375, :3]
+        points = levels_math.even_points(low, high)
+        with np.errstate(over='raise', invalid='raise'):
+            rgb -= low
+            rgb /= high - low
+            np.clip(rgb, 0., 1., out=rgb)
+            with patch.dict(sys.modules, film_tile=film_tile, levels_math=levels_math):
+                assert film_session._display_pixels(pixels[206:1:-1, 18:375], plan, points)
+        np.testing.assert_array_equal(pixels.view('u4'), expected.view('u4'))
+    print('PASS bottom-up linear Levels preserves all RGB and alpha bits and padding', flush=True)
+
+
+def preparation_poll(folder):
+    # An unused prepare hint must not keep the worker polling rapidly.
+    clock = Mock(now=0.)
+    clock.monotonic.side_effect = lambda: clock.now
+    clock.sleep.side_effect = lambda seconds: setattr(clock, 'now', clock.now + seconds)
+    (folder / 'prepare-detail').touch()
+    with (patch.dict(sys.modules, film_backend=film_backend, spektrafilm_engine=engine),
+          patch.object(engine, 'preview_session') as session,
+          patch.object(film_session, 'time', clock)):
+        film_session.serve(folder, None)
+    session.return_value.__enter__.return_value.prepare.assert_called_once_with(preview=True)
+    delays = [call.args[0] for call in clock.sleep.call_args_list]
+    short = delays.index(.03)
+    assert 1.5 <= sum(delays[:short]) < 1.51 and max(delays[:short]) < .01
+    assert set(delays[short:]) == {.03}
+    print('PASS idle poll interval restored after unused zoom hint', flush=True)
+
+
 def overlay(folder, source, tile, ev, roi):
     # Deliberately use global endpoints different from this top-left detail.
     previous = folder / 'previous.exr'
@@ -290,7 +331,9 @@ def mock_render(pixels, **recipe):
 
 
 policy()
+display_rows()
 with TemporaryDirectory() as scratch:
+    preparation_poll(Path(scratch))
     window_reads(Path(scratch))
     with patch.object(engine, 'render_rgba', new=mock_render):
         compare(Path(scratch), native=False)

@@ -73,33 +73,43 @@ def _drop_baseline(scene, photo):
             return
 
 
-def _release_decode(image):
-    """Drop reloadable, full-size pixels only. The graph still owns its Image ID."""
+def _release_pixels(image, *, mask_path=None, portrait=False):
+    """Drop clean EXR buffers only. Keep the Image ID and its file for fallback."""
     if (not image or image.library or not image.has_data or image.is_dirty
             or image.source != 'FILE' or image.type != 'IMAGE' or image.packed_file
             or image.use_multiview or not image.is_float):
         return 0
     path = Path(bpy.path.abspath(image.filepath))
-    if (path.suffix.lower() != '.exr' or path.stem != image.get(catalog._CACHE_KEY)
-            or not path.is_file()):
+    if path.suffix.lower() != '.exr' or not path.is_file():
+        return 0
+    if mask_path is not None:
+        # Only this export's freshly generated mask, never a preview or user image.
+        if path != mask_path:
+            return 0
+    elif path.stem != image.get(catalog._CACHE_KEY):
         return 0
     width, height = image.size
-    if width * height <= 16_000_000:
+    if not portrait and mask_path is None and width * height <= 16_000_000:
         return 0
     image.buffers_free()
     return 0 if image.has_data else width * height
 
 
-def release_captured_inputs(scene):
+def release_captured_inputs(scene, masks=()):
     """Called after synchronous capture in an isolated standard background export."""
     if not bpy.app.background or scene.render.engine != _PhotoSource.bl_idname:
         return 0
+    # A portrait holds both the decoded frame and its full-size mask. Even
+    # 12 MP can retain two extra RGBA float buffers during Metal execution.
+    # A mask must never count toward the large Film result's memory allowance.
+    for image, path in masks:
+        _release_pixels(image, mask_path=path)
     released = 0
     for effect, name in zip(scene_pipeline.effects(scene, 'RENDER'), ('Decoded Image', 'Developed RAW')):
         node = native_effects.effect_node(effect)
         source = node.node_tree.nodes.get(name)
         if source and source.bl_idname == 'CompositorNodeImage':
-            released = max(released, _release_decode(source.image))
+            released = max(released, _release_pixels(source.image, portrait=bool(masks)))
     return released
 
 

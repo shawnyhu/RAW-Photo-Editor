@@ -28,7 +28,7 @@ _initial = {}
 
 def selecting(photo):
     """Freeze first-frame demand until this Reader arrives, even through a resize."""
-    global _swap, _intent, _failure
+    global _swap, _intent, _failure, _fresh
     if bpy.app.background:
         return
     if _worker and _worker.uid != photo.uid:
@@ -36,7 +36,7 @@ def selecting(photo):
     viewport_tile.clear()
     if _swap and (not photo.scene or _swap[0] != photo.scene.session_uid or edited_preview.fitting(photo.scene)):
         _swap = None
-    _intent = _failure = None
+    _intent = _failure = _fresh = None
     if photo.uid in _initial or photo.image:
         return
     _initial[photo.uid] = initial_limit(photo.scene)
@@ -131,6 +131,7 @@ def _start_decode(uid, req, now):
 
 
 _worker = None
+_fresh = None
 _intent = None
 _due = 0.
 _swap = None
@@ -160,7 +161,7 @@ def _visible():
 
 def _refine(photo, limit, views, now):
     """Stage every calibration on disk before rebinding any visible node."""
-    global _worker, _swap
+    global _worker, _swap, _fresh
     from . import film_preview, jobs
     scene = photo.scene
     # A paused Film with a held result cuts off its upstream Reader. Respect
@@ -186,6 +187,12 @@ def _refine(photo, limit, views, now):
     if (not limit and views and film_preview.busy()
             and viewport_tile.waiting_for_fit(scene, views, source_edge(photo), now - _due)):
         return True
+    # Do this once per new decode. Cached zooms can already have a complete
+    # Film scan and must never wait for a speculative detail.
+    fresh, _fresh = _fresh, None
+    if (not limit and views and fresh == (_intent, Path(requests[0][1]['output']))
+            and viewport_tile.stage(photo, views, requests)):
+        return True
     # Never retain RNA objects while a worker is running. Reconstruct requests
     # from the current source file, WB, profiles and LUT at commit time.
     developments = {node: catalog.load_developer_image(photo, node, req)
@@ -194,13 +201,18 @@ def _refine(photo, limit, views, now):
     film_preview.resolution_changed(scene)
     _swap = (scene.session_uid, photo.decode_key, views)
     if not limit:
+        staged = viewport_tile.staged()
         viewport_tile.request(scene, views)
+        if staged and viewport_tile.active() and not film_preview.busy():
+            # Submit through the normal scheduler now, before the Reader
+            # composite prevents it from seeing the new resolution.
+            film_preview._tick()
     jobs.redraw()
     return True
 
 
 def _poll(now):
-    global _worker
+    global _worker, _fresh
     from . import jobs
     work = _worker
     if work.process.poll() is None:
@@ -218,6 +230,7 @@ def _poll(now):
                     raise RuntimeError(jobs._worker_error(work.folder))
             elif not work.destination.is_file():
                 (Path(work.staging.name) / 'preview.exr').replace(work.destination)
+                _fresh = work.intent, work.destination
     finally:
         work.cleanup()
     return True
@@ -233,9 +246,10 @@ def _update(now, can_start):
             return .05
         jobs.redraw()
     if preview_guard.busy():
-        if _swap:
+        if _swap or viewport_tile.staged():
             viewport_tile.during_composite()
-        return viewport_tile.next_poll(.05) if _swap else .12
+            return viewport_tile.next_poll(.05)
+        return .12
     photo = _visible()
     if not photo:
         viewport_tile.clear()
@@ -243,6 +257,13 @@ def _update(now, can_start):
         return .3
     scene = photo.scene
     views = preview_view.capture_views(scene)
+    if viewport_tile.staged():
+        if jobs.export_running() or _intent != (scene.session_uid, photo.uid, photo.decode_key, 0):
+            viewport_tile.clear()
+        else:
+            viewport_tile.poll(scene, views)
+            if viewport_tile.staged() and (_modal() or viewport_tile.wait_for_paint(now)):
+                return viewport_tile.next_poll(.024)
     if _swap:
         viewport_tile.poll(scene, views)
         scene_id, key, previous = _swap
@@ -285,6 +306,8 @@ def _update(now, can_start):
         if _refine(photo, limit, views, now) is False:
             _due = now + .5
             return .2
+        if viewport_tile.staged():
+            return viewport_tile.next_poll(.05)
     return .05
 
 
@@ -306,11 +329,11 @@ def tick(can_start):
 
 @persistent
 def reset(*_args):
-    global _swap, _intent, _failure
+    global _swap, _intent, _failure, _fresh
     if _worker:
         _worker.cancel()
     viewport_tile.clear()
-    _swap = _intent = _failure = None
+    _swap = _intent = _failure = _fresh = None
 
 
 def stop(uids=None):
@@ -332,7 +355,7 @@ def stop(uids=None):
 
 
 def running():
-    return _worker is not None
+    return _worker is not None or viewport_tile.staged()
 
 
 def _toggle_actual_pixels(context, *, focus=None):
@@ -440,7 +463,7 @@ def _draw_header(self, context):
             wm = context.window_manager
             row.prop(wm, 'blender_raw_keep_focus', text='', toggle=True,
                      icon='PINNED' if wm.blender_raw_keep_focus else 'UNPINNED')
-        if ((_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
+        if (viewport_tile.staged() or (_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
                 or (_swap and _swap[0] == scene.session_uid and viewport_tile.active())):
             row.label(text='Refining', icon='TIME')
 

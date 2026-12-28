@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import sys
 import time
 from uuid import uuid4
 
@@ -141,6 +142,14 @@ class _Detail:
     span: tuple = ()
     warm_pan: bool = False
     awaiting_draw: object = None
+    staged: tuple = ()
+    first_paint: float = 0.
+    pan_paint: float = 0.
+    focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
+
+    def invalidated(self):
+        return (self.revision != preview_guard.detail_revision
+                or self.focus_revision != preview_guard.focus_revision)
 
 
 _detail = None
@@ -153,7 +162,10 @@ def _redraw(detail):
         if window.as_pointer() == detail.view.key[1]:
             for area in window.screen.areas:
                 if area.as_pointer() == detail.view.key[3]:
-                    area.tag_redraw()
+                    for region in area.regions:
+                        if region.as_pointer() == detail.view.key[4]:
+                            region.tag_redraw()
+                            return
 
 
 def active():
@@ -163,9 +175,15 @@ def active():
 def next_poll(normal):
     """Use the normal scheduler, briefly waking sooner for interactive pans."""
     detail = _detail
-    if not detail or detail.pending:
+    if not detail:
         return normal
     now = time.monotonic()
+    if detail.pending:
+        # Only accelerate the initial pair. A slow full scan or secondary
+        # renderer must not leave a high frequency timer running.
+        if now - detail.started < 3. and (not detail.tiles or detail.warm_pan):
+            return min(normal, .016)
+        return normal
     if detail.demand and detail.due > now:
         return min(normal, max(.008, detail.due - now))
     if detail.slot and now < detail.responsive_until:
@@ -366,7 +384,69 @@ def waiting_for_fit(scene, views, edge, elapsed):
     return False
 
 
-def _request(scene, views):
+def _file_id(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def stage(photo, views, requests):
+    """Give the first Metal detail the GPU before changing the Reader.
+
+    Only use a newly completed linear EXR shared by Reader and Developer.
+    A different calibration, automatic exposure or unknown graph needs the
+    normal bind so that Blender computes the actual upstream result first.
+    """
+    if sys.platform != 'darwin' or _detail or len(views) != 1 or len(requests) != 2 or photo.packed:
+        return False
+    from . import catalog
+    try:
+        (_, reader), (developer, developed) = requests
+        if (not developer or developer.auto_exposure != 'AS_SHOT' or developer.photo_uid != photo.uid
+                or developer.error or developer.get('recipe_dirty')
+                or reader['settings'].get('camera_input') != 'IMAGE' or reader['key'] != developed['key']
+                or photo.decode_key != catalog.request(photo, 'preview')['key']
+                or photo.decode_key != catalog.request(photo, 'preview', developer)['key']):
+            return False
+        from contextlib import closing
+        import OpenImageIO as oiio
+        path = Path(reader['output']).resolve()
+        if path.stem != reader['key'] or path != Path(developed['output']).resolve():
+            return False
+        source = Path(reader['source'])
+        token = (photo.image.session_uid, source, _file_id(source), _file_id(path))
+        with closing(oiio.ImageInput.open(str(path))) as header:
+            spec = header.spec()
+            size = spec.width, spec.height
+        from . import adaptive_preview, preview_view
+        if max(size) != adaptive_preview.source_edge(photo) or not preview_view._same_aspect(views[0].size, size):
+            return False
+        _request(photo.scene, views, (str(path), size, token))
+        return bool(_detail)
+    except Exception as exc:
+        clear()
+        print('Photo detail staging unavailable:', exc)
+        return False
+
+
+def staged():
+    return bool(_detail and _detail.staged)
+
+
+def wait_for_paint(now):
+    """Bound the delay even when the Viewer is hidden or the child stops."""
+    detail = _detail
+    if not staged() or now - detail.started >= 2.5:
+        return False
+    if not detail.first_paint:
+        return True
+    if detail.warm_pan or (len(detail.tiles) > 1 and detail.tiles[-1].texture is None):
+        return True
+    if len(detail.tiles) == 1:
+        return now - detail.first_paint < .12
+    return now - detail.pan_paint < .075
+
+
+def _request(scene, views, early=None):
     global _detail
     from . import film_preview
     stack = _stack(scene)
@@ -377,11 +457,16 @@ def _request(scene, views):
     if (not last or film.status != 'Ready' or not last.get('photo_editor_decode_cache')
             or last.packed_file or film_preview.busy()):
         return
+    path = bpy.path.abspath(image.filepath, library=image.library)
     size = tuple(image.size)
+    if early:
+        if image.session_uid != early[2][0]:
+            return
+        path, size, token = early
     view = max(views, key=lambda v: v.zoom * max(v.size))
     scale = view.zoom * max(view.size) / max(size)
     if (scale < .96 or max(view.size) >= max(size) or view.size != tuple(last.size)
-            or size != (scene.render.resolution_x, scene.render.resolution_y)):
+            or tuple(image.size) != (scene.render.resolution_x, scene.render.resolution_y)):
         return
     recipe = dict(film_node.recipe(film), frame=scene.frame_current_final)
     span = (view.width / scale, view.height / scale)
@@ -390,27 +475,50 @@ def _request(scene, views):
         return
     signature, missing = film_preview._signature(film, scene)
     key = film_preview._key(film)
-    if missing or not signature[1] or (key, signature[0]) in film_preview._recent_results:
+    if missing or not signature[1] or (not early and (key, signature[0]) in film_preview._recent_results):
         return
-    session = film_preview.warm_session()
-    inputs = dict(source=bpy.path.abspath(image.filepath, library=image.library), exposure=exposure,
+    if early and film.get(film_preview._stamp_key(film)) != signature[0] + ':' + last['photo_editor_decode_cache']:
+        return
+    inputs = dict(source=str(Path(path).resolve()) if staged() else path, exposure=exposure,
                   levels=levels, previous=bpy.path.abspath(last.filepath, library=last.library))
+    stamp = (signature, levels, last.session_uid)
+    if staged():
+        # Only the Reader identity is expected to change. Recheck the real
+        # bound path and all rendering inputs before retaining any textures.
+        old = _detail
+        if (old.revision == preview_guard.detail_revision and old.key == key
+                and old.view.key == view.key and old.view.size == view.size and old.size == size
+                and old.recipe == recipe and old.signature[2] == last.session_uid
+                and old.inputs == inputs and old.staged[2] == _file_id(old.staged[1])
+                and old.staged[3] == _file_id(Path(path))):
+            old.staged = ()
+            old.signature = stamp
+            old.focus_revision = preview_guard.focus_revision
+            return
+        clear()
+    session = film_preview.warm_session()
     session.last = time.monotonic()
-    detail = _Detail(key, view, (signature, levels, last.session_uid), size, recipe,
+    detail = _Detail(key, view, stamp, size, recipe,
                      inputs, session.last, preview_guard.detail_revision)
+    if early:
+        detail.staged = token
     detail.span = span
     _send(detail, plan, session.folder, session.process, first=True)
     _detail = detail
 
 
 def request(scene, views):
-    clear()
+    if not staged():
+        clear()
     try:
         _request(scene, views)
     except Exception as exc:
         # A custom group, a missing file or a failed optional worker must
         # never prevent the normal Reader swap and whole-image evaluation.
         print('Photo detail unavailable:', exc)
+    finally:
+        if staged():
+            clear()  # Unusable or cached full frame. Never keep the old layer.
 
 
 def _current(scene):
@@ -421,9 +529,14 @@ def _current(scene):
     film, image, _, levels = stack
     last = film_preview._result_image(film)
     signature, missing = film_preview._signature(film, scene)
+    if staged():
+        uid, source, identity, exr = _detail.staged
+        if (uid != image.session_uid or _file_id(source) != identity
+                or _file_id(Path(_detail.inputs['source'])) != exr):
+            return False
     return (not missing and last and film_preview._key(film) == _detail.key
             and (signature, levels, last.session_uid) == _detail.signature
-            and tuple(image.size) == _detail.size)
+            and tuple(image.size) == (_detail.view.size if staged() else _detail.size))
 
 
 def poll(scene, views):
@@ -432,7 +545,7 @@ def poll(scene, views):
         return
     try:
         view = next((v for v in views if v.key == detail.view.key), None)
-        if (detail.revision != preview_guard.detail_revision
+        if (detail.invalidated()
                 or not view or view.size != detail.view.size or view.zoom * max(view.size) < .95 * max(detail.size)
                 or time.monotonic() - detail.started > 300 or not _current(scene)):
             clear()
@@ -468,7 +581,7 @@ def load():
     detail = _detail
     try:
         from . import jobs
-        if detail and (detail.revision != preview_guard.detail_revision or jobs.export_running()):
+        if detail and (detail.invalidated() or jobs.export_running()):
             clear()
             return
         if detail and detail.awaiting_draw and detail.drawn:
@@ -519,12 +632,14 @@ def load():
 
 def _draw():
     detail = _detail
-    if not detail or detail.revision != preview_guard.detail_revision:
+    if not detail or detail.invalidated():
         return
     ctx = bpy.context
     space = ctx.space_data
     image = space.image
-    if (not film_display._standard_srgb(ctx.scene) or not image or image.type != 'COMPOSITING' or space.mode != 'VIEW' or space.show_repeat
+    if (not film_display._standard_srgb(ctx.scene) or bpy.data.colorspace.working_space != 'Linear Rec.709'
+            or not image or not image.use_view_as_render or image.type != 'COMPOSITING'
+            or space.mode != 'VIEW' or space.show_repeat
             or space.display_channels not in {'COLOR', 'COLOR_ALPHA'} or tuple(image.size) != detail.view.size
             or (ctx.scene.session_uid, ctx.window.as_pointer(), ctx.screen.session_uid,
                 ctx.area.as_pointer(), ctx.region.as_pointer(), image.session_uid) != detail.view.key):
@@ -554,12 +669,17 @@ def _draw():
                     u + x*sx >= ctx.region.width or v + y*sy >= ctx.region.height):
                 continue
             width, height = x1-x, y1-y
-            if tile.texture is None:
+            uploading = tile.texture is None
+            if uploading:
                 data = gpu.types.Buffer('FLOAT', len(tile.pixels), tile.pixels)
                 tile.texture = gpu.types.GPUTexture((width, height), format='RGBA16F', data=data)
                 tile.pixels = None
             draw_texture_2d(tile.texture, (u + x*sx, v + y*sy), width*sx, height*sy,
                             is_scene_linear_with_rec709_srgb_target=True)
+            if not detail.drawn:
+                detail.first_paint = time.monotonic()
+            elif uploading:
+                detail.pan_paint = time.monotonic()
             detail.drawn = True
     except Exception as exc:
         clear()
