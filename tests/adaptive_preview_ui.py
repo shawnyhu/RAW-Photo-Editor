@@ -378,6 +378,10 @@ def check(folder):
         with bpy.context.temp_override(window=window, area=left, region=gallery_region):
             assert bpy.ops.blender_raw.import_photos(filepath=str(folder / name)) == {'FINISHED'}
     red, blue = catalog.library(bpy.context).photos
+    import gpu, os
+    print('PREVIEW_DEVICE_ID', gpu.platform.vendor_get(), gpu.platform.renderer_get(), gpu.platform.backend_type_get(), flush=True)
+    for photo in (red, blue):
+        photo.scene.render.compositor_device = os.environ['PROBE_DEVICE']
     workflow(red)
     workflow(blue)
 
@@ -395,6 +399,7 @@ def check(folder):
         print('PREVIEW_MASK', film_preview.preview_status(mask)[0], mask.status, flush=True)
         del mask
     if browse:
+        assert red.scene.render.compositor_device == os.environ['PROBE_DEVICE']
         # Keep keystrokes over exposed photo pixels. Use actual window
         # events so an accidental timeline shortcut fails the same test.
         space = area.spaces.active
@@ -415,6 +420,7 @@ def check(folder):
             while window.scene != target.scene:
                 assert monotonic() - start < 10, 'Arrow did not select the next photo'
                 yield
+            assert target.scene.render.compositor_device == os.environ['PROBE_DEVICE']
             assert frames == [p.scene.frame_current for p in (red, blue)]
             label = f'browse {i+1} {target.name}'
             frame = yield from wait_frame(area, region, target, label, start)

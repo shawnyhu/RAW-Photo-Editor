@@ -27,10 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            suite: browse
           - os: windows-2025
-            suite: browse
+            suite: device
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

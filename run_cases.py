@@ -55,6 +55,8 @@ def run(case,profile=new,tag='',ui=False,limit=700):
             if line.startswith(('CONTEXT_PROBE','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-run('adaptive_preview_ui',new,'-browse',ui=True,limit=320)
+for i,device in enumerate(('GPU','CPU','CPU','GPU')):
+    os.environ['PROBE_DEVICE']=device
+    run('adaptive_preview_ui',new,'-'+device+str(i),ui=True,limit=400)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',os.environ['SUITE'],os.environ['INSTALLER_SHA256'],flush=True)
