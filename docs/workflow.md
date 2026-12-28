@@ -26,6 +26,8 @@ With the standard sampling tool and the pointer over the Viewer, use the **Left*
 
 For a sequence with similar framing, enable **Keep 1:1 Focus** using the pin beside the zoom button. Double-click a detail such as an eye, then press **Right** to inspect the same position in the next shot. The pin follows the center of the visible area, including when the sidebar is open. It uses the position within the frame, so a moving subject may need a small pan. Different aspect ratios, reflected or cropped frames and paused Film scans open at Fit. Clicking a Gallery thumbnail still fits the image. The pin is off by default and is not saved in the project.
 
+With the pin on, wait for the full preview to settle once, then use **Left** and **Right** to revisit the same detail. The editor can show a saved portion of the finished six-effect preview while Blender composites the photo again. This works in a single Viewer at 1:1 with Standard sRGB, linked originals up to 12 MP, and unchanged framing and edits. The cache holds up to four recent photos within 64 MiB. It skips transparent areas, active retouching, transformed frames and custom graphs. Undo, redo and opening another project clear it. Exports always use the full render.
+
 When idle, the Gallery can prepare one adjacent linked 8-bit RGB JPEG up to 24 MP in the direction you are browsing. Changing the original or development settings invalidates a mismatched preview. Larger images and other formats open on demand.
 
 An inactive Retouch card with its default settings can show **Skin detection on demand**. Select the card, change an adjustment, or click **Edit Skin Mask** to run the detector. The brush opens automatically when its mask is ready. Press **Esc** to cancel while waiting.

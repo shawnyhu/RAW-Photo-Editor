@@ -174,6 +174,14 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 用 `--pinned-paint` 单独验证锁定查焦。红图横纹和蓝图竖纹位于相同位置。脚本只在场景正确、达到 1:1、中心偏差小于一个像素且条纹方向正确时记录 `PINNED_PAINT`。原生 Viewer 和叠加层可能处于不同的帧缓冲中。`unobserved` 表示绘制回调未读到目标条纹，不能解读为图像没有显示。最终仍检查原生 Viewer 的颜色、条纹和焦点。对照应用用[录屏工具](benchmarks/preview-comparison.md)中的 `pin-blue` 和 `pin-red` 事件。
 
+从 beta.19 开始，`focus_cache.py` 只在生成缩略图时另存可见部分。`focus_stamp.py` 核对来源、节点、显影和 Film 文件。任何新节点或显示变换在未经验证时应沿用原生 Viewer。回归测试沿用上面的界面命令，每次使用新的退出标记和独立 Blender 进程。
+
+- `--pinned-reuse` 在首次访问后反复重绘，要求此后五次返回均在原生合成完成前看到正确条纹，交接后叠加层已释放。额外重绘会影响计时，单独统计。
+- `--pinned-rapid` 连续按九次方向键。每次仅等待场景切换，检查已绘制区域、最终 Viewer 条纹、焦点和时间线帧号。
+- `--pinned-sequence` 从第一张连续向右翻到第五张，再逐张返回。图卡通过条纹方向、间距和颜色区分。按窗口实际占用计算可保留的照片数，检查每次的命中和淘汰。最早被淘汰的照片必须重新从原生 Viewer 取得画面。
+- 在 `-P tests/adaptive_preview_ui.py` 前加 `-P tests/focus_cache_guards.py`，末尾用 `--pinned-paint`。核对五处原始浮点值，修改显示设置、画布、曝光、色阶以及临时 JPEG 的时间戳。每次更改都必须阻止使用旧缓存。换成 `-P tests/focus_history_ui.py` 可复查真实撤销、重做和重新捕获。
+- 后台运行 `blender -b --offline-mode --python-exit-code 1 -P tests/focus_cache_limits.py` 复核内存上限、淘汰顺序、边界、透明度和多窗口限制。将脚本换成 `tests/focus_handoff.py` 可复查旧完成通知和超时回退。
+
 单独运行 `viewer_keep_focus_ui.py` 检查侧栏、跳过照片、不同尺寸、反射和纵横画幅。用 `blender -b --offline-mode --python-exit-code 1 -P tests/focus_handoff.py` 验证仅匹配的合成唤醒查焦，合成繁忙时有重试上限，缺少签名时回退适屏。用 `--early-zoom` 观察首次适屏时的放大，记录触发时的 Film 状态。用 `--trace-pan` 把解码完成、绑定、发出图块请求、主线程发现文件及其上传显示分开。带探针的时间用来定位等待，不合并到正常速度对照。
 
 从 beta.17 的测试脚本开始，`PAN_PAINT` 在目标中心误差小于 3 个原图像素、上传的纹理覆盖取样区、帧缓冲能分辨两像素条纹时计时。`PAN_GRAIN` 仍记录测试定时器恢复后的时间。两者都从执行平移命令后算起，`0` 是平移到新区，`1` 是返回。若整幅合成先到，`source viewer` 表示改用 Viewer 像素检查，无法推断实际屏幕绘制时刻。
@@ -213,6 +221,7 @@ python tests/preview_records.py 1.5.0-beta.13 dist/raw_photo_editor-1.5.0-beta.1
 python tests/preview_records.py 1.5.0-beta.16 dist/raw_photo_editor-1.5.0-beta.16.zip
 python tests/preview_records.py 1.5.0-beta.17 dist/raw_photo_editor-1.5.0-beta.17.zip
 python tests/preview_records.py 1.5.0-beta.18 dist/raw_photo_editor-1.5.0-beta.18.zip
+python tests/preview_records.py 1.5.0-beta.19 dist/raw_photo_editor-1.5.0-beta.19.zip
 ```
 
 #### Windows 颗粒与分块接缝

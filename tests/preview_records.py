@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check paired beta.11+ preview records without Blender or private originals.
 
-Run python tests/preview_records.py 1.5.0-beta.18 [path/to/candidate.zip].
+Run python tests/preview_records.py 1.5.0-beta.19 [path/to/candidate.zip].
 This checks the integrity of the recorded comparison, not the binaries' behavior.
 """
 import csv
@@ -14,6 +14,11 @@ import sys
 
 if not __debug__:
     raise RuntimeError('Record checks require Python assertions. Run without -O.')
+
+
+PAINT_PAIR = ('oldpaint0', 'paint1', 'paint2', 'oldpaint3')
+CACHE_CASES = ('reuse', 'guards', 'history')
+PAINT_TESTS = {'adaptive_preview_ui-' + tag for tag in ('paint', *PAINT_PAIR, *CACHE_CASES)}
 
 
 def check_geometry(batch):
@@ -79,20 +84,45 @@ def check_browse(browse, pinned, resize_suite):
 
 
 def check_pinned(records, checks):
-    expected = {(r['job'], r['test'], r['profile']) for r in checks
-                if r['result'] == '0' and ('pinned' in r['test'] or r['test'] == 'adaptive_preview_ui-paint')}
-    assert expected == {(r['job'], r['test'], r['version']) for r in records}
+    # Rapid arrows can skip cards. The burst is a pass/fail check only.
+    expected = {(r['job'], r['platform'], r['test'], r['profile']) for r in checks
+                if r['result'] == '0' and ('pinned' in r['test'] or r['test'] in PAINT_TESTS)}
+    groups = {}
+    for r in records:
+        groups.setdefault((r['job'], r['platform'], r['test'], r['version']), []).append(r)
+    assert expected == groups.keys(), expected ^ groups.keys()
     for identity in expected:
-        rows = [r for r in records if (r['job'], r['test'], r['version']) == identity]
+        rows = groups[identity]
         assert [int(r['round']) for r in rows] == list(range(1, 7))
         for i, r in enumerate(rows):
             assert r['photo'] == ('blue.jpg' if i % 2 == 0 else 'red.jpg')
             assert 0 < float(r['first_s']) <= float(r['aligned_s']) <= float(r['settled_s'])
             assert 0 <= float(r['center_error_px']) < 1
-            if r['test'] == 'adaptive_preview_ui-paint':
-                assert r['paint_s'] == 'unobserved' or 0 < float(r['paint_s']) <= float(r['settled_s']) + .001
+            if r['test'] in PAINT_TESTS:
+                if r['paint_s'] == 'unobserved':
+                    assert not (r['test'] == 'adaptive_preview_ui-reuse' and i > 0), (identity, r['round'])
+                else:
+                    assert 0 < float(r['paint_s']) <= float(r['settled_s']) + .001
             else:
                 assert not r.get('paint_s')
+
+
+def check_cached_paint(records, baseline, candidate, platform):
+    # Summarize only visible warm frames. The first visit, mandatory reuse
+    # probe and invalidation checks are separate from the paired measurements.
+    groups = {}
+    for tag in (*PAINT_PAIR, *CACHE_CASES):
+        group = [r for r in records if r['platform'] == platform and r['test'] == 'adaptive_preview_ui-' + tag]
+        version = baseline if tag.startswith('old') else candidate
+        assert len(group) == 6 and all(r['version'] == version for r in group), (platform, tag)
+        groups[tag] = group[1:]
+    assert len({r['job'] for tag in PAINT_PAIR for r in groups[tag]}) == 1
+    for version in (baseline, candidate):
+        warm = [r for tag in PAINT_PAIR for r in groups[tag] if r['version'] == version]
+        times = [float(r['paint_s']) for r in warm if r['paint_s'] != 'unobserved']
+        print(platform, version, 'warm frames observed', len(times), 'of', len(warm),
+              'paint_s', median(times) if times else 'unobserved')
+    print(platform, candidate, 'reuse probe paint_s', median(float(r['paint_s']) for r in groups['reuse']))
 
 
 def check_handoff(data, checks, baseline, candidate, platform):
@@ -164,7 +194,8 @@ def verify(candidate, archive=None):
 
     checks = read('checks')
     successful = {(r['job'], r['platform'], r['profile']) for r in checks if r['result'] == '0'}
-    focus_timing = candidate == '1.5.0-beta.18'
+    cache_timing = candidate == '1.5.0-beta.19'
+    focus_timing = cache_timing or candidate == '1.5.0-beta.18'
     pan_timing = focus_timing or candidate == '1.5.0-beta.17'
     bounds_only = pan_timing or candidate in {'1.5.0-beta.14', '1.5.0-beta.15', '1.5.0-beta.16'}
     data = {name: read(name) for name in ('preview', 'six-node')}
@@ -208,8 +239,9 @@ def verify(candidate, archive=None):
             assert ref == support_map[candidate, 'default', setting]
             assert (ref == support_map[baseline, 'default', setting]) == (setting == 'standard')
     if bounds_only:
-        reference_version = '1.5.0-beta.16' if pan_timing else '1.5.0-beta.13'
-        assert baseline == ('1.5.0-beta.17' if focus_timing else reference_version)
+        reference_version = {'1.5.0-beta.19': '1.5.0-beta.18', '1.5.0-beta.18': '1.5.0-beta.17',
+                             '1.5.0-beta.17': '1.5.0-beta.16'}.get(candidate, '1.5.0-beta.13')
+        assert baseline == reference_version
         for job in {r['job'] for r in data['preview']}:
             runs = sorted((r for r in data['preview'] if r['job'] == job), key=lambda r: int(r['process']))
             versions = [r['version'] for r in runs]
@@ -229,7 +261,12 @@ def verify(candidate, archive=None):
         assert sorted(p.split('-')[0] for p in focus_platforms) == ['Windows', 'macOS']
         for host in sorted(focus_platforms):
             required = {'focus_handoff', 'viewer_navigation_ui', 'viewer_keep_focus_ui',
-                        'native_install_smoke-headless', 'viewer_keep_focus_ui-probe', 'adaptive_preview_ui-paint'}
+                        'native_install_smoke-headless', 'viewer_keep_focus_ui-probe'}
+            if cache_timing:
+                required.update({'adaptive_preview_ui-burst', 'adaptive_preview_ui-sequence', 'focus_cache_limits'})
+                check_cached_paint(data['pinned'], baseline, candidate, host)
+            else:
+                required.add('adaptive_preview_ui-paint')
             assert required <= {r['test'] for r in checks if r['platform'] == host
                                 and r['profile'] == candidate and r['result'] == '0'}
             check_handoff(data, checks, baseline, candidate, host)

@@ -1275,3 +1275,59 @@ Windows 压力测试在第三轮开始时出现 2756 行 `Python context interna
 #### 上下文警告的边界
 
 本轮独立的 Blender 5.3.0 注册实验，比较继承 `CompositorNodeCustomGroup` 时显式实现 `poll` 和省略该方法的两个空组。两者都只允许在合成节点树中创建，在几何、材质和纹理树中均拒绝。省略后实际继承的是 Blender 自带的 Python 类方法 `_bpy_types.py:1566`，仍会进入 Python。将方法设为 `None` 则无法注册类。单纯删除插件的这段代码不能消除工作线程里的 Python 回调。该实验只在独立配置中运行，没有修改宿主和插件的节点注册逻辑。关于计数竞争，参见[无插件复现](#mac-警告的独立复现与结论)和 [Blender 上游修复](https://github.com/blender/blender/commit/9d682848c12243d88dfc419f17b1321b3f865050)。仍需用包含修复的兼容宿主复查。
+
+### 1.5.0-beta.19 · 2026-12-28 · 在多张照片之间复用 1:1 局部画面
+
+[首轮实现 73b002d](https://github.com/shawnyhu/RAW-Photo-Editor/commit/73b002d) 经[整幅缓冲回收修正 f65f805](https://github.com/shawnyhu/RAW-Photo-Editor/commit/f65f805)后重建，安装包 SHA-256 为 `1daedd2e9d0e2e909112ad2c2e8d94ad0d6edf3bfd36abe909a5c22ed996de9e`。对照组为上节的 beta.18 原包。[验证代码](https://github.com/shawnyhu/RAW-Photo-Editor/commit/22bc38d)按原有条目顺序、时间和压缩参数重建两个 ZIP，先核对哈希，再传给 Windows 和 Mac。[本轮运行](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52274527966)只做开发验证。
+
+#### 画面和内存
+
+- 之前即使 Film 已完成，切回同一处细节也要等原生合成。[缩略图定时器](../blender_raw/edited_preview.py)本来就要读取完成的 Viewer。[局部缓存](../blender_raw/focus_cache.py)从这次读回中拷出可见区域和 8 像素边缘，保留 Auto Level 处理后的线性 float32 RGBA。数组独立持有内存，单块最多 32 MiB，合计最多 64 MiB、4 张照片。GPU 仅在显示时创建一张 RGBA16F 纹理，另占最多约 16 MiB，上传期间还会有临时缓冲。未增加整图读回。最终显示由 Blender 接管，导出路径没有使用这些像素。
+- 沿用缩略图的 1200 万像素上限。锁定 1:1、单窗口单 Viewer、Standard sRGB 和 Linear Rec.709 工作空间才尝试缓存。要求六个节点顺序可识别，Retouch 和 Transform 没有实际改动画面。带透明度、非有限值、额外 Viewer、已打包原片、自定义输入、LUT、草稿和无法验证的处理链会绕过复用。首访、其他构图和大图继续使用原有预览流程。该上限和首次放大时的 Film 图块上限是两项独立限制。
+- [来源检查](../blender_raw/focus_stamp.py)在切图时核对原片和显影、Film 文件的元数据、图像身份、节点链、Film 完成标记及色阶。绘制时不读磁盘，逐次检查当前请求、场景、窗口、视角、画布、显示变换、节点开关、曝光和编辑序号。撤销、重做、载入文件会同时清除局部画面和等待提交的缩略图。没有为磁盘上的外部编辑启动实时文件监听。
+- [内存边界测试](../tests/focus_cache_limits.py)在 Linux Blender 5.3.0 后台通过。模拟不同预算、10 张图的淘汰顺序、透明像素、非有限值、边界、不同 Viewer 和多窗口。界面测试另从真实 Viewer 取四角和中央共五个点，与缓存的四通道浮点值逐一比较。
+
+#### 快速连按留下的两种问题
+
+1. 局部复用的第一版中，上一张合成未完成时，再次打开已经解码的 JPEG 也会将状态设回 Developing。合成完成回调因此取不到签名。等到超时后视图退回适屏，1920×1280 的 Reader 随后缩至 1024×683。[调度器](../blender_raw/jobs.py)现在只在锁定切图、前一个合成仍忙、原片和节点均通过验证且 Reader 与 Developer 请求仍指向同一份已加载的普通图像时，才省去重新排队。Smart Exposure 继续走原有刷新路径。
+2. 取消重复排队后，在 A、B 之间连按并停在 A，即使收到了 A 的合成完成通知，共用 Viewer 仍可能没有 A 的颜色。旧的同场景回调无法区分两次访问。[定位逻辑](../blender_raw/edited_preview.py)在前一个锁定请求尚未交接时忽略这类通知，等任务退出，再对最终目标请求一次原生合成。只有新回调才可提交。独立的九次连按复测中，8 次切图发生在交接前，12 次实际绘制的条纹均与当前照片相符，最终焦点误差 0.0023 像素。另一次五次回看的压力测试共检查 33 次重绘。以上为 Linux 本地复现，不合入两平台计时。
+
+#### 跨多张照片时的缓冲回收
+
+[第一批验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52272747098)使用的候选包为 `e037bcbf8d84ce42d858f5666dbff2d032e665560c065ace73d6c16bfafbeeb8`。Windows 的导航测试记录函数只接收照片，调用方新增的 `pinned` 参数让它抛出异常。已让记录函数原样转发参数，保留原来的按键、筛选、相册边界和帧号检查。该批数据没有混入下方计时。
+
+两张图反复切换仍无法覆盖整幅内存被回收的情况。扩展到五张不同条纹的图卡后，连续向右再向左，第一次返回命中，第二次已经绕过缓存。[相册](../blender_raw/catalog.py)会按最近使用顺序及 384 MiB 的非活动图像预算释放整幅图像。每张照片可能同时有 Reader 和 Film 两份大缓冲，因此较早的 Film 结果可能已卸载。原来的校验要求其 `has_data` 为真。
+
+采集局部像素时继续要求完整结果已加载。返回时若 Film 已卸载，只在绑定的 Image 身份、文件元数据、整条处理链及已验证的画布等全部相符时允许复用。此时跳过会触发整幅 EXR 读回的尺寸和浮点类型查询。[直方图取样](../blender_raw/levels_node.py)仍走默认的像素检查。[失效测试](../tests/focus_cache_guards.py)主动释放非活动图的 Film 缓冲，验证检查过程不会重新加载它，且更改文件指纹会令缓存失效。五张往返的本地复测中，后退三张均命中，最早的图已按上限淘汰。
+
+#### 对照数据的取舍
+
+[首次运行修正版](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52274527966)时，后台解码取消用例把 `bpy` 替换成了只提供 `app.background` 的对象。新增的解锁清理会访问 `context.window_manager`，测试因此报 `AttributeError`。受影响的是 [Windows pan](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52274527966/job/161659567324) 与 [Mac ui](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52274527966/job/161659567275)，两组都只有该用例失败。Mac 的 `viewer_keep_focus_ui-recheck1` 和 `adaptive_preview_ui-early` 在这一次另有 889 和 768 行 Python 上下文警告。保持安装包不变，[修正模拟对象并断言解锁清理](https://github.com/shawnyhu/RAW-Photo-Editor/commit/9fb3c6b)后，[完整重跑这两组](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52274787285)。两组整批替换，其他四组保留原始结果。[进程表](benchmarks/1.5.0-beta.19-checks.csv)的 job 列可追溯到具体机器与日志。
+
+[锁定查焦](benchmarks/1.5.0-beta.19-pinned.csv)用两组独立的 1920×1280 图卡，每个平台各在一台机器上按旧、新、新、旧顺序打开四个 Blender 进程。每进程切六次，第一次是新照片，其余五次返回已经看过的照片。每版每组有十次回看。普通图卡记录原生 Viewer 首次显示正确颜色及恢复定位的时间。另一组用两像素条纹，在重绘回调里检查目标照片的细节方向和屏幕位置。原生画面与叠加层可能使用不同的帧缓冲，`unobserved` 仅代表回调无法确认。两种计时终点不能相除计算提速倍数。强制重绘、文件变更、撤销重做和[主线程追踪](benchmarks/1.5.0-beta.19-switch-trace.csv)单独运行，均不计入对照中位数。
+
+#### 双平台实测
+
+Windows Server 2025 x64 使用 Blender 5.3.0 和 Mesa 软件显示及 Vulkan 驱动，macOS 26.7.3 Apple Silicon 使用 Blender 5.3.1 和 Metal。这些数字描述托管测试机，Windows 的结果不能直接推算到独立显卡。下表为按下方向键后的毫秒中位数。
+
+| 观察点 | Windows beta.18 | Windows beta.19 | Mac beta.18 | Mac beta.19 |
+| --- | ---: | ---: | ---: | ---: |
+| 条纹图卡，回看时首次读到正确方向 | 未观测 | 156.6 | 未观测 | 67.6 |
+| 条纹图卡，回看时原生 Viewer 定位 | 537.5 | 556.0 | 716.5 | 730.5 |
+| 普通图卡，回看时原生 Viewer 首次具备正确颜色 | 411.0 | 551.5 | 845.0 | 763.5 |
+| 普通图卡，回看时原生 Viewer 定位 | 543.5 | 607.5 | 875.5 | 771.0 |
+| 普通图卡，第一次切到新照片并完成定位，2 次 | 12852.5 | 13499.5 | 5103.5 | 4802.5 |
+
+- beta.19 的条纹图卡两端各 10 次都在原生 Viewer 完成前读到了目标细节。对每次回看，用原生定位时间减去正确条纹首次出现时间，差值中位数 Windows 404.5 毫秒、Mac 661.1 毫秒。这个差值只在 beta.19 同一次按键内计算。普通图卡原生定位的最大中心误差为 0.0023 像素。整幅合成和首次访问的速度没有一致改善。
+- 强制重绘时，五次回看在交接前分别检查了 Windows 11 次、Mac 37 次绘制。九次连按中，两端各有 8 次在前一张尚未交接时切换，各检查 12、13 次实际绘制。所有检查都通过。五张往返在两端均为反向三次命中，第四次已被淘汰。不同显示伽马、显示曝光、开发曝光、像素比例、画布比例、节点静音、Auto Level、原片变更、未加载的 Film 结果、真实撤销和重做均通过。
+- [完整六节点交互](benchmarks/1.5.0-beta.19-preview.csv)使用 3600×2400 图卡、Fujifilm Eterna 250 和 Production 颗粒。每端每版四次，顺序为旧新新旧与新旧旧新。首次放大看到 1:1 细节的中位数，Windows 5.073 → 5.406 秒，Mac 1.848 → 1.930 秒。首次平移到新区，Windows 3.099 → 3.249 秒，Mac 0.838 → 0.776 秒。返回原区，Windows 47.5 → 48.0 毫秒，Mac 40.1 → 12.9 毫秒。该项不触发跨照片局部缓存。另存[平移追踪](benchmarks/1.5.0-beta.19-pan-trace.csv)和[显影窗口读取](benchmarks/1.5.0-beta.19-window-read.csv)，独立测试的读回均通过浮点位模式比对。
+
+[完整六节点导出](benchmarks/1.5.0-beta.19-six-node.csv)使用含 ICC 的 4242×2828 JPEG、Fujifilm Eterna 250、Production 颗粒，JPEG 质量 95。图卡在同一进程内重复导出，人像使用两张不同的图并检查非空美肤蒙版。每个单元格按执行顺序列出两次耗时，单位为秒。
+
+| 平台 | 图卡 beta.18 | 图卡 beta.19 | 人像 beta.18 | 人像 beta.19 |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 137.59 / 125.91 | 133.08 / 148.25 | 107.72 / 106.60 | 111.62 / 100.08 |
+| Mac | 14.39 / 13.49 | 14.21 / 11.61 | 12.50 / 12.28 | 17.13 / 12.93 |
+
+- 共 16 次导出。同平台同输入的新旧版 Film 浮点、最终 JPEG 解码像素和人像蒙版的 SHA-256 逐项一致。临时 EXR 残留数均为零。Mac 第一张人像增加约 4.63 秒，其中 Film 阶段由 5.40 增至 8.56 秒。前一次同包运行这张人像为 11.72 → 12.07 秒。该波动必须保留，现有样本不足以推断固定的导出速度变化。
+- 最终纳入对照的 Windows 和 Mac 各 54 个进程，每端旧版 15 个、新版 39 个，均正常结束。Mac 有 5 个新版进程出现 `Python context internal state bug`，共 8765 行，涉及普通查焦、五图往返、锁定操作和首次平移所在的测试。独立探针记录到工作线程的 36 次 Python 调用。警告行数不等于崩溃次数。参见[不加载插件时的复现](#mac-警告的独立复现与结论)。此次没有观察到崩溃或错误图像，警告仍未消除。全部数据可用[复核命令](development.md)检查。
