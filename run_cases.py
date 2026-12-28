@@ -25,7 +25,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     cmd+=['-P','tests/'+test+'.py']
     if args:cmd+=['--',*args]
     marker=out/(label+'.json')
-    if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned'] if tag in ('-pinned','-oldpinned') else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
+    if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned-detail'] if 'detail' in tag else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -52,7 +52,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_MIXED','PREVIEW_GEOMETRY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
+            if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_MIXED','PINNED_DETAIL','EXR ','PREVIEW_GEOMETRY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
 profiles={'1.5.0-beta.13':new}
@@ -61,16 +61,11 @@ for version,archive in [('1.5.0-beta.12','release.zip')]:
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
-assert suite == 'mixed'
-measured = []
-for version in ('1.5.0-beta.12','1.5.0-beta.13'):
-    tag='-'+version
-    case='film_mixed_batch --installed --expect-protection --compare-preview'
-    if profiles[version]==new:case+=' --require-reuse'
-    run(case, profiles[version], tag, limit=1800)
-    lines=(out/('film_mixed_batch'+tag+'.log')).read_text(errors='replace').splitlines()
-    rows=[json.loads(l.split(' ',2)[2]) for l in lines if l.startswith('MIXED_BATCH_ITEM ')]
-    measured.append([(r['film_sha256'],r['sha256']) for r in rows])
-if measured[0]!=measured[1] or len(measured[0])!=5:failures.append('mixed parity')
+assert suite == 'detail'
+old=profiles['1.5.0-beta.12']
+for i,profile in enumerate([old,new,new,old]):
+    tag = ('-old' if profile==old else '-')+'detail'+str(i)
+    run('adaptive_preview_ui',profile,tag,ui=True,limit=480)
+run('film_preview_exr')
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',os.environ['SUITE'],os.environ['INSTALLER_SHA256'],flush=True)

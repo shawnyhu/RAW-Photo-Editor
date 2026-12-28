@@ -15,6 +15,7 @@ Add --trace-pan to --pan-grain to diagnose worker scheduling separately from tim
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
+Use --pinned-detail alone to check the first visible crop on the second photo.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -38,7 +39,7 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom', '--pinned'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom', '--pinned', '--pinned-detail'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -51,8 +52,9 @@ assert not hold_full or pan_grain
 grain = pan_grain or '--grain-reference' in args
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
-pinned = '--pinned' in args
-assert not pinned or args[1:] == ['--pinned']
+pinned_detail = '--pinned-detail' in args
+pinned = '--pinned' in args or pinned_detail
+assert not pinned or len(args) == 2
 detail = '--detail' in args or pan_grain
 measure = detail or grain or '--reference' in args or '--charts' in args
 skip_film = '--skip-film' in args
@@ -70,7 +72,7 @@ def chart(path, blue):
     rgb[..., 0] = np.linspace(130, 255, WIDTH, dtype=np.uint8)
     rgb[..., 1] = np.linspace(0, 160, HEIGHT, dtype=np.uint8)[:, None]
     rgb[..., 2] = 40
-    if measure and not blue:
+    if (measure and not blue) or (pinned_detail and blue):
         # Two-pixel line pairs around the panned inspection point. The 1:1
         # framebuffer must resolve them before we report a visible detail.
         x = np.arange(int(WIDTH*.52), int(WIDTH*.68))
@@ -243,7 +245,7 @@ def observe_detail(start, area, readings):
     region = bpy.context.region
     if abs(view(region)[2] - WIDTH) > 2:
         return
-    if detail:
+    if detail or pinned_detail:
         from bl_ext.user_default.raw_photo_editor import viewport_tile
         tile = viewport_tile._detail
         if not tile or not tile.drawn:
@@ -475,8 +477,25 @@ def check(folder):
                 yield
             assert frames == [p.scene.frame_current for p in (red, blue)]
             label = f'{"pinned" if pinned else "browse"} {i+1} {target.name}'
-            frame = yield from wait_frame(area, region, target, label, start, full=pinned,
-                                          focus=reference if pinned else None)
+            probe = None
+            if pinned_detail and i == 0:
+                readings = []
+                probe = bpy.types.SpaceImageEditor.draw_handler_add(
+                    observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
+            try:
+                frame = yield from wait_frame(area, region, target, label, start, full=pinned,
+                                              focus=reference if pinned else None)
+            finally:
+                if probe is not None:
+                    bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+            if pinned_detail and i == 0:
+                # Only the target photo has line pairs. A stale source or a
+                # matching canvas with the old pixels must never qualify.
+                assert readings, 'No visible detail tile on the first pinned photo switch'
+                offset = 4 * (round(frame[1] * HEIGHT) * WIDTH + round(frame[0] * WIDTH) - 24)
+                line = np.array(area.spaces.active.image.pixels[offset:offset+192])[::4]
+                assert np.mean(abs(line[2:] - line[:-2])) > .16
+                print(f'PINNED_DETAIL blue.jpg tile_s {readings[0]:.3f}', flush=True)
             if pinned:
                 drift = max(abs(frame[:2]-reference[:2])*frame[2:])
                 print(f'pinned {i+1} error {drift:.4f} px', flush=True)

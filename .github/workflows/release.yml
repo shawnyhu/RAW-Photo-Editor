@@ -1,4 +1,4 @@
-name: Compare preview and export pixels while alternating Metal protection
+name: Measure actual first visible pinned detail and lossless EXR
 on: workflow_dispatch
 permissions:
   contents: read
@@ -27,8 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            suite: mixed
+          - os: windows-2025
+            suite: detail
+          - os: macos-26
+            suite: detail
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
