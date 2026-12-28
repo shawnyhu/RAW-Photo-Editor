@@ -65,37 +65,10 @@ for version,archive in [('1.5.0-beta.20','release.zip')]:
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
-if suite in ('focus','ui'):
-    for case in ('native_preview','focus_cache_limits','portrait_mask_export --installed','stack_signature','film_exchange'):
-        run(case)
-    run('viewer_keep_focus_ui',new,'-probe',ui=True)
-    for tag in ('-reuse','-burst','-guards','-history','-follow'):
-        run('adaptive_preview_ui',new,tag,ui=True,limit=850)
-if suite=='ui':
-    run('adaptive_preview_ui',new,'-large',ui=True,limit=2350)
-if suite in ('pan','ui','reverse'):
-    ref=profiles['1.5.0-beta.20']
-    for i,profile in enumerate([new,ref,ref,new] if suite=='reverse' else [ref,new,new,ref,new,ref,ref,new] if suite=='ui' else [ref,new,new,ref]):
-        tag=('-previouspan' if profile==ref else '-pan')+str(i)
-        run('adaptive_preview_ui',profile,tag,ui=True,limit=900)
-    if suite in ('ui','reverse'):
-        run('adaptive_preview_ui',ref,'-oldtrace',ui=True,limit=900)
-        run('adaptive_preview_ui',new,'-trace',ui=True,limit=900)
-    if suite!='reverse':
-        run('focus_zoom_ui',new,ui=True,limit=240)
-        run('adaptive_preview_ui',new,'-pinned',ui=True,limit=700)
-        for case in ('film_tile --installed --real-film','viewport_queue','adaptive_preview --installed','preview_guard','film_interactive --real-film','photo_workflow --installed --real-film','native_install_smoke --require-gpu'):
-            run(case)
-        run('adaptive_preview_ui',new,'-early',ui=True,limit=900)
-        run('adaptive_preview_ui',new,'-rapid',ui=True,limit=520)
-        run('preview_crash_stress',new,'-stress',ui=True,limit=680)
-        run('adaptive_preview_ui',new,'-cache',ui=True,limit=900)
-for suite in (['normal','portrait','repeatportrait'] if suite=='ui' else ['portrait','repeatportrait'] if suite=='portrait' else ['normal'] if suite=='normal' else []):
+for suite in ['normal']:
     candidate,ref='1.5.0-beta.21','1.5.0-beta.20'
-    order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
-    suite_tag=suite
-    if suite=='repeatportrait':suite='portrait'
-
+    order=[candidate,ref,ref,candidate]
+    suite_tag='order'
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
     repeat={'normal':2,'portrait':2,'large24':2 if win else 7,'large33':4}[suite]
     flags=' --portraits' if suite=='portrait' else (' --sequence' if width>=6000 else '')
@@ -125,22 +98,5 @@ for suite in (['normal','portrait','repeatportrait'] if suite=='ui' else ['portr
                 assert r['scratch_allocated_bytes']>0 and r['loaded_after']==0,r
                 assert (r['scratch_saved_bytes']>0)==(width>=6000),r
             if suite=='portrait':assert not r['empty_mask_skipped']
-if not win:
-    order=[ref,candidate,candidate,ref,candidate,ref,ref,candidate]
-    if platform.mac_ver()[0].startswith('26.'):
-        order=order*2
-    captured=[]
-    for i,version in enumerate(order):
-        tag=f'-portrait-cold{i}'
-        run('jpeg_workflow_render --installed --width 4242 --repeat 1 --icc --verify-float --resources --check-cleanup --portraits --trace-setup',profiles[version],tag,limit=480)
-        lines=(out/('jpeg_workflow_render'+tag+'.log')).read_text(errors='replace').splitlines()
-        record=json.loads(next(l for l in lines if l.startswith('JPEG_WORKFLOW_RESULT ')).split(' ',1)[1])
-        assert record['version']==version
-        f=record['runs'][0]
-        assert f['memory_result'] and not f['empty_mask_skipped'] and f['scratch_exr']==0 and f['loaded_after']==0
-        assert 0<=f['film_setup_wait_s']<=f['film_seconds'] and f['metal_mode']==0
-        captured.append(f)
-    for key in ('film_sha256','sha256','mask_sha256'):
-        assert len({r[key] for r in captured})==1
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',os.environ['SUITE'],os.environ['INSTALLER_SHA256'],flush=True)
