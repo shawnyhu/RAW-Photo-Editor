@@ -312,7 +312,9 @@ class BR_OT_focus_at_cursor(bpy.types.Operator):
     def poll(cls, context):
         from . import viewer_background
         if (not viewer_background.is_viewer(context) or not context.region
-                or context.region.type != 'WINDOW' or context.space_data.show_repeat):
+                or context.region.type != 'WINDOW' or context.space_data.show_repeat
+                or context.screen.is_animation_playing or context.window.modal_operators
+                or getattr(context, 'region_popup', None)):
             return False
         image = context.space_data.image
         tool = context.workspace.tools.from_space_image_mode('VIEW')
@@ -331,13 +333,15 @@ def _draw_header(self, context):
             and space.image and space.image.type == 'COMPOSITING'):
         row = self.layout.row(align=True)
         inspecting = False
+        row.enabled = False
         lib = catalog.library(context)
         if 0 <= lib.active_index < len(lib.photos):
             photo = lib.photos[lib.active_index]
             if photo.scene == scene and space.image.has_data and source_edge(photo):
+                row.enabled = True
                 output = max(scene.render.resolution_x, scene.render.resolution_y)
                 actual = round(output * source_edge(photo) / max(1, *photo.image.size))
-                inspecting = abs(space.zoom_percentage * max(space.image.size) / 100. - actual) < 1.
+                inspecting = preview_view.at_actual_pixels(space.zoom_percentage * max(space.image.size) / 100., actual)
         row.operator(BR_OT_actual_pixels.bl_idname, text='Fit' if inspecting else '1:1',
                      icon='FULLSCREEN_ENTER' if inspecting else 'ZOOM_SELECTED')
         if ((_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))

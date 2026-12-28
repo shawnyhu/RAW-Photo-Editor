@@ -100,6 +100,10 @@ def restore_views(scene, snapshots):
     return count
 
 
+def at_actual_pixels(displayed_edge, full_edge):
+    return isclose(displayed_edge, full_edge, abs_tol=1., rel_tol=.001)
+
+
 def toggle_actual_pixels(context, full_long_edge, *, focus=None):
     """Toggle Fit / 1:1, optionally centering a normalized point in this Viewer."""
     viewers = (v for v in _viewers(context.scene) if v[0] == context.window)
@@ -112,7 +116,7 @@ def toggle_actual_pixels(context, full_long_edge, *, focus=None):
         return False
     view = _snapshot(*viewer)
     with bpy.context.temp_override(window=window, area=area, region=region):
-        if isclose(view.zoom * max(view.size), full_long_edge, abs_tol=1., rel_tol=.001):
+        if at_actual_pixels(view.zoom * max(view.size), full_long_edge):
             return bpy.ops.image.view_all.poll() and 'FINISHED' in bpy.ops.image.view_all(fit_view=True)
         zoom = full_long_edge / max(view.size)
         if focus is not None:

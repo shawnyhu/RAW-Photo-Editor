@@ -126,6 +126,7 @@ class _Detail:
     slot: object = None
     span: tuple = ()
     warm_pan: bool = False
+    awaiting_draw: object = None
 
 
 _detail = None
@@ -187,9 +188,11 @@ def clear():
             detail.slot.rmdir()
         except OSError:
             pass  # Already closed, or accepted by the renderer.
-    if detail.pending:
+    for path in (detail.awaiting_draw, detail.pending.path if detail.pending else None):
+        if not path:
+            continue
         try:
-            detail.pending.path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         except OSError:
             pass  # The shared worker reaps abandoned first tiles too.
     if detail.drawn:
@@ -349,6 +352,11 @@ def load():
         if detail and (detail.revision != preview_guard.detail_revision or jobs.export_running()):
             clear()
             return
+        if detail and detail.awaiting_draw and detail.drawn:
+            # Acknowledge the first paint on the timer, never from a draw
+            # handler. The worker can also reap the file after an early pan.
+            detail.awaiting_draw.unlink(missing_ok=True)
+            detail.awaiting_draw = None
         if not detail or not detail.pending:
             return
         tile = detail.pending
@@ -363,7 +371,10 @@ def load():
             return
         x, y, right, top = tile.box
         pixels = np.load(tile.path, allow_pickle=False)
-        tile.path.unlink()
+        if not detail.tiles and detail.slot:
+            detail.awaiting_draw = tile.path
+        else:
+            tile.path.unlink()
         if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
             raise ValueError('Invalid preview texture')
         tile.pixels = pixels.ravel()

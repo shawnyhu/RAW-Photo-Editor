@@ -321,6 +321,11 @@ class BR_OT_edit_skin_mask(bpy.types.Operator):
                 if event.type == 'ESC':
                     self.cancel(context)
                     return {'CANCELLED'}
+                # A pending brush owns navigation just like an open brush.
+                # Letting bare arrows through would change Blender's frame.
+                if (event.type in {'LEFT_ARROW', 'RIGHT_ARROW'} and not
+                        (event.shift or event.ctrl or event.alt or event.oskey)):
+                    return {'RUNNING_MODAL'}
                 if event.type != 'TIMER':
                     return {'PASS_THROUGH'}
                 effect = scene_pipeline.effect_for_node(self.scene, self.node)
