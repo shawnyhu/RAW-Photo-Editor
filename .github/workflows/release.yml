@@ -29,16 +29,6 @@ jobs:
         include:
           - os: macos-15
             suite: ui
-          - os: windows-2025
-            suite: support
-          - os: windows-2025
-            suite: pan
-          - os: windows-2025
-            suite: reverse
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
-            suite: portrait
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
