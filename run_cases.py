@@ -21,11 +21,11 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if win:cmd+=['--gpu-backend','opengl']
     if ui:cmd+=['--enable-event-simulate','--window-geometry','30','30','1200','850']
     cmd+=['--offline-mode','--python-exit-code','1']
-    if 'probe' in tag: cmd+=['-P','tests/context_probe.py']
+    if tag.startswith('-bounds'): cmd+=['-P','tests/vulkan_padding_probe.py']
     cmd+=['-P','tests/'+test+'.py']
     if args:cmd+=['--',*args]
     marker=out/(label+'.json')
-    if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned-detail'] if 'detail' in tag else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
+    if ui:cmd+=['--',str(marker.resolve()),'--pan-grain']
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -52,20 +52,14 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_MIXED','PINNED_DETAIL','EXR ','PREVIEW_GEOMETRY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
+            if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_MIXED','PINNED_DETAIL','EXR ','VULKAN_ROI','PREVIEW_GEOMETRY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-profiles={'1.5.0-beta.13':new}
-for version,archive in [('1.5.0-beta.12','release.zip')]:
-    previous=str(Path(new).with_name('profile-'+version))
-    Path(previous).mkdir(exist_ok=True)
-    subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
-    profiles[version]=previous
-assert suite == 'detail'
-old=profiles['1.5.0-beta.12']
-for i,profile in enumerate([old,new,new,old]):
-    tag = ('-old' if profile==old else '-')+'detail'+str(i)
-    run('adaptive_preview_ui',profile,tag,ui=True,limit=480)
-run('film_preview_exr')
+assert suite == 'bounds' and win
+run('film_tile --installed --real-film',tag='-bounds')
+for i,tag in enumerate(['-control','-bounds','-bounds','-control']):
+    run('adaptive_preview_ui',new,tag+str(i),ui=True,limit=480)
+    if tag=='-bounds':
+        assert 'VULKAN_ROI' in (out/('adaptive_preview_ui'+tag+str(i)+'.log')).read_text(errors='replace')
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',os.environ['SUITE'],os.environ['INSTALLER_SHA256'],flush=True)

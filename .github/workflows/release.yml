@@ -1,4 +1,4 @@
-name: Measure actual first visible pinned detail and lossless EXR
+name: Experimental Vulkan DIR bounds in Production previews
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,9 +28,7 @@ jobs:
       matrix:
         include:
           - os: windows-2025
-            suite: detail
-          - os: macos-26
-            suite: detail
+            suite: bounds
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
