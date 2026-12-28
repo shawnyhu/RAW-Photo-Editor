@@ -8,6 +8,9 @@
 #include <exception>
 #include <memory>
 #include <new>
+#ifdef __APPLE__
+#include "metal_memory.hpp"
+#endif
 #ifdef _WIN32
 #include <string>
 namespace spektrafilm {
@@ -246,6 +249,17 @@ extern "C" int photo_film_render_batch(PhotoFilmSession **slot, float *source, f
                                       size_t count, double frame, char *error, size_t error_size) {
   return render_session(false, slot, source, result, width, height, parameters, count, frame, error, error_size);
 }
+
+#ifdef __APPLE__
+// Same session and input layout as a normal export, with a scoped hint
+// about live memory from the upstream portrait compositor.
+extern "C" int photo_film_render_portrait(PhotoFilmSession **slot, float *source, float *result,
+                                         int width, int height, const PhotoFilmParameter *parameters,
+                                         size_t count, double frame, char *error, size_t error_size) {
+  photo_film::PortraitScope scope;
+  return photo_film_render_batch(slot, source, result, width, height, parameters, count, frame, error, error_size);
+}
+#endif
 
 // Preview workers rebuild the complete parameter block on every edit. The
 // shared bridge clears all per-frame scratch before returning from a render.
