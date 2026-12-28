@@ -81,8 +81,9 @@ extern "C" const char *photo_film_stock_calibration(int32_t index, PhotoFilmStoc
 }
 
 // One session per isolated serial worker. No pixel pointers survive a call.
-// In particular, Metal scratch textures allocated for a larger image cannot be reused
-// for a smaller blur. Compare the complete native recipe after host overrides.
+// frame-resources.patch releases scratch after every successful synchronous
+// readback. Failed sessions are destroyed. Only interactive previews may
+// keep the device and pipelines across sizes or changes to the recipe.
 struct PhotoFilmSession {
   bool preview = false;
   std::unique_ptr<SpektraRendererHandle, decltype(&SpektraRendererDestroy)> renderer{
@@ -146,19 +147,19 @@ static int render_frame(float *source, float *result, int width, int height,
       PhotoFilmSession local;
       auto &state = session ? *session : local;
       auto &renderer = state.renderer;
-      const bool reuse = renderer && state.width == width && state.height == height &&
-                         state.frame == frame &&
-                         (state.preview || std::memcmp(&state.recipe, &recipe, sizeof(recipe)) == 0);
+      const bool reuse = renderer && state.width != 0 && state.frame == frame &&
+                         (state.preview || (state.width == width && state.height == height &&
+                          std::memcmp(&state.recipe, &recipe, sizeof(recipe)) == 0));
       if (!reuse) {
         if (!renderer || state.width != 0) {
           renderer.reset();
           renderer.reset(SpektraRendererCreate());
         }
-        state.width = width;
-        state.height = height;
         state.frame = frame;
         state.recipe = recipe;
       }
+      state.width = width;
+      state.height = height;
       if (SpektraRendererIsAvailable(renderer.get())) {
         SpektraImageBuffer in{source, width, height, width * 16, 4, 4};
         SpektraImageBuffer out{result, width, height, width * 16, 4, 4};

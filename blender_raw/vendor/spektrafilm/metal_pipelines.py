@@ -90,7 +90,9 @@ def memory_guard(source, body):
     if (source.count(member) != 1 or body.count(timing) != 1 or body.count(failure) != 4
             or body.count(split) != 1):
         raise ValueError("Unexpected Metal command submission or scratch layout")
-    source = source.replace(member, member + '\n  photo_film::MemoryPolicy memoryPolicy;')
+    source = source.replace(member, member + '''
+  photo_film::MemoryPolicy memoryPolicy;
+  int blurWidth = 0, blurHeight = 0;''')
     body = body.replace(timing, '''externalMetal ? std::string("off") :
       (protect ? std::string("split") : impl_->passTimingMode);''')
     body = body.replace(failure, failure + '''
@@ -100,6 +102,13 @@ def memory_guard(source, body):
     body = body.replace(split, split.replace('      [commandBuffer', '      encoder = nil;\n      [commandBuffer'))
     body = reuse_dir_scratch(body)
     body = '''
+    // The MPS cache indexes rounded sigma but constructs a blur from its
+    // exact value. Never inherit a different frame size's approximation.
+    if (impl_->blurWidth != width || impl_->blurHeight != height) {
+      impl_->mpsGaussianBlurCache.clear();
+      impl_->blurWidth = width;
+      impl_->blurHeight = height;
+    }
     const uint64_t pixels = static_cast<uint64_t>(width) * height;
     const bool external = gExternalMetalBufferContext && gExternalMetalBufferContext->active;
     const uint64_t budget = pixels > 16000000 ? [impl_->device recommendedMaxWorkingSetSize] : 0;
