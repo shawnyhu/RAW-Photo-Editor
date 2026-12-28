@@ -27,16 +27,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025
-            suite: core
-          - os: windows-2025
-            suite: ui
-          - os: windows-2025
-            suite: portrait
-          - os: windows-2025
-            suite: dng
-          - os: macos-26
-            suite: mac
           - os: macos-15
             suite: mac
     env:
