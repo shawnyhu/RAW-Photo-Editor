@@ -86,8 +86,7 @@ if suite in ('quality','all'):
     run('new_photo_editor',ui=True,limit=180)
 elif suite=='mixed':
     run('film_mixed_batch --installed --expect-protection',limit=2600)
-if suite in ('all','normal'):
-    suite='normal'
+if suite=='portrait':
     candidate,ref='1.5.0-beta.5','1.5.0-beta.3'
     order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
     if suite=='reverse24':suite='large24'
