@@ -26,6 +26,31 @@ worker = import_module('.worker', addon.__name__)
 
 
 def policy():
+    software = compositor._software_renderer
+    assert software('D3D12 (Microsoft Basic Render Driver)') and software('Microsoft Basic Render Driver')
+    assert software('llvmpipe (LLVM 21.1.8)') and software('SwiftShader') and software('softpipe')
+    assert not any(software(device) for device in (
+        'D3D12 (AMD Radeon Graphics)', 'D3D12 (Intel(R) UHD Graphics)', 'NVIDIA RTX', 'Apple M3', ''))
+    # Auto-selected CPU should be restored on a hardware display, but a
+    # user-selected CPU must stay that way. Do not alter the export policy.
+    scene = bpy.context.scene
+    original = scene.render.compositor_device
+    try:
+        assert not compositor._software_display()  # background process
+        scene.render.compositor_device = 'GPU'
+        with patch.object(compositor, '_software_display', return_value=True):
+            compositor._fit_compositor_device(scene)
+            assert scene.render.compositor_device == 'CPU' and scene.get(compositor._AUTO_CPU_TAG)
+        compositor._fit_compositor_device(scene)
+        assert scene.render.compositor_device == 'GPU' and not scene.get(compositor._AUTO_CPU_TAG)
+        scene.render.compositor_device = 'CPU'
+        with patch.object(compositor, '_software_display', return_value=True):
+            compositor._fit_compositor_device(scene)
+        compositor._fit_compositor_device(scene)
+        assert scene.render.compositor_device == 'CPU' and not scene.get(compositor._AUTO_CPU_TAG)
+    finally:
+        scene.render.compositor_device = original
+    print('PASS software D3D12 adapter, hardware and user compositor selection')
     choose = engine.target_limit
     assert choose(1024, 7008, .8) is None
     assert choose(1024, 7008, 1.1) == 1600

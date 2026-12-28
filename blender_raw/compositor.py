@@ -971,6 +971,14 @@ def photo_trees(photo):
     return scene_pipeline.photo_trees(photo)
 
 
+def _software_renderer(name):
+    renderer = name.strip().lower()
+    # Mesa can expose Microsoft's software adapter through D3D12.
+    # D3D12 by itself is also used with hardware and must not select CPU.
+    return (renderer in {'microsoft basic render driver', 'd3d12 (microsoft basic render driver)'}
+            or any(token in renderer for token in ('llvmpipe', 'softpipe', 'swiftshader')))
+
+
 def _software_display():
     # On software OpenGL, each GPU compositor pass becomes another CPU
     # emulation job. The native CPU compositor avoids those round trips.
@@ -978,10 +986,10 @@ def _software_display():
         return False
     import gpu
     try:
-        renderer = gpu.platform.renderer_get().lower()
+        renderer = gpu.platform.renderer_get()
     except (AttributeError, RuntimeError):
         return False
-    return any(name in renderer for name in ('llvmpipe', 'softpipe', 'swiftshader'))
+    return bool(renderer) and _software_renderer(renderer)
 
 
 def _fit_compositor_device(scene):
