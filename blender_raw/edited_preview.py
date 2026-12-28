@@ -16,6 +16,7 @@ from . import catalog, compositor, focus_cache, jobs, preview_view
 
 
 _finished = None
+_settled = None
 _fit_requests = {}
 _deferred = {}
 
@@ -241,17 +242,17 @@ def _signature(scene):
 
 @persistent
 def _cancel(*_):
-    global _finished
-    _finished = None
+    global _finished, _settled
+    _finished = _settled = None
 
 
 @persistent
 def _post(scene, *_):
-    global _finished
+    global _finished, _settled
     # Blender 5.3 can run composite_pre on the compositor thread. Traversing
     # the stack there invokes Python property callbacks concurrently with the
     # UI. Observe only completed frames and revalidate on the main timer.
-    _finished = None
+    _finished = _settled = None
     if bpy.app.background:
         return
     uid = scene.get(compositor.PHOTO_TAG)
@@ -263,12 +264,13 @@ def _post(scene, *_):
         request = next(iter(_fit_requests.values()))
         photo = catalog.lookup_photo(scene, uid)
         if (request.scene_id == scene.session_uid and request.uid == uid
-                and focus_cache.handed_off(scene, photo, request)
+                and (previous := focus_cache.handoff_token(scene, photo, request))
                 and not jobs.developing(uid) and not preview_view.debug_viewer(scene)):
             # The native completion still drives the handoff. Do not traverse
             # the same graph twice or read back the Viewer for a duplicate.
             request.decode_key = photo.decode_key
             request.fallback = time.monotonic() + .75
+            _settled = previous
             _schedule_fit(ready=True)
             return
     token = _signature(scene)
@@ -311,7 +313,7 @@ def _read_small(viewer, width, height, scene, photo, stack):
 
 
 def _commit():
-    global _finished
+    global _finished, _settled
     token, _finished = _finished, None
     if not token or bpy.app.is_job_running("COMPOSITE"):
         return
@@ -326,6 +328,7 @@ def _commit():
     if width < 1 or height < 1:
         return
     photo = catalog.lookup_photo(scene, token[1])
+    _settled = token
     if width * height > 12_000_000:
         # Do not enlarge the Gallery thumbnail budget. The pin has its own
         # eligibility, memory and duplicate-read checks before touching pixels.
@@ -378,10 +381,9 @@ def _commit():
 
 @persistent
 def _clear(*_):
-    global _finished
     _fit_requests.clear()
     _deferred.clear()
-    _finished = None
+    _cancel()
 
 
 _handlers = ((bpy.app.handlers.save_pre, _restore_viewers),

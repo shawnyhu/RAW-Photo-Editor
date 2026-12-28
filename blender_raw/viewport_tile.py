@@ -38,6 +38,13 @@ def _identity(node):
     return _linked(end, source.outputs['Image'])
 
 
+_LEVELS_NODES = frozenset({
+    'NodeGroupInput', 'NodeGroupOutput', 'ShaderNodeMath', 'ShaderNodeValue', 'ShaderNodeMix',
+    'CompositorNodeLevels', 'CompositorNodeSeparateColor', 'CompositorNodeCombineColor',
+    'ShaderNodeCombineXYZ', 'ShaderNodeMapRange', 'ShaderNodeVectorMath', 'CompositorNodeSetAlpha',
+})
+
+
 def _stack(scene):
     if (scene.animation_data or scene.render.resolution_percentage != 100
             or not film_display._standard_srgb(scene)):
@@ -58,7 +65,10 @@ def _stack(scene):
     levels = None
     if nodes and nodes[-1].bl_idname == levels_node.TYPE:
         levels = nodes.pop()
-        if levels.node_tree.get(levels_node.VERSION_TAG) != levels_node.GRAPH_VERSION:
+        # The version tag survives manual rewiring. Neither a detail tile
+        # nor a reusable crop tracks custom mask, movie or group resources.
+        if (levels.node_tree.get(levels_node.VERSION_TAG) != levels_node.GRAPH_VERSION
+                or any(n.bl_idname not in _LEVELS_NODES for n in levels.node_tree.nodes)):
             return
     if (len(nodes) < 3 or nodes[0].bl_idname != compositor.READER_TYPE
             or nodes[1].bl_idname != compositor.DEVELOPER_TYPE or nodes[-1].bl_idname != film_node.FILM_TYPE

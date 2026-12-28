@@ -25,6 +25,7 @@ Use --pinned-sequence to browse five distinct photos and reverse direction
 to check which visible areas were evicted on the way out.
 Use --pinned-large to revisit two 6048 x 4032 frames at 1:1 and check the
 cached pixels against a separate readback of the final native Viewer.
+Use --pinned-follow to enable the pin after settling, then move to a new detail.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -51,7 +52,7 @@ marker = Path(args[0])
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
-                         '--pinned-rapid', '--pinned-sequence', '--pinned-large'}
+                         '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -66,7 +67,8 @@ browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
 pinned_detail = '--pinned-detail' in args
 large = '--pinned-large' in args
-pinned_reuse = '--pinned-reuse' in args or large
+follow = '--pinned-follow' in args
+pinned_reuse = '--pinned-reuse' in args or large or follow
 pinned_rapid = '--pinned-rapid' in args
 sequence = '--pinned-sequence' in args
 pinned_paint = '--pinned-paint' in args or pinned_reuse or pinned_rapid or sequence
@@ -647,12 +649,33 @@ def check(folder):
         yield
         frames = [p.scene.frame_current for p in (red, blue)]
         if pinned:
-            bpy.context.window_manager.blender_raw_keep_focus = True
+            bpy.context.window_manager.blender_raw_keep_focus = not follow
             start = monotonic()
             with bpy.context.temp_override(window=window, area=area, region=region):
                 assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
                 assert bpy.ops.image.view_pan(offset=(97, -58)) == {'FINISHED'}
             reference = yield from wait_frame(area, region, red, 'pinned initial', start, full=True)
+            if follow:
+                from bl_ext.user_default.raw_photo_editor import focus_cache
+                assert not focus_cache._entries
+                bpy.context.window_manager.blender_raw_keep_focus = True
+                origin = None
+                for movement in (0, 27):
+                    if movement:
+                        with bpy.context.temp_override(window=window, area=area, region=region):
+                            assert bpy.ops.image.view_pan(offset=(movement, 0)) == {'FINISHED'}
+                    deadline = monotonic() + 12.
+                    while monotonic() < deadline:
+                        yield
+                        entry = focus_cache._entries.get(red.scene.session_uid)
+                        if entry and entry.origin != origin:
+                            origin = entry.origin
+                            break
+                    else:
+                        raise AssertionError(('late pin or pan without composite', movement, origin))
+                    reference = view(region)
+                    assert np.allclose(reference[:2], entry.view.center, atol=1e-5)
+                    print('PASS pinned follow', movement, origin, flush=True)
             assert np.max(abs(reference[:2] - .5)) > .05
             signatures = {red.uid: red.decode_key}
             if sequence:

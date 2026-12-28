@@ -270,6 +270,8 @@ def _update(now, can_start):
     image_edge = max(photo.image.size)
     limit = target_limit(image_edge, source_edge(photo), zoom)
     if limit is None or limit == bound_limit(photo):
+        if can_start and not _worker and not film_preview.busy():
+            focus_cache.follow(photo, views, now, edited_preview._settled)
         _intent = _failure = None
         return .12
     intent = (scene.session_uid, photo.uid, photo.decode_key, limit)

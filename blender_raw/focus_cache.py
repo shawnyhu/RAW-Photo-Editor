@@ -25,6 +25,7 @@ _MAX_PHOTOS = 4
 _entries = OrderedDict()
 _overlay = None
 _handle = None
+_watch = None
 
 
 @dataclass
@@ -52,8 +53,10 @@ def dismiss():
 
 @persistent
 def clear(*_):
+    global _watch
     dismiss()
     _entries.clear()
+    _watch = None
 
 
 def _display(scene, space):
@@ -67,13 +70,60 @@ def _bounds(view):
     # Bound the retained copy, including edge padding for subpixel rounding.
     w, h = view.size
     x, y = view.center
-    left = max(0, floor(x*w - view.width/2) - 8)
-    bottom = max(0, floor(y*h - view.height/2) - 8)
-    right = min(w, ceil(x*w + view.width/2) + 8)
-    top = min(h, ceil(y*h + view.height/2) + 8)
-    if left >= right or bottom >= top or (right-left)*(top-bottom)*16 > _MAX_BYTES//2:
+    # A full 1920 x 1080 viewport fits with two pixels of padding.
+    for pad in (8, 2):
+        left = max(0, floor(x*w - view.width/2) - pad)
+        bottom = max(0, floor(y*h - view.height/2) - pad)
+        right = min(w, ceil(x*w + view.width/2) + pad)
+        top = min(h, ceil(y*h + view.height/2) + pad)
+        if left < right and bottom < top and (right-left)*(top-bottom)*16 <= _MAX_BYTES//2:
+            return left, bottom, right, top
+
+
+def _covers(previous, view):
+    # Reframing the same point can shift View2D by a fraction of a pixel.
+    # Avoid reading a large Viewer again just because floor/ceil changed.
+    if (not previous or previous.view.key != view.key or previous.view.size != view.size
+            or previous.view.width != view.width or previous.view.height != view.height):
+        return False
+    x, y = previous.origin
+    h, w = previous.pixels.shape[:2]
+    iw, ih = view.size
+    cx, cy = view.center
+    return (x <= max(0, floor(cx*iw-view.width/2)-1) and x+w >= min(iw, ceil(cx*iw+view.width/2)+1)
+            and y <= max(0, floor(cy*ih-view.height/2)-1) and y+h >= min(ih, ceil(cy*ih+view.height/2)+1))
+
+
+def follow(photo, views, now, token):
+    """Refresh once after a settled pan or enabling the pin without recompositing."""
+    global _watch
+    if (not token or _overlay or len(views) != 1 or abs(views[0].zoom - 1.) > .0001
+            or not bpy.context.window_manager.blender_raw_keep_focus):
+        _watch = None
         return
-    return left, bottom, right, top
+    view = views[0]
+    if not _watch or _watch[0] != view or _watch[1] is not token:
+        _watch = (view, token, now + .7)
+        return
+    if now < _watch[2]:
+        return
+    _watch = (view, token, float('inf'))
+    previous = _entries.get(view.key[0])
+    if previous and previous.stamp[0] == token[2] and _covers(previous, view):
+        return
+    from . import catalog, edited_preview
+    scene = photo.scene
+    try:
+        if (not _bounds(view) or scene.as_pointer() != token[0] or photo.uid != token[1]
+                or photo.decode_key != token[3] or photo.packed or edited_preview.fitting(scene)
+                or view.size != tuple(photo.image.size) or edited_preview._signature(scene) != token
+                or catalog.request(photo, 'preview')['key'] != photo.decode_key):
+            return
+        viewer = next((i for i in bpy.data.images if i.session_uid == view.key[-1]), None)
+        if viewer and viewer.has_data:
+            remember(scene, photo, token[2], None, viewer)
+    except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return
 
 
 def _read_crop(viewer, size, box):
@@ -116,10 +166,7 @@ def remember(scene, photo, stack, source, viewer):
         previous = _entries.pop(uid, None)
         if source is None:
             # Revisit the same field of view without a second large readback.
-            if (previous and previous.stamp == stamp and previous.view.key == view.key
-                    and previous.view.size == size and previous.origin == (x, y)
-                    and previous.pixels.shape[:2] == (top-y, right-x)
-                    and (previous.view.width, previous.view.height) == (view.width, view.height)):
+            if previous and previous.stamp == stamp and _covers(previous, view):
                 _entries[uid] = previous
                 return
             from . import jobs
@@ -205,7 +252,7 @@ def reap():
     state = _overlay
     if state and (state.request.decode_key or state.revision != preview_guard.focus_revision
                   or edited_preview._fit_requests.get(state.crop.view.key[1]) is not state.request
-                  or time.monotonic() >= state.expires):
+                  or (time.monotonic() >= state.expires and not bpy.app.is_job_running('COMPOSITE'))):
         dismiss()
 
 
@@ -213,7 +260,9 @@ def _position(context, state):
     scene, space = context.scene, context.space_data
     if (not state.request.matches(context.window) or not context.window_manager.blender_raw_keep_focus
             or len(context.window_manager.windows) != 1 or not _display(scene, space)
-            or bpy.app.is_job_running('RENDER') or _controls(scene) != state.controls):
+            or bpy.app.is_job_running('RENDER') or _controls(scene) != state.controls
+            or any(a.type == 'NODE_EDITOR' and a.ui_type == 'CompositorNodeTree'
+                   and a.spaces.active.edit_tree for a in context.window.screen.areas)):
         return
     old = state.crop.view
     live = preview_view._snapshot(context.window, context.area, context.region)
@@ -242,7 +291,7 @@ def active():
     return _overlay is not None and _overlay.texture is not None
 
 
-def handed_off(scene, photo, request):
+def handoff_token(scene, photo, request):
     """A warm return already has a crop. Never use this to authorize a draw.
 
     The only work we may skip is capturing the same thumbnail/crop again.
@@ -256,12 +305,13 @@ def handed_off(scene, photo, request):
     try:
         manager = bpy.context.window_manager
         view = state.crop.view
-        return (len(manager.windows) == 1 and manager.blender_raw_keep_focus
+        if (len(manager.windows) == 1 and manager.blender_raw_keep_focus
                 and request.matches(manager.windows[0]) and state.controls == _controls(scene)
                 and photo and photo.image and photo.status == 'Ready' and not photo.error
                 and photo.decode_key == state.crop.stamp[3]
                 and (view.image_width * view.image_height > 12_000_000 or 'edited_thumbnail_bytes' in photo)
-                and not bpy.app.is_job_running('RENDER'))
+                and not bpy.app.is_job_running('RENDER')):
+            return scene.as_pointer(), photo.uid, state.crop.stamp[0], photo.decode_key
     except (AttributeError, IndexError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError):
         return False
 

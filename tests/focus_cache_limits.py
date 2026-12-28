@@ -44,10 +44,15 @@ def check():
         with patch.object(cache, '_MAX_BYTES', 2*box_bytes):
             capture(11)
             assert list(cache._entries) == [10, 11]
-            view.width += 1
+            view.width += 40
             capture(12)
             assert list(cache._entries) == [10, 11]
-            view.width -= 1
+            view.width -= 40
+        screen = Obj(size=(6048, 4032), width=1920, height=1080, center=(.5, .5))
+        left, bottom, right, top = cache._bounds(screen)
+        assert right-left >= 1924 and top-bottom >= 1084
+        screen.width = 3000
+        assert not cache._bounds(screen)
         cache.clear()
         for channel, value in ((3, .5), (1, np.nan), (0, np.inf)):
             source[48, 64, channel] = value

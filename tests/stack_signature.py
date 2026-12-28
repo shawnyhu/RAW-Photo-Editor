@@ -77,6 +77,10 @@ def run(folder):
     original = snapshot()
     baseline = focus_stamp.stamp(scene, photo, stack=original)
     assert baseline and baseline == focus_stamp.stamp(scene, photo)
+    external = levels.node_tree.nodes.new('CompositorNodeMask')
+    assert not focus_stamp.stamp(scene, photo)
+    levels.node_tree.nodes.remove(external)
+    assert baseline == focus_stamp.stamp(scene, photo)
     field_counts = Counter()
     fields = film_preview._value_fields
 
