@@ -18,6 +18,13 @@ ROOT_FILES = {
     "README.md", "CHANGELOG.md", "LICENSE", ".gitignore", ".gitattributes", "AGENTS.md",
     "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
     "docs/benchmarks/preview-comparison.md", "docs/benchmarks/public-preview-evidence.md",
+    "docs/benchmarks/1.5.0-beta.23-checks.csv", "docs/benchmarks/1.5.0-beta.23-preview.csv",
+    "docs/benchmarks/1.5.0-beta.23-six-node.csv", "docs/benchmarks/1.5.0-beta.23-pan-trace.csv",
+    "docs/benchmarks/1.5.0-beta.23-large.csv", "docs/benchmarks/1.5.0-beta.23-portrait-startup.csv",
+    "docs/benchmarks/1.5.0-beta.23-dng-six-node.csv", "docs/benchmarks/1.5.0-beta.23-jpeg-preview.csv",
+    "docs/benchmarks/1.5.0-beta.23-dng-input.csv",
+    "docs/benchmarks/1.5.0-beta.23-mac-revisit.csv",
+    "docs/benchmarks/1.5.0-beta.23-handoff.csv", "docs/benchmarks/1.5.0-beta.23-win-first.csv",
     "docs/benchmarks/1.5.0-beta.21-checks.csv", "docs/benchmarks/1.5.0-beta.21-preview.csv",
     "docs/benchmarks/1.5.0-beta.21-six-node.csv", "docs/benchmarks/1.5.0-beta.21-pan-trace.csv",
     "docs/benchmarks/1.5.0-beta.21-large.csv", "docs/benchmarks/1.5.0-beta.21-portrait-startup.csv",
@@ -174,6 +181,7 @@ def verify_lite(package):
         library = package.read(root + name)
         if name.endswith(".dylib"):
             assert b"photo_film_last_memory_mode\0" in library, "Rebuild the Metal memory guard"
+            assert b"photo_film_render_portrait\0" in library, "Rebuild the portrait memory guard"
         for symbol in ("photo_film_probe", "photo_film_render_parameters",
                        "photo_film_render_batch", "photo_film_render_preview", "photo_film_render_detail", "photo_film_batch_end"):
             assert symbol.encode() + b"\0" in library, f"{name} missing {symbol}"

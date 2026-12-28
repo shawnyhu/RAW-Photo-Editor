@@ -64,13 +64,19 @@ def staged_timeout(folder):
     detail.first_paint = 5.4
     assert queue.wait_for_paint(5.45) and not queue.wait_for_paint(5.6)
     detail.warm_pan = True
-    assert queue.wait_for_paint(5.9) and not queue.wait_for_paint(7.51)
+    assert queue.wait_for_paint(5.9)
+    for platform, limit in (('darwin', 2.5), ('win32', 10.)):
+        with patch.object(queue, 'sys', Mock(platform=platform)):
+            assert queue.wait_for_paint(detail.started + limit - .01)
+            assert not queue.wait_for_paint(detail.started + limit)
     detail.warm_pan = False
     detail.tiles.append(queue._Tile((6, 2, 9, 6), folder / 'b.npy'))
     assert queue.wait_for_paint(6.)
     detail.tiles[-1].texture = object()
     detail.pan_paint = 6.
     assert queue.wait_for_paint(6.02) and not queue.wait_for_paint(6.1)
+    with patch.object(queue, 'sys', Mock(platform='win32')):
+        assert not queue.wait_for_paint(7.51)  # No pending pan. Do not wait for the cap.
     preview_guard.invalidate_focus()
     assert detail.invalidated()
     queue.during_composite()

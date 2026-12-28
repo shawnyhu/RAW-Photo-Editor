@@ -231,6 +231,8 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     previous = None
     first = None
     aligned = False
+    busy_ticks = mismatches = 0
+    last_pixel = None
     timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 1200 if large else 480
     while monotonic() - start < timeout:
         yield
@@ -241,6 +243,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             # Exercise repainting the same texture throughout a busy composite.
             area.tag_redraw()
         if preview_guard.busy():
+            busy_ticks += 1
             stable = None
             continue
         viewer = area.spaces.active.image
@@ -254,7 +257,11 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             stable = None
             continue
         if first is None:
-            if not matches(photo, pixel(viewer, size)):
+            # Keep the existing sample for timeout diagnostics. A second
+            # Image.pixels slice can copy the entire 24 MP Viewer again.
+            last_pixel = pixel(viewer, size)
+            if not matches(photo, last_pixel):
+                mismatches += 1
                 continue
             first = monotonic() - start
             print(f'{stage} first +{first:.3f}s {size}', flush=True)
@@ -309,7 +316,11 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             assert focus is None or aligned, (stage, frame, focus)
             print(f'{stage} settled +{monotonic()-start:.3f}s {size} view {frame} RGBA {rgba}', flush=True)
             return frame
-    raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
+    pending = edited_preview._fit_requests.get(bpy.context.window.as_pointer())
+    raise AssertionError((stage, 'preview timed out', previous, photo.status, stable, dict(
+        busy_ticks=busy_ticks, mismatches=mismatches, last_pixel=last_pixel, first=first, aligned=aligned,
+        active=bpy.context.window.scene == photo.scene, fitting=bool(pending),
+        matching_decode=bool(pending and pending.decode_key == photo.decode_key))))
 
 
 def correct_stripes(red, vertical):

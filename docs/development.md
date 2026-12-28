@@ -203,6 +203,23 @@ blender -b --offline-mode --python-exit-code 1 -P tests/film_tile_raw.py -- /pat
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/focus_zoom_ui.py -- /path/to/new-marker.txt /path/to/example.dng 3840 2160
 ```
 
+#### RAW 首次放大、共享读回与人像内存
+
+beta.23 在普通 LibRaw 外链原片上也能提前显示首个 1:1 图块。要求单一彩色 Viewer、标准显示、启用 View as Render、无平铺，且 Reader 与 Developer 的请求键和显影参数完全相同。默认 AUTO 校准、相机白平衡、无外观和 AS_SHOT 曝光才尝试。切换视图、曝光、显示设置或文件时丢弃不再匹配的请求。Mac 交接等待上限为 2.5 秒。Windows 工作较慢时若仍有局部任务在途或已有可绘制结果，最多可等到 10 秒。观察正常交接应在显示后尽快完成，超时则检查绑定后是否仍沿用同一请求。多个 Viewer、Apple RAW、自定义校准、实时美肤改变输入或实际几何变换继续按原有方式求值。
+
+在已安装并启用插件的全新 Blender 配置下运行。窗口测试需要独立进程，每次换用空的标记路径。第二条可追加 `--trace-pan` 定位读回、上传及 Reader 交接，带探针的数据应单列。第三条只在本机读取自有原片，检查全幅线性像素、白平衡、相机校准、测光及平移读回，临时目录需能放下两份全尺寸 EXR。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/adaptive_preview_decode.py -- --installed
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/new-marker.txt --pan-grain --raw-dng
+blender -b --offline-mode --python-exit-code 1 -P tests/raw_preview_io.py -- /path/to/photo.arw /path/to/photo.dng
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 4242 --repeat 2 --raw-dng --portraits --verify-float --resources --check-cleanup
+```
+
+`tests/dng_chart.py` 以未压缩 RGGB 传感器数据生成 DNG，不带内嵌预览。上述最后一条使用两张位置不同的人像，输出为质量 95 的 JPEG。替换 `--raw-dng` 为 `--icc` 可复测原来的 JPEG 输入。两版每张均核对非空蒙版、Film 浮点输出和 JPEG 解码像素。不要将计时与 JPEG 或不同尺寸的预览样本混合。
+
+Mac 后台标准人像若满足条件，在原生调用前读取当前进程占用并查询设备建议工作集。检查 `metal_mode` 和 `scratch_saved_bytes`，同时记录 `scratch_allocated_bytes`、进程峰值及系统压缩量。内存节省按实际分配核对。系统计数包含其他任务。策略测试可用 `c++ -std=c++17 tests/metal_memory.cpp -o /tmp/metal-policy && /tmp/metal-policy`。修改 Metal 源码后按随库提供的 `build_macos.py` 重建 arm64 库并核验签名。
+
 #### 跨尺寸预览和最终输出校验
 
 在已安装并启用插件的空白配置中运行。前三项用于 Windows 和 Mac，最后一项要求能触发大图保护的 Apple Silicon 测试机。测试较早版本时去掉 `--require-reuse`。在内存预算较高的 Mac 上也去掉 `--expect-protection`。
@@ -230,6 +247,7 @@ python tests/preview_records.py 1.5.0-beta.18 dist/raw_photo_editor-1.5.0-beta.1
 python tests/preview_records.py 1.5.0-beta.19 dist/raw_photo_editor-1.5.0-beta.19.zip
 python tests/preview_records.py 1.5.0-beta.20 dist/raw_photo_editor-1.5.0-beta.20.zip
 python tests/preview_records.py 1.5.0-beta.21 dist/raw_photo_editor-1.5.0-beta.21.zip
+python tests/preview_records.py 1.5.0-beta.23 dist/raw_photo_editor-1.5.0-beta.23.zip
 ```
 
 #### macOS 合成线程与人像导出

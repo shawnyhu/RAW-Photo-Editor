@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0-beta.23 — 2026-12-29
+
+- Start a 1:1 Film detail as soon as a linked LibRaw photo finishes developing with the default camera profile, camera white balance and automatic exposure off. Recheck the source, grade and display before keeping the result. Single-channel, tiled and non-rendered views skip the early overlay.
+- Reuse up to 32 MiB of decoded scanlines for the first pan. Large photos can now reuse the same worker for a second bounded crop, without starting a concurrent renderer. Full-size RAW previews use faster lossless EXR compression.
+- On slower Windows systems, give an in-flight RAW crop and its first pan time to finish before the Reader starts a competing full-frame composite.
+- Reduce temporary memory during skin detection and guided filtering. On Apple Silicon, check the live memory footprint before allocating Production grain buffers for masked portraits. Reuse the existing full-precision scratch buffers under pressure.
+
 ## 1.5.0-beta.21 — 2026-12-28
 
 - On macOS, show the first **1:1** detail and accept pans while the full image is waiting to enter the compositor. This applies to linked, already developed photos such as JPEGs in the standard single-Viewer workflow with automatic exposure off. The editor checks the source, edits and display settings again during the handoff.

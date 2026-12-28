@@ -1,0 +1,6 @@
+job,platform,suite,test,profile,result,seconds,context_warning_lines,installer_sha256,timeout_round,target,last_idle_s,viewer_rgba
+161899096888,macOS-15.8.3-arm64-arm-64bit-Mach-O,ui,adaptive_preview_ui-large,1.5.0-beta.23,-4,1335.375,0,c57262eecb520038079a2abf92bbe404d43f3a00a8e2e3efee472686ea0891be,3,blue.jpg,,
+161929950702,macOS-15.8.3-arm64-arm-64bit-Mach-O,largecheck,adaptive_preview_ui-large,1.5.0-beta.23,-4,1318.063,0,c57262eecb520038079a2abf92bbe404d43f3a00a8e2e3efee472686ea0891be,2,red.jpg,1190.04,"(0.0, 0.14599609375, 0.6181640625, 1.0)"
+161929950702,macOS-15.8.3-arm64-arm-64bit-Mach-O,largecheck,adaptive_preview_ui-large1,1.5.0-beta.21,0,128.406,0,518eb336b330032dd6ee45eb58e6ef1f7d82bd06caef4659f198930b714f8778,,,,
+161929950702,macOS-15.8.3-arm64-arm-64bit-Mach-O,largecheck,adaptive_preview_ui-large2,1.5.0-beta.23,0,140.599,0,c57262eecb520038079a2abf92bbe404d43f3a00a8e2e3efee472686ea0891be,,,,
+161929950702,macOS-15.8.3-arm64-arm-64bit-Mach-O,largecheck,adaptive_preview_ui-large3,1.5.0-beta.23,-4,1308.077,0,c57262eecb520038079a2abf92bbe404d43f3a00a8e2e3efee472686ea0891be,3,blue.jpg,1190.04,"(0.544921875, 0.032928466796875, 0.0011920928955078125, 1.0)"
