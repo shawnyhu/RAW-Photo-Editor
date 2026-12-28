@@ -168,7 +168,9 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/trace.txt --pan-grain --trace-pan
 ```
 
-用 `--pinned` 检查两张 1920×1280 图像在六节点下的连续查焦。第一次切到新照片，随后五次在已看过的两张照片之间切换。每次检查原尺寸 Viewer 的目标颜色、解码键和可视区域中心偏差。记录中的 `first` 是原尺寸 Viewer 首次具备目标颜色，`aligned` 还要求视野已经恢复到 1:1 且中心偏差小于一个像素，`settled` 则需处理结束且视野连续稳定。beta.12 双平台计时完成后才增加了 `aligned`，旧记录只检查最终定位。
+用 `--pinned` 检查两张 1920×1280 图像在六节点下的连续查焦。第一次切到新照片，随后五次在已看过的两张照片之间切换。每次检查原尺寸 Viewer 的目标颜色、解码键和可视区域中心偏差。记录中的 `first` 是原尺寸 Viewer 首次具备目标颜色，`aligned` 还要求视野已经恢复到 1:1 且中心偏差小于一个像素，`settled` 则需处理结束且视野连续稳定。beta.13 的对照表开始记录两版的 `aligned`，更早的记录只检查最终定位。
+
+改用 `--pinned-detail` 可以测锁定 1:1 后首次切图的局部清晰时间。只有第二张图卡有两像素条纹。脚本要求在屏幕绘制后看到该条纹，再检查最终 Viewer 的同一区域。看 `PINNED_DETAIL` 的 `tile_s`，单独记录整幅 Viewer 的 `first` 和 `aligned`。这组图卡与 `--pinned` 略有不同，不能混算。
 
 单独运行 `viewer_keep_focus_ui.py` 检查侧栏、跳过照片、不同尺寸、反射和纵横画幅。用 `--early-zoom` 观察首次适屏时的放大，记录触发时的 Film 状态。用 `--trace-pan` 把解码完成、绑定、发出图块请求、主线程发现文件及其上传显示分开。带探针的时间用来定位等待，不合并到正常速度对照。
 
@@ -181,11 +183,36 @@ blender -b --offline-mode --python-exit-code 1 -P tests/film_tile_raw.py -- /pat
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/focus_zoom_ui.py -- /path/to/new-marker.txt /path/to/example.dng 3840 2160
 ```
 
+#### 跨尺寸预览和最终输出校验
+
+在已安装并启用插件的空白配置中运行。前三项用于 Windows 和 Mac，最后一项要求能触发大图保护的 Apple Silicon 测试机。测试较早版本时去掉 `--require-reuse`。在内存预算较高的 Mac 上也去掉 `--expect-protection`。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_preview_session.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_export_session.py -- --exact
+blender -b --offline-mode --python-exit-code 1 -P tests/film_preview_exr.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_mixed_batch.py -- --installed --expect-protection --compare-preview --require-reuse
+```
+
+用 `PREVIEW_GEOMETRY` 检查同一帧复用、换帧重建和独立渲染的浮点结果。EXR 用例可加 `-- /path/to/rgba.exr`，隔离测量已处理图像的读写和字节数。`--compare-preview` 对同一 Film 输入先做一次独立的预览渲染，再继续原有导出。核对 `PREVIEW_MIXED` 和 `MIXED_BATCH_ITEM` 的浮点摘要及保护模式。此项会改变设备负载，正常导出测速须另跑。
+
 用以下命令可在普通 Python 环境复核已提交的两平台对照表。安装包路径为可选参数。脚本校验版本与安装包摘要、按键顺序、预览时间先后、焦点漂移、相同平台和输入的胶片浮点、最终 JPEG 解码像素及人像蒙版摘要。它会列出有警告的测试，并在记录存在失败时退出非零。例如 beta.11 会报告 Windows 提前放大的失败。复核记录不能代替重新运行 Blender。
 
 ```sh
-python tests/preview_records.py 1.5.0-beta.12 dist/raw_photo_editor-1.5.0-beta.12.zip
+python tests/preview_records.py 1.5.0-beta.13 dist/raw_photo_editor-1.5.0-beta.13.zip
+python tests/preview_records.py 1.5.0-beta.16 dist/raw_photo_editor-1.5.0-beta.16.zip
 ```
+
+#### Windows 颗粒与分块接缝
+
+修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_vulkan_support.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_tile.py -- --installed --real-film
+```
+
+第一个用例用 7008×300 浮点输入触发内部切块。分别比较两种模式下 `GRAIN_SUPPORT` 对应的 `standard` 和 `extreme` 摘要。默认模式必须与整幅对照逐位一致。旧版 beta.13 只有极端参数与整幅对照不同。第二个用例检验图块内部、重叠区域和角落，在更换尺寸后再渲染整幅核对。普通照片在改版前后的成片对照仍需单独跑六节点导出。
 
 #### 与 Capture One 做同机交互对照
 
