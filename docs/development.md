@@ -190,6 +190,10 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 `--trace-pan` 还会让测试子进程通过 `tests/trace_pan_worker.py` 运行已安装的入口。父子进程共用单调时钟。`PAN_TRACE` 后第一列为相对放大操作的秒数。`worker` 行记录调用开始时间及该调用持续的毫秒数。`_detail` 包含 `_read_window`、`render_rgba` 和处理后写盘等操作，部分耗时重叠。`render_rgba` 包含原生调用及等待，不能当作纯 GPU 时间。测试探针随源码分发，日常预览不启用。
 
+从 beta.21 开始，在 Mac 的单一标准彩色 Viewer 上，用 `--pan-grain --trace-pan` 检查首次放大。外链 JPEG 的 Reader 和 Developer 共用刚解码的同一份全幅 EXR、自动曝光关闭且适屏 Film 已就绪时，`request staged` 应早于 `bind reader`。若绑定后的输入仍匹配，`adopted` 表示沿用已绘制的图块。记录首次绘制、两次平移和整图稳定四个时间。用相同的两份安装包在独立进程按旧、新、新、旧、新、旧、旧、新的顺序运行不带探针的 `--pan-grain`，保留所有样本。Windows 将前后四次拆成两组。切勿把提前绘制当作整幅合成完成。
+
+在安装包配置下运行 `blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py`。脚本用临时图像和模拟的 Mac 任务测试提前请求、平移、超时、显示状态和输入失效。它不能代替 Metal 实测。换成 `tests/film_exchange.py` 检查可重新载入的显影图和临时蒙版在 Film 接收像素之后的释放条件及重新读取。
+
 若要定位切图等待，在上面的 `-P tests/adaptive_preview_ui.py` 前加 `-P tests/switch_probe.py`，末尾选择 `--pinned` 或 `--browse`。同时保存标准错误流。每次进入 `gallery._activate` 时重新计时。`SWITCH_PROBE` 行给出主线程调用的开始偏移和耗时，单位均为毫秒。嵌套调用会重复计入时间，不能相加。合成结束回调、恢复查焦位置、缩略图读回和屏幕上实际显示的时间应分别查看。
 
 可用自有的大尺寸原片复测实际画幅。第一条命令在后台比较旧、新颗粒边距，临时目录需要能容纳全幅浮点 EXR。第二条命令在窗口核对定点查焦，最后两个参数为已知的实际显影宽、高。请使用横向照片，避免在日志或仓库内提交私人照片。
@@ -225,6 +229,7 @@ python tests/preview_records.py 1.5.0-beta.17 dist/raw_photo_editor-1.5.0-beta.1
 python tests/preview_records.py 1.5.0-beta.18 dist/raw_photo_editor-1.5.0-beta.18.zip
 python tests/preview_records.py 1.5.0-beta.19 dist/raw_photo_editor-1.5.0-beta.19.zip
 python tests/preview_records.py 1.5.0-beta.20 dist/raw_photo_editor-1.5.0-beta.20.zip
+python tests/preview_records.py 1.5.0-beta.21 dist/raw_photo_editor-1.5.0-beta.21.zip
 ```
 
 #### macOS 合成线程与人像导出
@@ -239,6 +244,8 @@ blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py 
 ```
 
 最后一项测量独立进程内第一张人像。每次都用全新 Blender 进程和对应版本的独立安装配置，不清空系统的驱动或文件缓存。`film_setup_wait_s` 是调用 Film 前仍需等待设备准备的时间，包含在 `film_seconds` 中。它无法测量后台准备的总成本，也不包含原生渲染调用内部的延迟初始化。常规对照不加 `--trace-setup`。
+
+针对 Windows 软件 Vulkan 的计时差异，去掉上述最后一条命令的 `--portraits --trace-setup`，改用 `--trace-film-input` 单独启动八次。参数顺序为旧、新、新、旧、新、旧、旧、新。脚本在 Film 写入结果前计算输入 RGBA 和参数的 SHA-256，与输出摘要一并核对。计时排除哈希计算，但读取输入会改变缓存状态，故与普通测速分开。`film_cpu_seconds` 为原生调用期间整个进程内各线程的 CPU 时间之和，不能当成用户等待时间或 GPU 时间。
 
 #### Windows 颗粒与分块接缝
 

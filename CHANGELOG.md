@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0-beta.21 — 2026-12-28
+
+- On macOS, show the first **1:1** detail and accept pans while the full image is waiting to enter the compositor. This applies to linked, already developed photos such as JPEGs in the standard single-Viewer workflow with automatic exposure off. The editor checks the source, edits and display settings again during the handoff.
+- Reduce the work needed to prepare opaque Film details for display and redraw only the affected Viewer region.
+- On macOS, free reloadable source and portrait mask buffers once Film has captured its input for a standard six-effect JPEG export. The full-resolution Film settings and grain calculation are unchanged.
+
 ## 1.5.0-beta.20 — 2026-12-28
 
 - Revisit details in large photos with **Keep 1:1 Focus**. The editor checks memory before capturing a finished crop. Repeated visits can reuse that crop without reading the whole Viewer again.
