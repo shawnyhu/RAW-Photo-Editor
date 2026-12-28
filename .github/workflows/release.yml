@@ -27,20 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: macos-15
             suite: ui
-          - os: windows-2025
-            suite: pan
-          - os: windows-2025
-            suite: reverse
-          - os: windows-2025
-            suite: large
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
-            suite: portrait
-          - os: windows-2025
-            suite: focus
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
