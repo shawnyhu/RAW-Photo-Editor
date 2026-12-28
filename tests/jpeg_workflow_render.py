@@ -14,9 +14,10 @@ It requires a real skin mask and compares mask bytes before the film pass.
 --sequence varies the texture and processes separate JPEGs in the same session.
 --check-cleanup asserts that only the original node groups survive each export.
 Use --resources to log data-block counts and macOS process peak RSS after export.
+Use --trace-setup to measure how much of Film startup still blocks the first render.
 """
 from argparse import ArgumentParser
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -167,7 +168,19 @@ def export(folder, photo, index, batch):
             native['loaded_decodes'] = sum(image.has_data for image in bpy.data.images
                                            if image.get('photo_editor_decode_cache'))
             start = perf_counter()
-        result = render(*values, **kwargs)
+        if getattr(options, 'trace_setup', False):
+            finish = batch.finish_prepare
+
+            def measure_wait():
+                before = perf_counter()
+                finish()
+                native['film_setup_wait_s'] = round(perf_counter()-before, 6)
+
+            monitor = patch.object(batch, 'finish_prepare', measure_wait)
+        else:
+            monitor = nullcontext()
+        with monitor:
+            result = render(*values, **kwargs)
         native['film_seconds'] = round(perf_counter() - start, 4)
         if sys.platform == 'darwin':
             mode = getattr(engine._library(), 'photo_film_last_memory_mode', None)
@@ -286,6 +299,7 @@ if __name__ == '__main__':
     parser.add_argument('--icc', action='store_true')
     parser.add_argument('--verify-float', action='store_true')
     parser.add_argument('--resources', action='store_true')
+    parser.add_argument('--trace-setup', action='store_true')
     parser.add_argument('--sequence', action='store_true')
     parser.add_argument('--portraits', action='store_true')
     parser.add_argument('--check-cleanup', action='store_true',

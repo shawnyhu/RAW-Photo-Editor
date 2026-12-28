@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: ui
+            suite: firstportrait
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
