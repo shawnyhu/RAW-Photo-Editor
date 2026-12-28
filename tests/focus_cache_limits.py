@@ -4,7 +4,7 @@
 blender -b --offline-mode --python-exit-code 1 -P tests/focus_cache_limits.py
 """
 from types import SimpleNamespace as Obj
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -13,7 +13,26 @@ from bl_ext.user_default.raw_photo_editor import (
 )
 
 
+def check_large_refresh():
+    active = Obj(enable_for_preview=True, node_group=Mock())
+    muted = Obj(enable_for_preview=False, node_group=Mock())
+    scene = Obj(compositor_effects=[active, muted, Obj(node_group=None)])
+    with patch.object(cache.preview_guard, 'busy', return_value=False) as busy:
+        request = edited_preview._FitRequest(1, 2, 'test')
+        cache._refresh_large(scene, request)
+        active.node_group.update_tag.assert_called_once_with()
+        muted.node_group.update_tag.assert_not_called()
+        assert not request.interrupted and not request.refresh_large
+        for pending in (True, False):
+            busy.return_value = pending
+            cache._refresh_large(scene, request)
+            assert request.interrupted and request.refresh_large
+        active.node_group.update_tag.assert_called_once_with()
+    print('PASS large Viewer refresh waits for idle and skips disabled groups')
+
+
 def check():
+    check_large_refresh()
     viewer = Obj(size=(128, 96))
     area = Obj(spaces=Obj(active=Obj(image=viewer)))
     manager = Obj(blender_raw_keep_focus=True, windows=[object()])

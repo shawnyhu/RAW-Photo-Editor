@@ -1061,6 +1061,11 @@ def check_viewer_pixels(scene, viewer, *, empty=None):
     if not photo or not photo.image or not photo.image.has_data:
         return
     _viewer_retries[scene.session_uid] = (uid, 1)
+    tag_preview_effects(scene)
+
+
+def tag_preview_effects(scene):
+    """Make Blender evaluate the live effects without changing the graph."""
     for effect in scene.compositor_effects:
         if effect.node_group and effect.enable_for_preview:
             effect.node_group.update_tag()

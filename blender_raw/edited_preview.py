@@ -30,6 +30,7 @@ class _FitRequest:
     decode_key: str = ''
     focus: preview_view.BrowseFocus | None = None
     interrupted: bool = False
+    refresh_large: bool = False
 
     def matches(self, window):
         return (window and window.screen.session_uid == self.screen_id
@@ -175,6 +176,9 @@ def _fit_views():
             request.interrupted = False
             if scene.compositor_effects.active and not preview_view.debug_viewer(scene):
                 request.fallback = time.monotonic() + 2.
+                if request.refresh_large:
+                    request.refresh_large = False
+                    compositor.tag_preview_effects(scene)
                 scene.compositor_effects.active = scene.compositor_effects.active
                 retry = True
                 continue

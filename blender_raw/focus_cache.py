@@ -8,6 +8,8 @@ Image. Native composition remains the authority for every switch.
 from collections import OrderedDict
 from dataclasses import dataclass
 from math import ceil, floor, isfinite
+import os
+import sys
 import time
 
 import bpy
@@ -27,6 +29,10 @@ _overlay = None
 _handle = None
 _watch = None
 _waiting = None
+
+# On Sequoia, a warm, full-size compositor can report completion while
+# Blender's shared Viewer still holds the preceding scene's pixels.
+_SEQUOIA = sys.platform == 'darwin' and os.uname().release.split('.')[0] == '24'
 
 
 @dataclass
@@ -230,6 +236,16 @@ def bound_raster(photo):
         return False
 
 
+def _refresh_large(scene, request):
+    from . import compositor
+    if request.interrupted or preview_guard.busy():
+        # Drain the earlier scene first. Only the current request's timer
+        # may force evaluation, and only after Blender releases the graph.
+        request.refresh_large = request.interrupted = True
+    else:
+        compositor.tag_preview_effects(scene)
+
+
 def show(context, photo, request):
     global _overlay
     dismiss()
@@ -250,6 +266,8 @@ def show(context, photo, request):
             return
         _entries.move_to_end(scene.session_uid)
         large = item.view.image_width * item.view.image_height > 12_000_000
+        if large and _SEQUOIA:
+            _refresh_large(scene, request)
         # A busy software compositor can take several seconds even for a
         # small image. The matching composite, edits or a new selection
         # retire this overlay immediately. Time is only a last-resort guard.
