@@ -52,6 +52,43 @@ def schedule(scene, film, mask):
 
 
 def guards(scene, film, mask):
+    # Adding the workflow keeps Developer active. An unopened, bypassed
+    # Retouch card must not delay the first frame or a later zoom.
+    with patch.object(preview, '_start', side_effect=AssertionError('Unexpected worker')):
+        film.live_preview = False
+        for _ in range(2):
+            preview.resolution_changed(scene)
+            preview._tick()
+            assert not preview.busy() and preview.preview_status(mask) == ('IDLE', preview._DEFERRED)
+        key = preview._key(mask)
+        signature, _ = preview._signature(mask, scene)
+        preview._pending[key] = 0.
+        preview._seen[key] = signature
+        preview._tick()
+        assert not preview.busy() and key not in preview._seen
+        with patch.object(preview, '_signature', return_value=(signature, True)):
+            preview._tick()
+            assert not preview.busy() and mask.status == preview._WAITING_RAW
+        preview._tick()
+        assert not preview.busy() and mask.status == preview._DEFERRED
+        mask.selection = 'FACE'
+        assert not preview._defer_mask(scene, mask, ())
+        mask.selection = 'AUTO'
+        mask.smoothing = 3.
+        assert not preview._defer_mask(scene, mask, ())
+        mask.smoothing = 0.
+        mask.mask_edits = '[{}]'
+        assert not preview._defer_mask(scene, mask, ())
+        mask.mask_edits = ''
+        assert preview._defer_mask(scene, mask, ())
+        output = mask.id_data.nodes['Effect Output'].inputs['Image']
+        mask.id_data.links.new(mask.outputs['Skin Mask'], output)
+        assert not preview._defer_mask(scene, mask, ())
+        mask.id_data.links.new(mask.outputs['Image'], output)
+        scene.compositor_effects.active = scene.compositor_effects[2]
+        assert not preview._defer_mask(scene, mask, ())
+        film.live_preview = True
+    print('PASS inactive zero-strength Retouch stays idle until selected, adjusted or edited', flush=True)
     active = preview._active_nodes()
     for key, (owner, node, parents) in active.items():
         preview._seen[key] = preview._signature(node, owner, parents)[0]
@@ -172,6 +209,18 @@ def render(scene, film, mask):
         preview._before_history_change()
         assert session is preview._session and preview._recent_results
         assert all(not Path(j.snapshot_dir.name).exists() for j in (scan, detection))
+        film.live_preview = False
+        scene.compositor_effects.active = scene.compositor_effects[1]
+        developer = native.effect_node(scene.compositor_effects.active)
+        original = developer.exposure
+        developer.exposure = original + .5
+        preview._tick()
+        assert mask.status == preview._DEFERRED and not preview._result_image(mask)
+        assert not preview.busy()
+        developer.exposure = original
+        scene.compositor_effects.active = scene.compositor_effects[2]
+        preview._tick()
+        assert preview._result_image(mask)['retouch_faces'] == 1 and start.call_count == 2
     print('PASS real Film and skin detection, two isolated workers, two cached results', flush=True)
 
 

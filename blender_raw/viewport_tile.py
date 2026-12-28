@@ -123,6 +123,9 @@ class _Detail:
     demand: tuple = ()
     due: float = 0.
     drawn: bool = False
+    slot: object = None
+    span: tuple = ()
+    warm_pan: bool = False
 
 
 _detail = None
@@ -143,7 +146,10 @@ def active():
 
 
 def awaiting_first():
-    return _detail is not None and not _detail.tiles
+    detail = _detail
+    return detail is not None and (not detail.tiles or
+                                   (detail.slot is not None and detail.slot.is_dir()) or
+                                   (detail.warm_pan and detail.pending is not None))
 
 
 def _reap():
@@ -176,6 +182,11 @@ def clear():
         return
     if detail.worker:
         _retire(detail.worker)
+    if detail.slot:
+        try:
+            detail.slot.rmdir()
+        except OSError:
+            pass  # Already closed, or accepted by the renderer.
     if detail.pending:
         try:
             detail.pending.path.unlink(missing_ok=True)
@@ -185,8 +196,17 @@ def clear():
         _redraw(detail)
 
 
-def _send(detail, plan, folder):
+def _can_pan(plan):
+    x, y, right, top = plan['padded']
+    w, h = plan['size']
+    return (right - x) * (top - y) <= 3_000_000 and w * h <= 24_000_000
+
+
+def _send(detail, plan, folder, *, first=False):
     name = "detail-" + uuid4().hex
+    if first and _can_pan(plan):
+        detail.slot = folder / (name + '.slot')
+        detail.slot.mkdir()
     film_session.publish(folder / 'detail.json', dict(detail.inputs, plan=plan, name=name))
     detail.pending = _Tile(tuple(plan['box']), folder / (name + '.npy'))
 
@@ -209,6 +229,11 @@ def _pan(detail, now):
         return
     center, span = detail.demand
     detail.demand = ()
+    # The native renderer rebuilds on size changes. At the same zoom the
+    # measured span can drift by fractions of a pixel between draw calls.
+    if detail.span and all(abs(a - b) < 1 for a, b in zip(detail.span, span)):
+        span = detail.span
+    detail.span = span
     plan = film_tile.plan(detail.recipe, detail.size, center, span)
     if not plan:
         return
@@ -216,12 +241,18 @@ def _pan(detail, now):
         if _covers(detail.tiles[index].box, plan['box']):
             detail.tiles.append(detail.tiles.pop(index))
             return
-    # The first detail uses the existing Film worker. Only start a second,
-    # Python-only worker after an actual pan, when the first worker may be
-    # in a long native full-frame scan. Bound its additional GPU footprint.
-    x, y, r, t = plan['padded']
-    if (r - x) * (t - y) > 3_000_000 or detail.size[0] * detail.size[1] > 24_000_000:
+    if not _can_pan(plan):
         return
+    slot, detail.slot = detail.slot, None
+    if slot and slot.is_dir():
+        name = 'detail-' + uuid4().hex
+        request = dict(detail.inputs, plan=plan, name=name)
+        if film_session.offer_pan(slot, request):
+            detail.pending = _Tile(tuple(plan['box']), slot.parent / (name + '.npy'))
+            detail.warm_pan = True
+            return
+    # A later movement can arrive during a long native full-frame scan.
+    # Only then start a second worker, subject to the same memory bounds.
     if detail.worker and detail.worker[0].poll() is not None:
         detail.worker[1].cleanup()
         detail.worker = None
@@ -248,7 +279,8 @@ def _request(scene, views):
             or size != (scene.render.resolution_x, scene.render.resolution_y)):
         return
     recipe = dict(film_node.recipe(film), frame=scene.frame_current_final)
-    plan = film_tile.plan(recipe, size, view.center, (view.width / scale, view.height / scale))
+    span = (view.width / scale, view.height / scale)
+    plan = film_tile.plan(recipe, size, view.center, span)
     if not plan:
         return
     signature, missing = film_preview._signature(film, scene)
@@ -261,7 +293,8 @@ def _request(scene, views):
     session.last = time.monotonic()
     detail = _Detail(key, view, (signature, levels, last.session_uid), size, recipe,
                      inputs, session.last, preview_guard.detail_revision)
-    _send(detail, plan, session.folder)
+    detail.span = span
+    _send(detail, plan, session.folder, first=True)
     _detail = detail
 
 
@@ -320,6 +353,13 @@ def load():
             return
         tile = detail.pending
         if not tile.path.is_file():
+            failed = tile.path.with_suffix('.failed')
+            if failed.is_file():
+                failed.unlink(missing_ok=True)
+                detail.pending = None
+                detail.warm_pan = False
+                if not detail.tiles:
+                    clear()
             return
         x, y, right, top = tile.box
         pixels = np.load(tile.path, allow_pickle=False)
@@ -329,6 +369,7 @@ def load():
         tile.pixels = pixels.ravel()
         detail.tiles.append(tile)
         detail.pending = None
+        detail.warm_pan = False
         while len(detail.tiles) > _MAX_TILES or sum(t.area for t in detail.tiles) > _MAX_PIXELS:
             detail.tiles.pop(0)
         _redraw(detail)

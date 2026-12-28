@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0-beta.7 — 2026-12-28
+
+- Inspect a second detail with the warm renderer when panning immediately after the first tile appears. This reuses the same whole-photo levels and avoids an intermediate file. Later pans keep the independent worker and memory limits.
+- Double-click or choose **1:1** to request detail without waiting for the wheel debounce. The button changes to **Fit** at actual pixels.
+- Use the left and right arrows in the photo Viewer to move through filtered photos. Idle JPEG read-ahead follows the direction of travel.
+- Leave skin detection idle for unused default Retouch cards. Select the card, adjust it or open the brush to request the mask. Linked masks and exports keep their existing processing.
+
 ## 1.5.0-beta.6 — 2026-12-28
 
 - Double-click a point in the photo workspace to see it at 1:1 in the visible part of the editor. Double-click again to fit.

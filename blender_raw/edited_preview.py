@@ -39,6 +39,12 @@ def fitting(scene):
     return any(item[1] == scene.session_uid for item in _fit_requests.values())
 
 
+def awaiting_viewer(context):
+    """True only for the temporarily empty editor waiting for a new Reader."""
+    entry = _deferred.get(context.window.as_pointer())
+    return bool(entry and entry[0] == context.screen.session_uid and context.area.as_pointer() in entry[1])
+
+
 def _schedule_fit():
     if _fit_requests and not bpy.app.timers.is_registered(_fit_views):
         bpy.app.timers.register(_fit_views, first_interval=.05)

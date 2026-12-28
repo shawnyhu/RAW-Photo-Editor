@@ -106,7 +106,7 @@ def plan(recipe, size, center, span):
                 padded=(left, bottom, left+pw, bottom+ph), recipe=local)
 
 
-def render(plan, source, exposure, destination):
+def render(plan, source, exposure, destination, *, prepare=None):
     """Publish only the inner, bottom-up, premultiplied linear Rec.709 RGBA pixels."""
     import numpy as np
     if __package__:
@@ -121,11 +121,14 @@ def render(plan, source, exposure, destination):
     pixels, _, _ = film_backend._render_pixels(
         source, plan['recipe'], raw_exposure=0. if exposure is None else exposure, tile=plan)
     visible = pixels[top-y1:top-y0, x0-left:x1-left][::-1]
+    if prepare is not None and not prepare(visible):
+        return False
     destination = Path(destination)
     tmp = NamedTemporaryFile(dir=destination.parent, delete=False)
     try:
         with tmp:
             np.save(tmp, visible, allow_pickle=False)
         Path(tmp.name).replace(destination)
+        return True
     finally:
         Path(tmp.name).unlink(missing_ok=True)

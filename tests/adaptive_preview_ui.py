@@ -117,6 +117,9 @@ def ready(photo, size):
         status, message = film_preview.preview_status(node)
         assert status != 'ERROR', message
         image = film_preview._result_image(node)
+        if (node.bl_idname == retouch_node.TYPE and status == 'IDLE' and image is None
+                and node.status == getattr(film_preview, '_DEFERRED', None)):
+            continue
         if status != 'READY' or not image or tuple(image.size) != size:
             return False
     return True
@@ -259,6 +262,7 @@ def inspect_pans(window, area, region, start, readings):
                 print('PAN_GRAIN Viewer at', frame[:2], 'contrast', contrast, flush=True)
         if not used_viewer:
             assert len(state.tiles) == 2 and original in state.tiles
+        print('PAN_WORKER', step, 'secondary' if state.worker else 'shared', flush=True)
         print('PAN_GRAIN', step, 'visible_s', round(monotonic()-started, 4),
               'source', 'viewer' if used_viewer else 'tile',
               'boxes', [t.box for t in state.tiles], flush=True)
@@ -305,6 +309,10 @@ def check(folder):
     initial = yield from wait_frame(area, region, red, 'first fit', select(red))
     check_fit(initial, region)
     print('PREVIEW_DEVICE', red.scene.render.compositor_device, flush=True)
+    if not skip_film:
+        mask = native_effects.effect_node(red.scene.compositor_effects[2])
+        print('PREVIEW_MASK', film_preview.preview_status(mask)[0], mask.status, flush=True)
+        del mask
     if rapid_switch:
         from bl_ext.user_default.raw_photo_editor import adaptive_preview
         fitted_key = red.decode_key

@@ -63,6 +63,7 @@ _DRAFT = "photo_editor_film_draft"
 _WAITING_RAW = "Waiting for RAW preview"
 _QUEUED = "Queued"
 _DETECTING = "Detecting skin"
+_DEFERRED = "Skin detection on demand"
 _CACHE_SIGNATURE = 'photo_editor_film_preview_v3'
 _RETOUCH_SIGNATURE = 'photo_editor_retouch_preview_v2'
 
@@ -116,14 +117,19 @@ def _retouch_status(node):
         return phase, 'Queued · Skin detection'
     if phase == 'PROCESSING':
         return phase, _DETECTING
-    if node.status == _WAITING_RAW:
-        return 'IDLE', _WAITING_RAW
+    if node.status in {_WAITING_RAW, _DEFERRED}:
+        return 'IDLE', node.status
     if node.status and node.status not in {_QUEUED, _DETECTING, 'Ready'}:
         return 'ERROR', 'Error · ' + node.status
     image = _result_image(node)
     if image and node.status == 'Ready':
         return 'READY', 'Ready · ' + retouch_node.detection_summary(node, image)
     return 'IDLE', 'Waiting for skin detection'
+
+
+def can_request_mask(node):
+    """The brush may wait for an on-demand or already running detector."""
+    return node.status == _DEFERRED or _worker_phase(node) is not None
 
 
 def preview_status(node):
@@ -767,6 +773,26 @@ def _optional_mask(node):
             and not node.mask_edits and 'Skin Mask' in node.outputs and not node.outputs['Skin Mask'].is_linked)
 
 
+def _defer_mask(scene, node, parents):
+    """A pristine, inactive photo card has no need for a detector until first use."""
+    from . import native_effects, retouch_editor, viewport_tile
+    if (bpy.app.background or parents or not scene.get('blenderraw_photo_id') or scene.animation_data
+            or node.selection != 'AUTO' or not _optional_mask(node) or retouch_editor.editing(node)):
+        return False
+    root = node.id_data
+    active = scene.compositor_effects.active
+    if ((active and active.node_group == root) or root.get(native_effects.KIND_TAG) != retouch_node.TYPE
+            or not node.get(native_effects.PRIMARY_NODE_TAG) or len(root.nodes) != 3
+            or root.animation_data or not node.node_tree or node.node_tree.animation_data
+            or any(area.type == 'NODE_EDITOR' and area.spaces.active.edit_tree == root
+                   for window in bpy.context.window_manager.windows if window.screen for area in window.screen.areas)):
+        return False
+    try:
+        return viewport_tile._identity(node)
+    except (AttributeError, KeyError, RuntimeError, ValueError):
+        return False  # A modified group keeps the ordinary preview path.
+
+
 def _parallel_pair(active, now):
     """Only overlap independent reads of the same immutable Developer EXR."""
     if (bpy.app.background or len(_pending) != 2 or _dragging or jobs.export_running()
@@ -931,8 +957,12 @@ def _tick():
                 node.status = _WAITING_RAW
                 redraw = True
             continue
-        if portrait and not cached and not node.status:
+        if portrait and not cached and node.status in {'', _DEFERRED}:
             _seen.pop(key, None)
+            if node.status == _DEFERRED:
+                # A restored card can still have a queued notification for an
+                # older input. First use always starts with the current signature.
+                _pending.pop(key, None)
         changed = signature != _seen.get(key)
         if changed or key in _pending:
             # Loading a graph can queue the same request as an edit. Check the actual inputs
@@ -948,9 +978,16 @@ def _tick():
                 # mask would retouch unrelated pixels after a crop or photo swap.
                 if portrait and cached:
                     _clear_result(node)
+                if portrait and _defer_mask(scene, node, parents):
+                    _pending.pop(key, None)
+                    _seen.pop(key, None)
+                    if node.status != _DEFERRED:
+                        node.status = _DEFERRED
+                        redraw = True
+                    continue
                 if changed and (key in _seen or key not in _pending):
                     scaled = scene.session_uid in resized
-                    _pending[key] = now if scaled else now + 0.35
+                    _pending[key] = now if scaled or node.status == _DEFERRED else now + 0.35
                     if portrait:
                         node.status = _QUEUED
                     elif key in _seen and not scaled:

@@ -562,7 +562,14 @@ def _activate(context, index, photo, extend=False, toggle=False):
         for i, item in enumerate(library.photos):
             if item.selected != (i == index):
                 item.selected = i == index
-        _anchors[_key(context)] = photo.uid
+        if _is_gallery(context):
+            _anchors[_key(context)] = photo.uid
+        else:
+            # Shift-click in the Gallery should start at the photo chosen
+            # with a Viewer shortcut, even after an earlier mouse selection.
+            for area in context.screen.areas:
+                if area.ui_type == GALLERY_TYPE:
+                    _anchors[area.as_pointer()] = photo.uid
     if not toggle and not extend:
         bpy.ops.blender_raw.open_photo(uid=photo.uid)
     _redraw(context)
@@ -693,6 +700,59 @@ class BR_OT_gallery_navigate(bpy.types.Operator):
             _offsets[key] = _reveal_row(layout, pos)
             _activate(context, *shown[pos])
         _redraw(context)
+        return {'FINISHED'}
+
+
+def _neighbor(lib, scene, previous):
+    # Active index is shared by all windows. Navigate from this window's
+    # actual photo, including if another window just changed that index.
+    shown = _filtered(lib)
+    step = -1 if previous else 1
+    for pos, (_, photo) in enumerate(shown):
+        if photo.scene == scene:
+            target = pos + step
+            return shown[target] if 0 <= target < len(shown) else None
+    # Changing the filter can hide the current photo. Continue from its
+    # position in the catalog, skipping the hidden rows without wrapping.
+    current = next((i for i, photo in enumerate(lib.photos) if photo.scene == scene), None)
+    if current is not None:
+        entries = reversed(shown) if previous else shown
+        return next((entry for entry in entries if (entry[0] - current) * step > 0), None)
+
+
+class BR_OT_browse_photo(bpy.types.Operator):
+    bl_idname = "blender_raw.browse_photo"
+    bl_label = "Browse Photos in Viewer"
+    bl_description = "Show the previous or next photo matching the Gallery filters"
+    bl_options = {'INTERNAL'}
+    previous: BoolProperty(name="Previous", options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        from . import viewer_background
+        if (not viewer_background.is_viewer(context) or not context.region or context.region.type != 'WINDOW'
+                or not context.scene.get(compositor.PHOTO_TAG) or context.space_data.show_repeat
+                or context.screen.is_animation_playing or context.window.modal_operators
+                or getattr(context, 'region_popup', None)):
+            return False
+        tool = context.workspace.tools.from_space_image_mode('VIEW')
+        if tool and tool.idname != 'builtin.sample':
+            return False
+        image = context.space_data.image
+        return image.type == 'COMPOSITING' if image else edited_preview.awaiting_viewer(context)
+
+    def invoke(self, context, event):
+        # Hold to browse, but don't grow a queue of unopened previews. Manual
+        # presses can still skip ahead immediately during a cold Reader load.
+        if event.is_repeat and edited_preview.fitting(context.scene):
+            return {'FINISHED'}
+        return self.execute(context)
+
+    def execute(self, context):
+        target = _neighbor(catalog.library(context), context.scene, self.previous)
+        if target:
+            _activate(context, *target)
+        # Consume the key at both ends too so Blender doesn't step the frame.
         return {'FINISHED'}
 
 
@@ -1746,7 +1806,8 @@ def _clear_cache(*_):
     _navigation_timers.clear()
 
 
-_classes = (BR_GalleryPreferences,BlenderRawGalleryTree,BR_OT_gallery_click,BR_OT_gallery_navigate,BR_OT_gallery_scrollbar,BR_OT_rate_photos,
+_classes = (BR_GalleryPreferences,BlenderRawGalleryTree,BR_OT_gallery_click,BR_OT_gallery_navigate,BR_OT_browse_photo,
+            BR_OT_gallery_scrollbar,BR_OT_rate_photos,
             BR_OT_flag_photos,BR_OT_copy_adjustments,BR_OT_paste_adjustments,BR_MT_gallery_photo,BR_OT_gallery_context,
             BR_OT_gallery_filter,BR_OT_gallery_details,BR_OT_edit_gallery_tags,
             BR_PT_gallery_display,BR_PT_gallery_sidebar,
@@ -1797,6 +1858,14 @@ def register():
             item = km.keymap_items.new(BR_OT_gallery_navigate.bl_idname,key,'PRESS',ctrl=ctrl,alt=alt,head=True)
             item.properties.action = action
             _keymaps.append((km,item))
+        # Blender's Frames keymap runs before Image. The standard Viewer
+        # tool runs first, so no application-wide arrow shortcuts are needed.
+        image_keys = config.keymaps.new(name='Image Editor Tool: Sample', space_type='IMAGE_EDITOR',
+                                        region_type='WINDOW', tool=True)
+        for key in ('LEFT_ARROW', 'RIGHT_ARROW'):
+            item = image_keys.keymap_items.new(BR_OT_browse_photo.bl_idname, key, 'PRESS', repeat=True)
+            item.properties.previous = key == 'LEFT_ARROW'
+            _keymaps.append((image_keys, item))
         # View2D handles the wheel before Node Generic and normally zooms the canvas.
         # The operator's poll confines these bindings to a Gallery WINDOW region.
         view_keys = config.keymaps.new(name='View2D', space_type='EMPTY', region_type='WINDOW')

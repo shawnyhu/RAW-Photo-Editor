@@ -21,6 +21,10 @@ def stop(*_):
         _active.cancel(None)
 
 
+def editing(node):
+    return _active is not None and _active.key == (node.id_data.session_uid, node.as_pointer())
+
+
 def _draw():
     if _active:
         retouch_draw.draw(_active)
@@ -50,17 +54,34 @@ class BR_OT_edit_skin_mask(bpy.types.Operator):
 
     def invoke(self, context, event):
         global _active
+        from . import film_preview
         tree = bpy.data.node_groups.get(self.tree_name)
         self.node = tree.nodes.get(self.node_name) if tree else None
         if not self.node or self.node.bl_idname != retouch_node.TYPE or not tree.is_editable:
             return {'CANCELLED'}
         self.source = self.node.node_tree.nodes[retouch_node.CACHE_NODE].image
-        if not self.source or self.node.selection == 'COLOR' or self.node.mute:
+        if (self.node.selection == 'COLOR' or self.node.mute
+                or (not self.source and not film_preview.can_request_mask(self.node))):
             self.report({'WARNING'}, 'Enable automatic skin detection and wait for its preview')
             return {'CANCELLED'}
         stop()
         self.window, self.screen, self.scene = context.window, context.screen, context.scene
+        self.key = tree.session_uid, self.node.as_pointer()
+        self.selection = self.node.selection
         self.resources = ExitStack()
+        if not self.source:
+            # Keep the UI responsive while the ordinary preview worker runs.
+            # The same click opens the brush once the current map is bound.
+            self.buttons = {}
+            timer = context.window_manager.event_timer_add(.1, window=self.window)
+            self.resources.callback(context.window_manager.event_timer_remove, timer)
+        elif not self.open_mask(context):
+            return {'CANCELLED'}
+        _active = self
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def open_mask(self, context):
         try:
             candidates = [a for a in self.screen.areas if a.type in _SPACES]
             if not candidates:
@@ -81,7 +102,6 @@ class BR_OT_edit_skin_mask(bpy.types.Operator):
             if self.size != tuple(self.source.size) or not all(self.size):
                 raise ValueError('Wait for skin detection to finish updating the photo')
             self.faces = retouch_maps.people(self.source)
-            self.selection = self.node.selection
             channel = 0 if self.selection == 'FACE' else 1
             self.detected = retouch_maps.read(self.source, side=2048)[..., channel].copy()
             self.edits = retouch_mask.decode(self.node.mask_edits, self.faces)
@@ -101,14 +121,12 @@ class BR_OT_edit_skin_mask(bpy.types.Operator):
             self.resources.callback(host.draw_handler_remove, handle, 'WINDOW')
             self.window.cursor_modal_set('CROSSHAIR')
             self.resources.callback(self.window.cursor_modal_restore)
-            _active = self
             self.area.tag_redraw()
-            context.window_manager.modal_handler_add(self)
-            return {'RUNNING_MODAL'}
+            return True
         except (RuntimeError, ValueError, OSError, ReferenceError) as exc:
             self.cancel(context)
             self.report({'WARNING'}, str(exc))
-            return {'CANCELLED'}
+            return False
 
     def cancel(self, context):
         global _active
@@ -295,7 +313,28 @@ class BR_OT_edit_skin_mask(bpy.types.Operator):
     def modal(self, context, event):
         try:
             if (_active is not self or context.window.screen != self.screen or context.window.scene != self.scene
-                    or self.area.type != self.space_type or self.node.selection != self.selection or not self.source
+                    or self.node.selection != self.selection or self.node.mute):
+                self.cancel(context)
+                return {'CANCELLED'}
+            if not self.source:
+                from . import film_preview, scene_pipeline
+                if event.type == 'ESC':
+                    self.cancel(context)
+                    return {'CANCELLED'}
+                if event.type != 'TIMER':
+                    return {'PASS_THROUGH'}
+                effect = scene_pipeline.effect_for_node(self.scene, self.node)
+                phase, message = film_preview.preview_status(self.node)
+                if (not effect or not effect.enable_for_preview or phase == 'ERROR'
+                        or (phase == 'IDLE' and message != film_preview._DEFERRED)):
+                    self.cancel(context)
+                    return {'CANCELLED'}
+                if phase != 'READY':
+                    return {'PASS_THROUGH'}
+                self.resources.close()
+                self.source = film_preview._result_image(self.node)
+                return {'RUNNING_MODAL'} if self.open_mask(context) else {'CANCELLED'}
+            if (self.area.type != self.space_type
                     or self.node.node_tree.nodes[retouch_node.CACHE_NODE].image != self.source):
                 self.cancel(context)
                 return {'CANCELLED'}
@@ -373,11 +412,13 @@ class BR_OT_edit_skin_mask(bpy.types.Operator):
 def register():
     bpy.utils.register_class(BR_OT_reset_skin_mask)
     bpy.utils.register_class(BR_OT_edit_skin_mask)
-    bpy.app.handlers.load_pre.append(stop)
+    for handlers in (bpy.app.handlers.load_pre, bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        handlers.append(stop)
 
 
 def unregister():
     stop()
-    bpy.app.handlers.load_pre.remove(stop)
+    for handlers in (bpy.app.handlers.load_pre, bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        handlers.remove(stop)
     bpy.utils.unregister_class(BR_OT_edit_skin_mask)
     bpy.utils.unregister_class(BR_OT_reset_skin_mask)

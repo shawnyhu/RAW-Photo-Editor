@@ -16,7 +16,7 @@ import numpy as np
 import OpenImageIO as oiio
 
 from bl_ext.user_default.raw_photo_editor import (
-    compositor, film_preview, native_effects, portrait_mask, retouch_draw, retouch_editor as editor,
+    compositor, film_preview, native_effects, retouch_draw, retouch_editor as editor,
     retouch_node as retouch)
 
 helpers = runpy.run_path(str(Path(__file__).with_name('auto_level.py')), run_name='helpers')
@@ -28,6 +28,7 @@ def option(name):
 
 def run(folder):
     window = bpy.context.window_manager.windows[0]
+    original_scene = window.scene
     bpy.app.timers.unregister(film_preview._tick)
     window.event_simulate(type='ESC', value='PRESS')
     window.event_simulate(type='ESC', value='RELEASE')
@@ -50,20 +51,60 @@ def run(folder):
     developer = native_effects.effect_node(scene.compositor_effects['Raw Developer'])
     compositor.apply_developer_image(developer, photo, photo.image)
     node = native_effects.effect_node(native_effects.create_effect(scene, retouch.TYPE))
-    out = folder / 'detection.exr'
-    portrait_mask.process(photo.filepath, out)
-    image = bpy.data.images.load(str(out), check_existing=False)
-    retouch.configure_image(image, out)
-    retouch.apply_result(node, image)
+    scene.compositor_effects.active = scene.compositor_effects['Raw Developer']
     original = area.spaces.active.image
     yield
 
-    def start():
+    def invoke():
         with bpy.context.temp_override(window=window, area=panel, region=controls):
             assert bpy.ops.blender_raw.edit_skin_mask('INVOKE_DEFAULT', tree_name=node.id_data.name,
                                                      node_name=node.name) == {'RUNNING_MODAL'}
-        for _ in range(20):
+
+    def dormant():
+        for _ in range(50):
+            film_preview._tick()
+            if node.status == film_preview._DEFERRED:
+                assert not film_preview.busy() and not film_preview._result_image(node)
+                return
             yield
+        raise AssertionError(node.status)
+
+    yield from dormant()
+    invoke()
+    window.event_simulate(type='ESC', value='PRESS')
+    window.event_simulate(type='ESC', value='RELEASE')
+    for _ in range(20):
+        yield
+        if not editor._active:
+            break
+    assert not editor._active
+    yield from dormant()
+    invoke()
+    for _ in range(50):
+        film_preview._tick()
+        if film_preview._job:
+            break
+        yield
+    worker = film_preview._job
+    assert worker and editor.editing(node)
+    window.scene = original_scene
+    for _ in range(50):
+        yield
+        film_preview._tick()
+        if not film_preview.busy() and not editor._active:
+            break
+    assert worker.cancelled and not film_preview.busy() and not editor._active
+    window.scene = scene
+    yield
+    yield from dormant()
+    print('PASS Escape cancels the pending brush and switching photos stops detection', flush=True)
+
+    def start():
+        invoke()
+        for _ in range(600):
+            yield
+            film_preview._tick()
+            assert film_preview.preview_status(node)[0] != 'ERROR', node.status
             if editor._active and editor._active.buttons:
                 return
         raise AssertionError('Missing mask controls')

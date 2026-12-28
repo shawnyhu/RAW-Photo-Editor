@@ -543,11 +543,12 @@ class BR_NODE_retouch(bpy.types.CompositorNodeCustomGroup):
         layout.prop(self, 'selection')
         layout.context_pointer_set('retouch_node', self)
         if self.selection != 'COLOR':
+            from . import film_preview
             row = layout.row(align=True)
             row.use_property_split = False
             button = row.row(align=True)
             cache = self.node_tree.nodes.get(CACHE_NODE) if self.node_tree else None
-            button.enabled = bool(cache and cache.image and not self.mute)
+            button.enabled = bool(cache and (cache.image or film_preview.can_request_mask(self)) and not self.mute)
             button.operator_context = 'INVOKE_DEFAULT'
             op = button.operator('blender_raw.edit_skin_mask', text='Edit Skin Mask', icon='BRUSH_DATA',
                                  depress=bool(self.mask_edits))

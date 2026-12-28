@@ -68,6 +68,23 @@ def run(folder):
     red, excluded, blue, last = lib.photos
     lib.min_rating = 3
     assert prefetch._adjacent(lib) == blue
+    with patch.object(prefetch, 'bpy', Mock(app=Mock(background=False))):
+        lib.active_index = 2
+        prefetch.selecting(last)
+        prefetch.selecting(blue)
+        prefetch.selecting(blue)
+        assert prefetch._adjacent(lib) == red
+        lib.min_rating = 0
+        assert prefetch._adjacent(lib) == excluded
+        prefetch.stop([last.uid])
+        assert prefetch._adjacent(lib) == last
+        prefetch.selecting(red)
+        prefetch.selecting(blue)
+        assert prefetch._adjacent(lib) == last
+        prefetch.stop()
+    lib.min_rating = 3
+    lib.active_index = 0
+    print('PASS backward and forward prefetch follows the filtered catalog and drops stale directions')
     assert bpy.ops.blender_raw.open_photo(uid=red.uid) == {'FINISHED'}
     settle(red)
     assert red.image and not red.error

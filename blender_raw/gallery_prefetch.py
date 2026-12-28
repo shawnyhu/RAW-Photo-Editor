@@ -22,12 +22,15 @@ class _Preview:
 
 _intent = None
 _work = None
+_last_selection = ()
 
 
 def selecting(photo):
-    global _intent
+    global _intent, _last_selection
     if not bpy.app.background:
         # Skip rapid navigation. Never keep a photo or a scene across timer ticks.
+        if not _last_selection or _last_selection[-1] != photo.uid:
+            _last_selection = (*_last_selection[-1:], photo.uid)
         _intent = photo.uid, time.monotonic() + .65
 
 
@@ -36,8 +39,10 @@ def running():
 
 
 def stop(uids=None):
-    global _intent, _work
+    global _intent, _work, _last_selection
     from . import jobs
+    if uids is None or any(uid in uids for uid in _last_selection):
+        _last_selection = ()
     if uids is None or (_intent and _intent[0] in uids):
         _intent = None
     if _work and (uids is None or _work.uid in uids or _work.owner in uids):
@@ -70,8 +75,17 @@ def _adjacent(lib):
     position = next((i for i, (index, _) in enumerate(shown) if index == lib.active_index), None)
     if position is None or len(shown) < 2:
         return None
-    # Prefer forward navigation. At the end of a filtered selection, look back.
-    return shown[position + 1 if position + 1 < len(shown) else position - 1][1]
+    # Follow the last movement in the filtered Gallery. Recheck the previous
+    # UID here so a changed filter or catalog can't reverse a new sequence.
+    if position == 0:
+        return shown[1][1]
+    if position == len(shown) - 1:
+        return shown[-2][1]
+    if len(_last_selection) == 2 and _last_selection[-1] == shown[position][1].uid:
+        previous = next((i for i, (_, p) in enumerate(shown) if p.uid == _last_selection[0]), None)
+        if previous is not None and previous > position:
+            return shown[position - 1][1]
+    return shown[position + 1][1]
 
 
 def tick(idle):

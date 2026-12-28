@@ -26,15 +26,81 @@ def _capture(req, path, load):
     bake.preview(bpy.data.scenes[req['scene']], tree, tree.nodes[req['node']], path, capture_only=True)
 
 
-def _detail(folder, req, session):
+# The worker is about to enter a long, non-interruptible native scan.
+# Offer one more crop to the already initialized renderer. Closing an
+# empty directory and moving a request into it are mutually exclusive.
+_PAN_WINDOW = .40
+
+
+def offer_pan(slot, request):
+    temporary = slot.with_suffix('.pan-tmp')
+    try:
+        temporary.write_text(json.dumps(request), encoding='utf-8')
+        temporary.replace(slot / 'pan.json')
+        return True
+    except FileNotFoundError:
+        return False  # Deadline won the race. The normal pan worker can run.
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _take_pan(slot):
+    request = slot / 'pan.json'
+    until = time.monotonic() + _PAN_WINDOW
+    while slot.is_dir() and not request.is_file() and time.monotonic() < until:
+        time.sleep(.01)
+    try:
+        slot.rmdir()
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        # Check again in case the move succeeded between is_file and rmdir.
+        if not request.is_file():
+            raise
+    try:
+        return json.loads(request.read_text(encoding='utf-8'))
+    finally:
+        request.unlink()
+        slot.rmdir()
+
+
+def _display_pixels(pixels, plan, levels):
     import numpy as np
+    import film_tile
+    import levels_math
+
+    alpha = pixels[..., 3]
+    if not (alpha == 1).all():
+        return False  # A translucent pixel would double-composite its background.
+    if levels:
+        rgb = pixels[..., :3]
+        if tuple(levels) == levels_math.even_points(levels[0], levels[-1]):
+            rgb -= levels[0]
+            rgb /= levels[-1] - levels[0]
+            np.clip(rgb, 0, 1, out=rgb)
+        else:
+            for y in range(0, len(rgb), 128):
+                rgb[y:y+128] = levels_math.map_values(rgb[y:y+128], levels)
+    # Feather only internal boundaries. The photo edges stay opaque.
+    for axis, (lo, hi, extent) in enumerate(zip(plan['box'][:2], plan['box'][2:], plan['size'])):
+        along = alpha.T if axis else alpha
+        ramp = np.linspace(0, 1, min(film_tile.FEATHER, along.shape[1]), dtype=np.float32)
+        if lo:
+            along[:, :len(ramp)] *= ramp
+        if hi < extent:
+            along[:, -len(ramp):] *= ramp[::-1]
+    return True
+
+
+def _detail(folder, req, session):
     import OpenImageIO as oiio
     import film_tile
     import levels_math
 
     # The parent may have switched photos while the previous detail was in
     # flight. Bound its scratch space even during a long sequence of switches.
-    for stale in folder.glob('detail-*.npy'):
+    for stale in (*folder.glob('detail-*.npy'), *folder.glob('detail-*.failed')):
         try:
             stale.unlink(missing_ok=True)
         except OSError:
@@ -67,38 +133,43 @@ def _detail(folder, req, session):
             levels = levels_math.even_points(*bounds) if bounds else None
         finally:
             previous.close()
-    staging = folder / 'staging.npy'
-    film_tile.render(plan, req['source'], req['exposure'], staging)
+    # Map the visible subarray before the single atomic write. Never publish
+    # an unadjusted intermediate file or keep an mmap open across the handoff.
+    if film_tile.render(plan, req['source'], req['exposure'], folder / (req['name'] + '.npy'),
+                        prepare=lambda pixels: _display_pixels(pixels, plan, levels)):
+        return levels or ()
+
+
+def _try_detail(folder, req, session):
+    levels = None
     try:
-        pixels = np.load(staging, allow_pickle=False, mmap_mode='r+')
-        try:
-            alpha = pixels[..., 3]
-            if not (alpha == 1).all():
-                return  # A translucent pixel would double-composite its background.
-            if levels:
-                rgb = pixels[..., :3]
-                if tuple(levels) == levels_math.even_points(levels[0], levels[-1]):
-                    rgb -= levels[0]
-                    rgb /= levels[-1] - levels[0]
-                    np.clip(rgb, 0, 1, out=rgb)
-                else:
-                    for y in range(0, len(rgb), 128):
-                        rgb[y:y+128] = levels_math.map_values(rgb[y:y+128], levels)
-                del rgb
-            # Feather only internal boundaries. The photo edges stay opaque.
-            for axis, (lo, hi, extent) in enumerate(zip(plan['box'][:2], plan['box'][2:], plan['size'])):
-                along = alpha.T if axis else alpha
-                ramp = np.linspace(0, 1, min(film_tile.FEATHER, along.shape[1]), dtype=np.float32)
-                if lo:
-                    along[:, :len(ramp)] *= ramp
-                if hi < extent:
-                    along[:, -len(ramp):] *= ramp[::-1]
-                del along
-        finally:
-            del alpha, pixels
-        staging.replace(folder / (req['name'] + '.npy'))
+        levels = _detail(folder, req, session)
+        return levels
     finally:
-        staging.unlink(missing_ok=True)
+        # A skipped translucent tile or a failed pass must not strand the
+        # pending request and prevent another pan for the rest of the scan.
+        if levels is None:
+            (folder / (req['name'] + '.failed')).touch()
+
+
+def _serve_details(folder, req, session):
+    slot = folder / (req['name'] + '.slot')
+    try:
+        levels = _try_detail(folder, req, session)
+        if levels is None or not slot.is_dir():
+            return
+        pan = _take_pan(slot)
+        if pan:
+            # Both belong to this single zoom and reference the same
+            # immutable fit scan. Avoid rereading its EXR for every pan.
+            if pan['levels'] == req['levels'] == 'auto' and pan['previous'] == req['previous']:
+                pan['levels'] = levels
+            _try_detail(folder, pan, session)
+    finally:
+        try:
+            slot.rmdir()
+        except FileNotFoundError:
+            pass
 
 
 def serve(folder, load):
@@ -116,16 +187,20 @@ def serve(folder, load):
         # Parent normally reaps this worker first. Bound idle lifetime even if
         # the UI crashes or exits without running the extension's unregister.
         while folder.is_dir() and time.monotonic() - last < 60:
+            # The parent publishes the first detail before the full request.
+            # Observe the inbox first so the two arrivals cannot race us
+            # into a long full scan between checking the two paths.
+            full_ready = inbox.is_file()
             if detail.is_file():
                 req = json.loads(detail.read_text(encoding='utf-8'))
                 detail.unlink()
                 try:
-                    _detail(folder, req, session)
+                    _serve_details(folder, req, session)
                 except Exception:
                     traceback.print_exc()
                     session.draft.reset()
                 last = time.monotonic()
-            if not inbox.is_file():
+            if not full_ready:
                 time.sleep(.03)
                 continue
             req = json.loads(inbox.read_text(encoding='utf-8'))

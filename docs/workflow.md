@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.0-beta.6**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
+This guide covers **RAW Photo Editor 1.5.0-beta.7**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
 
 ## Originals and adjustments
 
@@ -18,11 +18,15 @@ Select a photo to fit it in the Viewer. The first image is sized for the editor.
 
 Double-click the detail you want to inspect in the photo workspace. The editor centers it in the visible area at 1:1. Double-click again to fit. This gesture is available with the regular image sampling tool.
 
-Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button changes magnification. The beta has no preview resolution selector. A previous selection saved in an older project does not lock the Viewer to that size.
+Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. **Refining** stays visible while the full scan catches up with the local detail. The beta has no preview resolution selector. A previous selection saved in an older project does not lock the Viewer to that size.
 
 With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Production grain stays anchored to the same image pixels. Pan to check another area while the full scan runs. On photos up to 24 MP the editor can prepare a new detail when it fits the memory budget. Recent areas stay sharp when you pan back. The full scan takes over automatically. Wait for it to judge automatic levels. Halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
 
-When idle, the Gallery can prepare one adjacent linked 8-bit RGB JPEG up to 24 MP. Changing the original or development settings invalidates a mismatched preview. Larger images and other formats open on demand.
+With the standard sampling tool and the pointer over the Viewer, use the **Left** and **Right** arrow keys to move through photos matching the Gallery filters. At either end, the current photo stays selected.
+
+When idle, the Gallery can prepare one adjacent linked 8-bit RGB JPEG up to 24 MP in the direction you are browsing. Changing the original or development settings invalidates a mismatched preview. Larger images and other formats open on demand.
+
+An inactive Retouch card with its default settings can show **Skin detection on demand**. Select the card, change an adjustment, or click **Edit Skin Mask** to run the detector. The brush opens automatically when its mask is ready. Press **Esc** to cancel while waiting.
 
 Allow Film Simulation and Retouch to finish before judging grain or masking. If you pause Film with a scan already visible, it keeps that scan until you resume live preview. A crop, color sample, mask stroke or level drag can temporarily delay the next resolution change. Zooming out keeps the detailed frame briefly so a quick move back to the subject can use it again.
 

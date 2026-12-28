@@ -273,12 +273,23 @@ def running():
 
 
 def _toggle_actual_pixels(context, *, focus=None):
+    global _intent, _due
+    from . import jobs
     photo = _visible()
     if not photo or photo.scene != context.scene or _modal():
         return False
     output_edge = max(context.scene.render.resolution_x, context.scene.render.resolution_y)
     actual = round(output_edge * source_edge(photo) / max(photo.image.size))
-    return preview_view.toggle_actual_pixels(context, actual, focus=focus)
+    if not preview_view.toggle_actual_pixels(context, actual, focus=focus):
+        return False
+    # A deliberate 1:1 command needs no wheel debounce. The next tick
+    # rechecks the actual zoom, scene, source and normal scheduling guards.
+    # A second click back to Fit therefore cannot force a full decode.
+    if bound_limit(photo):
+        _intent = (photo.scene.session_uid, photo.uid, photo.decode_key, 0)
+        _due = time.monotonic()
+        jobs._wake_scheduler()
+    return True
 
 
 class BR_OT_actual_pixels(bpy.types.Operator):
@@ -319,8 +330,18 @@ def _draw_header(self, context):
     if (scene and scene.get(compositor.PHOTO_TAG) and space.mode == 'VIEW'
             and space.image and space.image.type == 'COMPOSITING'):
         row = self.layout.row(align=True)
-        row.operator(BR_OT_actual_pixels.bl_idname, text='1:1', icon='ZOOM_SELECTED')
-        if _worker and _worker.uid == scene.get(compositor.PHOTO_TAG):
+        inspecting = False
+        lib = catalog.library(context)
+        if 0 <= lib.active_index < len(lib.photos):
+            photo = lib.photos[lib.active_index]
+            if photo.scene == scene and space.image.has_data and source_edge(photo):
+                output = max(scene.render.resolution_x, scene.render.resolution_y)
+                actual = round(output * source_edge(photo) / max(1, *photo.image.size))
+                inspecting = abs(space.zoom_percentage * max(space.image.size) / 100. - actual) < 1.
+        row.operator(BR_OT_actual_pixels.bl_idname, text='Fit' if inspecting else '1:1',
+                     icon='FULLSCREEN_ENTER' if inspecting else 'ZOOM_SELECTED')
+        if ((_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
+                or (_swap and _swap[0] == scene.session_uid and viewport_tile.active())):
             row.label(text='Refining', icon='TIME')
 
 

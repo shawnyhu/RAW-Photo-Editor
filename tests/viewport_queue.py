@@ -86,7 +86,60 @@ def run(folder):
     assert queue._reap() is None and not Path(folder.name).exists()
 
 
+def handoff(folder):
+    session = queue.film_session
+    slot = folder / 'detail-first.slot'
+    slot.mkdir()
+    inputs = dict(previous='fit.exr', levels='auto')
+    first = dict(inputs, name='detail-first')
+    detail = queue._Detail((), None, (), (3600, 2400), {}, inputs, 1., preview_guard.detail_revision)
+    detail.tiles = [queue._Tile((0, 0, 512, 384), folder / 'first.npy')]
+    detail.slot = slot
+    detail.span = (319.99, 240.)
+    detail.demand = ((.6, .5), (320.01, 240.02))
+    queue._detail = detail
+    assert queue.awaiting_first()
+    with patch.object(jobs, '_start', side_effect=AssertionError('duplicate worker')):
+        queue._pan(detail, 2.)
+    target = detail.pending
+    assert target and target.box[2] - target.box[0] == 417
+    assert detail.warm_pan and queue.awaiting_first()
+    bounds = (.1, .3, .5, .7, .9)
+    with patch.object(session, '_detail', side_effect=[bounds, None]) as render:
+        session._serve_details(folder, first, Mock())
+    assert render.call_count == 2 and not slot.exists()
+    assert render.call_args.args[1]['levels'] == bounds
+    assert target.path.with_suffix('.failed').is_file()
+    queue.load()
+    assert queue.active() and not queue.awaiting_first() and not detail.pending
+    assert not target.path.with_suffix('.failed').exists()
+    queue.clear()
+
+    # At the deadline either the worker closes an empty slot or the parent
+    # has moved a complete request into it. A later pan can't go missing.
+    slot.mkdir()
+    with patch.object(session, '_PAN_WINDOW', 0):
+        assert session._take_pan(slot) is None
+    assert not session.offer_pan(slot, first) and not slot.exists()
+    slot.mkdir()
+    detail.slot = slot
+    queue._detail = detail
+    queue.clear()
+    assert not slot.exists()
+
+    detail.tiles.clear()
+    detail.pending = target
+    queue._detail = detail
+    with patch.object(session, '_detail', side_effect=ValueError('invalid tile')):
+        with np.testing.assert_raises(ValueError):
+            session._serve_details(folder, dict(first, name=target.path.stem), Mock())
+    queue.load()
+    assert not queue.active() and not queue.awaiting_first()
+    print('PASS warm pan, stable dimensions, inherited endpoints, failed tile, timeout and switch')
+
+
 with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     assert not queue.active()
+    handoff(Path(root))
     run(TemporaryDirectory(dir=root))
 print('PASS pan coalescing, in-flight request, LRU, memory guards, invalidation and async cleanup')
