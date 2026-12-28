@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 — 2026-12-29
+
+- Start a photo project with **File → New → Raw Photo Editor**. Existing projects can still open the photo workspace from the Window menu.
+- Preview resolution now follows the view. Point at a detail and press **Z** or double-click to inspect it at 1:1. Repeat to fit. Pin the focus position and use the arrow keys to compare nearby shots.
+- With compatible settings, Film Simulation shows a sharp local preview while the full scan finishes. Panning and revisiting unchanged photos can reuse recent pixels. The editor checks the original, edits and display settings before reuse. Exports always use full development.
+- On Apple Silicon, Film Simulation can reuse full-precision temporary buffers when portrait exports approach the Metal memory budget. On macOS Sequoia, returning to a pinned large image refreshes the active preview effects.
+
 ## 1.5.0-beta.24 — 2026-12-29
 
 - On macOS Sequoia, refresh enabled preview effects when revisiting a cached large image with Keep Focus. Blender could finish switching scenes while the native Viewer still showed the previous photo. If Blender is busy, wait until it releases the graph before asking for an update.

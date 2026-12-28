@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.0-beta.7**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
+This guide covers **RAW Photo Editor 1.5.0**.
 
 ## Originals and adjustments
 
@@ -18,9 +18,9 @@ Select a photo to fit it in the Viewer. The first image is sized for the editor.
 
 With the regular image sampling tool, point at a detail in the photo Viewer and press **Z** or double-click. The editor centers it in the visible area at 1:1. Repeat to fit. If your Image Editor already uses **Z** for another command, such as Zoom Border in the Industry Compatible keymap, use double-click. The **1:1** button's tooltip lists the available gestures.
 
-Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. **Refining** stays visible while the full scan catches up with the local detail. The beta has no preview resolution selector. A previous selection saved in an older project does not lock the Viewer to that size.
+Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. **Refining** stays visible while the full scan catches up with the local detail. The editor selects the preview resolution automatically. A previous selection saved in an older project does not lock the Viewer to that size.
 
-With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Production grain stays anchored to the same image pixels. Pan to check another area while the full scan runs. On photos up to 24 MP the editor can prepare a new detail when it fits the memory budget. Recent areas stay sharp when you pan back. The full scan takes over automatically. Wait for it to judge automatic levels. Halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
+With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Production grain stays anchored to the same image pixels. Pan to check another area while the full scan runs. On photos up to 24 MP the editor can prepare another detail when it fits the memory budget. On larger photos the same worker can prepare one more small area before it starts the full scan. Recent areas stay sharp when you pan back. The full scan takes over automatically. Wait for it to judge automatic levels. Halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
 
 With the standard sampling tool and the pointer over the Viewer, use the **Left** and **Right** arrow keys to move through photos matching the Gallery filters. At either end, the current photo stays selected.
 
@@ -140,7 +140,7 @@ The export dialog applies its format, quality and channel settings to the select
 
 When exporting to the originals’ folder, Photo Gallery reserves the filenames of known originals, including unselected photos. For example, if the Gallery contains `chart.dng` and `chart.jpg`, exporting the DNG to JPEG there with **Batch Rename** off uses `chart-2.jpg` if available. **Overwrite Existing Files** still allows replacing other output files.
 
-**On Apple Silicon**, open Blender normally. Film Simulation checks the image size against the Metal device's recommended memory budget for each frame. Large images can use shared buffers and submit work in smaller batches. If a regular render runs out of GPU memory, the renderer can retry it once with these settings. It keeps the full dimensions, film, grain and precision. This is automatic, including in batches of mixed sizes. You can retire the optional beta launcher. Very large photos can still exceed the device's limits.
+**On Apple Silicon**, open Blender normally. Film Simulation checks the image size against the Metal device's recommended memory budget for each frame. Large images can use shared buffers and submit work in smaller batches. Portrait exports with a skin mask and Production grain also take memory already in use into account. If a regular render runs out of GPU memory, the renderer can retry it once with these settings. It keeps the full dimensions, film, grain and precision. This is automatic, including in batches of mixed sizes. You can retire the optional beta launcher. Very large photos can still exceed the device's limits.
 
 **Low Memory Export** separately limits Blender worker threads to two. In compatible scenes that use an independent RAW Reader, it also skips the unused 3D pass. Other scenes keep their normal rendering path. It preserves dimensions, precision, effects and encoding settings. Allow extra time for large batches.
 
