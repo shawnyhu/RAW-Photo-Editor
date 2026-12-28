@@ -25,6 +25,7 @@ def build():
         subprocess.run(["patch", "-p1", "-i", str(vendor / "bw-stock-model.patch")], cwd=root, check=True)
         subprocess.run(["patch", "-p1", "-i", str(vendor / "frame-resources.patch")], cwd=root, check=True)
         subprocess.run(["patch", "-p1", "-i", str(vendor / "grain-layout.patch")], cwd=root, check=True)
+        subprocess.run(["patch", "-p1", "-i", str(vendor / "viewport.patch")], cwd=root, check=True)
         subprocess.run([sys.executable, str(vendor / "grain_layout.py")], cwd=root, check=True)
         subprocess.run([sys.executable, str(vendor / "metal_pipelines.py")], cwd=root, check=True)
         shutil.copyfile(vendor / "metal_memory.hpp", root / "src/metal_memory.hpp")

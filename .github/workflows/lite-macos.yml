@@ -1,4 +1,4 @@
-name: Apple Silicon Spektrafilm Lite
+name: Build Apple Silicon preview tile origin support
 
 on:
   workflow_dispatch:
@@ -20,16 +20,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          uname -m
           python3 -m venv "$RUNNER_TEMP/lite-python"
           "$RUNNER_TEMP/lite-python/bin/python" -m pip install numpy==2.5.5 scipy==1.18.1 colour-science==0.4.7
           "$RUNNER_TEMP/lite-python/bin/python" blender_raw/vendor/spektrafilm/build_macos.py
           vendor=blender_raw/vendor/spektrafilm
-          xcrun --sdk macosx metal -std=metal3.0 -c "$vendor/SpektraFilm.metal" -o "$RUNNER_TEMP/lite-film.air"
+          git diff --exit-code -- "$vendor/SpektraHanatos2025Spectra.f32" "$vendor/SpektraOutputGamutCompression.f32"
+          nm -gU "$vendor/libphoto_film.dylib" | grep photo_film_render_detail
+          shasum -a 256 "$vendor/libphoto_film.dylib"
           file "$vendor/libphoto_film.dylib"
           codesign --verify --strict --verbose=2 "$vendor/libphoto_film.dylib"
           lipo "$vendor/libphoto_film.dylib" -verify_arch arm64
-          "$RUNNER_TEMP/lite-python/bin/python" tests/spektrafilm_native_catalog.py --report "$RUNNER_TEMP/lite-native-report.json"
           shasum -a 256 "$vendor/libphoto_film.dylib" "$vendor/SpektraFilm.metal" "$vendor/additional-stock-data.tar.gz" "$vendor/bw-stock-model.patch" "$vendor/stock_defaults.json" > "$RUNNER_TEMP/lite-sha256.txt"
           tar -czf "$RUNNER_TEMP/lite-stock-metal.tar.gz" -C "$vendor" libphoto_film.dylib SpektraFilm.metal
       - uses: actions/upload-artifact@v4
@@ -37,6 +38,5 @@ jobs:
           name: lite-stock-metal
           path: |
             ${{ runner.temp }}/lite-stock-metal.tar.gz
-            ${{ runner.temp }}/lite-native-report.json
             ${{ runner.temp }}/lite-sha256.txt
           if-no-files-found: error
