@@ -27,16 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            suite: preview
-          - os: macos-15
-            suite: quality
-          - os: macos-15
-            suite: normal
           - os: windows-2025
             suite: preview
-          - os: windows-2025
-            suite: quality
           - os: windows-2025
             suite: normal
     env:

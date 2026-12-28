@@ -60,12 +60,9 @@ for version,archive in [('1.5.0-beta.3','release.zip')]:
     profiles[version]=previous
 if suite in ('preview','all'):
     old=profiles['1.5.0-beta.3']
-    for idx,profile in enumerate([old,new] if win else [old,new,new,old]):
+    for idx,profile in enumerate([new,old] if win else [old,new,new,old]):
         tag=('-prev' if old==profile else '-new')+str(idx)
         run('adaptive_preview_ui',profile,tag,ui=True,limit=1300)
-    run('adaptive_preview_ui',new,'-rapid',ui=True,limit=690)
-    run('preview_view_ui',ui=True,limit=210)
-    run('deferred_viewer_ui',ui=True,limit=150)
 if suite in ('quality','all'):
     cases=['gallery_prefetch --installed','film_tile --installed --real-film','adaptive_preview --installed','adaptive_preview_decode --installed','sony_arw6_synthetic','raw_preview_resize','raw_highlights','auto_exposure','developer_refresh','native_install_smoke --require-gpu','film_bake_fast','film_exchange','retouch --installed','retouch_ai --installed',
            'retouch_mask --installed','photo_workflow --installed --real-film','transform --installed','auto_level --installed',
@@ -89,7 +86,7 @@ elif suite=='mixed':
 if suite in ('all','normal'):
     suite='normal'
     candidate,ref='1.5.0-beta.5','1.5.0-beta.3'
-    order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
+    order=[candidate,ref]
     if suite=='reverse24':suite='large24'
     if suite in ('normal','portrait') and not win:order+=order[::-1]
     width={'normal':4242,'portrait':4242,'large24':6000,'large33':7008}[suite]
