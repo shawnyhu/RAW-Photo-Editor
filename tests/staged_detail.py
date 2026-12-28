@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise the early Mac detail and Reader handoff without a window or GPU.
+"""Exercise the early detail and Reader handoff without a window or GPU.
 
 blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
 """
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -102,8 +103,40 @@ def admission(s):
         refused()
     with patch.object(tile, 'sys', Obj(platform='win32')):
         refused()
+    with patch.object(s, 'view', replace(s.view, detail_visible=False)):
+        refused()
     assert not tile.stage(s.photo, [s.view, s.view], s.requests)
     print('PASS automatic exposure, split recipes, stale Fit and unsupported view guards')
+
+
+def raw_handoff(folder):
+    for platform in ('darwin', 'win32'):
+        with fixture(folder) as s, patch.object(tile, 'sys', Obj(platform=platform)):
+            settings = dict(camera_input='AUTO', white_balance='CAMERA', look='NONE', preview=False)
+            s.requests[0][1]['settings'] = settings
+            s.requests[1][1]['settings'] = settings.copy()
+            for change in (dict(camera_input='APPLE'), dict(white_balance='AUTO'), dict(look='LUT'),
+                           dict(preview=True), dict(preview_limit=384)):
+                with patch.dict(settings, change), patch.dict(s.requests[1][1]['settings'], change):
+                    assert not tile.stage(s.photo, [s.view], s.requests)
+            with patch.dict(s.requests[1][1]['settings'], white_balance='DAYLIGHT'):
+                assert not tile.stage(s.photo, [s.view], s.requests)
+            old = start(s)
+            bind(s)
+            assert tile._detail is old and not s.inbox.exists()
+    print('PASS shared full LibRaw decode on Mac and Windows, no proxy or separate WB')
+
+
+def display_modes():
+    image = Obj(type='COMPOSITING', use_view_as_render=True)
+    space = Obj(mode='VIEW', image=image, show_repeat=False, display_channels='COLOR_ALPHA')
+    assert preview_view.detail_visible(space)
+    for attr, value in (('show_repeat', True), ('display_channels', 'ALPHA'), ('mode', 'PAINT')):
+        with patch.object(space, attr, value):
+            assert not preview_view.detail_visible(space)
+    with patch.object(image, 'use_view_as_render', False):
+        assert not preview_view.detail_visible(space)
+    print('PASS disabled overlay for channels, tiling, painting and non-rendered display')
 
 
 def header(s):
@@ -150,29 +183,33 @@ def handoff(s):
     print('PASS Fit header, exact pending pixels, deadline, held pan, one submission, handoff and grade change')
 
 
-def replace(path):
+def replace_file(path):
     other = path.with_suffix('.new')
     other.write_bytes(path.read_bytes())
     other.replace(path)
 
 
 def invalidation(folder):
-    for change in ('source', 'full', 'signature', 'zoom'):
+    for change in ('source', 'full', 'signature', 'exposure', 'visibility', 'zoom'):
         with fixture(folder) as s:
             detail = start(s)
             if change in ('source', 'full'):
-                replace(getattr(s, change))
+                replace_file(getattr(s, change))
             elif change == 'signature':
                 s.signature = 'edited'
+            elif change == 'exposure':
+                s.exposure += 1
+            elif change == 'visibility':
+                s.view = replace(s.view, detail_visible=False)
             else:
-                s.view = Obj(key=s.view.key, zoom=.25, size=s.view.size)
+                s.view = replace(s.view, zoom=.25)
             tile.poll(s.photo.scene, [s.view])
             assert not tile.active() and not detail.slot.exists(), change
     for change in ('source', 'full', 'exposure', 'recalled'):
         with fixture(folder) as s:
             old = start(s)
             if change in ('source', 'full'):
-                replace(getattr(s, change))
+                replace_file(getattr(s, change))
             elif change == 'exposure':
                 s.exposure += 1
             else:
@@ -191,5 +228,7 @@ with TemporaryDirectory() as root:
     with fixture(folder) as state:
         admission(state)
         handoff(state)
+    raw_handoff(folder)
+    display_modes()
     invalidation(folder)
 print('STAGED_DETAIL_PASS')

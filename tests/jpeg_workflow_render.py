@@ -11,6 +11,7 @@ export can compile shaders. Compare runs on the same host, not across systems.
 Time spent hashing is excluded from both reported durations.
 --portraits processes distinct JPEGs with the repository's portrait fixture.
 It requires a real skin mask and compares mask bytes before the film pass.
+--raw-dng replaces the input JPEG with a generated Bayer DNG. Omit --icc.
 --sequence varies the texture and processes separate JPEGs in the same session.
 --check-cleanup asserts that only the original node groups survive each export.
 Use --resources to log data-block counts and macOS process peak RSS after export.
@@ -58,6 +59,9 @@ def make_chart(path, width, height, icc, portrait=None, offset=0):
         tile = oiio.ImageBufAlgo.resize(face, filtername='triangle', roi=oiio.ROI(0, size, 0, size))
         y0, x0 = height // 6 + (portrait * 37) % (height // 4), width // 24
         pixels[y0:y0+size, x0:x0+size] = tile.get_pixels(oiio.UINT8)
+    if path.suffix == '.dng':
+        runpy.run_path(str(Path(__file__).with_name('dng_chart.py')))['write'](path, pixels)
+        return
     spec = oiio.ImageSpec(width, height, 3, oiio.UINT8)
     spec.attribute('CompressionQuality', 95)
     if icc:
@@ -270,7 +274,7 @@ def benchmark(folder, width, repeat, icc):
     height = round(width * 2 / 3)
     uids = []
     for i in range(repeat if options.portraits or options.sequence else 1):
-        source = folder / f'chart-{i}.jpg'
+        source = folder / (f'chart-{i}.dng' if options.raw_dng else f'chart-{i}.jpg')
         make_chart(source, width, height, icc, i if options.portraits else None, i if options.sequence else 0)
         uids.append(setup(source).uid)
     version = tomllib.loads(Path(addon.__file__).with_name('blender_manifest.toml').read_text(
@@ -303,7 +307,7 @@ def benchmark(folder, width, repeat, icc):
     seconds = [run['seconds'] for run in runs]
     result = dict(version=version, blender=bpy.app.version_string, system=platform.system(),
                   machine=platform.machine(), width=width, height=height, quality=95, icc=icc,
-                  portraits=options.portraits, sequence=options.sequence,
+                  portraits=options.portraits, sequence=options.sequence, raw_dng=options.raw_dng,
                   film='fujifilm_eterna_250', grain='Production', runs=runs,
                   median_seconds=median(seconds), warm_median_seconds=median(seconds[1:]) if repeat > 1 else None)
     print('JPEG_WORKFLOW_RESULT', json.dumps(result), flush=True)
@@ -313,6 +317,7 @@ if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--installed', action='store_true')
     parser.add_argument('--icc', action='store_true')
+    parser.add_argument('--raw-dng', action='store_true')
     parser.add_argument('--verify-float', action='store_true')
     parser.add_argument('--resources', action='store_true')
     parser.add_argument('--trace-setup', action='store_true')
@@ -325,6 +330,7 @@ if __name__ == '__main__':
     parser.add_argument('--repeat', type=int, default=3)
     options = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
     assert options.width >= 192 and options.repeat >= 1
+    assert not options.raw_dng or (not options.icc and not options.width % 2 and not round(options.width * 2 / 3) % 2)
     assert bpy.app.background and not catalog.library(bpy.context).photos
     assert not engine.backend_error(), engine.backend_error()
     with TemporaryDirectory(prefix='jpg-six-') as root:

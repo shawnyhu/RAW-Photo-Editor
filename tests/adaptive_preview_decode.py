@@ -57,7 +57,7 @@ def check_rasters(folder, rng):
         size = (301, 517) if orient == 6 else (517, 301)
         settings = dict(camera_input='IMAGE', white_balance='AUTO')
         # A 1:1 request carries the same settings and no edge limit as export.
-        # Only JPEG previews should spend less time on lossless compression.
+        # Of the raster inputs only JPEG uses faster full-size ZIP compression.
         with patch.object(raw, '_write_image', wraps=raw._write_image) as write:
             full, reference = develop(source, output, size, 517, **settings)
             assert not write.call_args.kwargs.get('fast_zip')
@@ -86,7 +86,12 @@ def check_raw(folder):
     source = folder / 'highlight-chart.dng'
     source.write_bytes(gzip.decompress((Path(__file__).parent / 'fixtures/highlight-chart.dng.gz').read_bytes()))
     output = folder / 'chart.exr'
-    full, reference = develop(source, output, (3456, 96), 3456, camera_input='AUTO')
+    with patch.object(raw, '_write_image', wraps=raw._write_image) as write:
+        full, reference = develop(source, output, (3456, 96), 3456, camera_input='AUTO')
+        assert not write.call_args.kwargs.get('fast_zip')
+        native, metadata = develop(source, output, (3456, 96), 3456, camera_input='AUTO', native_preview=True)
+        assert write.call_args.kwargs['fast_zip'] and metadata == reference
+        np.testing.assert_array_equal(native.view('u4'), full.view('u4'))
     for limit in (731, 1697, 1728, 1729, 2831, 3456, 4096):
         w = min(limit, 3456)
         preview, measurements = develop(source, output, (w, round(96 * w / 3456)), 3456, limit, camera_input='AUTO')

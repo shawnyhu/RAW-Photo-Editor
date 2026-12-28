@@ -13,8 +13,8 @@ from gpu_extras.presets import draw_texture_2d
 import numpy as np
 
 from . import (compositor, crop_node, film_bake, film_display, film_node, film_session,
-               film_tile, levels_node, native_effects, native_preview, preview_guard, retouch_node, scene_pipeline,
-               viewer_background)
+               film_tile, levels_node, native_effects, native_preview, preview_guard, preview_view,
+               retouch_node, scene_pipeline, viewer_background)
 
 
 def _linked(socket, source):
@@ -257,15 +257,17 @@ def clear():
         _redraw(detail)
 
 
-def _can_pan(plan):
+def _can_pan(plan, *, shared=False):
+    # A live first-tile session reads one more bounded EXR window in series,
+    # before its full scan starts. Only a second process can overlap that scan.
     x, y, right, top = plan['padded']
     w, h = plan['size']
-    return (right - x) * (top - y) <= 3_000_000 and w * h <= 24_000_000
+    return (right - x) * (top - y) <= 3_000_000 and (shared or w * h <= 24_000_000)
 
 
 def _send(detail, plan, folder, process, *, first=False):
     name = "detail-" + uuid4().hex
-    if first and _can_pan(plan):
+    if first and _can_pan(plan, shared=True):
         detail.slot = folder / (name + '.slot')
         detail.slot.mkdir()
     film_session.publish(folder / 'detail.json', dict(detail.inputs, plan=plan, name=name))
@@ -306,7 +308,7 @@ def _pan(detail, now, *, warm_only=False):
         return
     plan, detail.span = _lookup_pan(detail)
     demand, detail.demand = detail.demand, ()
-    if not plan or not _can_pan(plan):
+    if not plan or not _can_pan(plan, shared=True):
         return
     slot, detail.slot = detail.slot, None
     if slot and slot.is_dir():
@@ -318,6 +320,8 @@ def _pan(detail, now, *, warm_only=False):
                                    process=detail.tiles[0].process)
             detail.warm_pan = True
             return
+    if not _can_pan(plan):
+        return  # Never start a concurrent renderer for a large photo.
     if warm_only:
         # The worker closed its slot between paint and submit. Preserve
         # the request until it is safe to revalidate the complete graph.
@@ -341,7 +345,8 @@ def _pan(detail, now, *, warm_only=False):
 def _candidate(scene, views, edge):
     # Only warm an existing session for a genuine 1:1 view. The final
     # plan and signature still use the actual dimensions after decoding.
-    if not edge or not any(max(v.size) < edge and v.zoom * max(v.size) >= .96 * edge for v in views):
+    if not edge or not any(v.detail_visible and max(v.size) < edge and v.zoom * max(v.size) >= .96 * edge
+                           for v in views):
         return
     stack = _stack(scene)
     if stack:
@@ -390,20 +395,31 @@ def _file_id(path):
 
 
 def stage(photo, views, requests):
-    """Give the first Metal detail the GPU before changing the Reader.
+    """Give the first detail the GPU before changing the Reader.
 
     Only use a newly completed linear EXR shared by Reader and Developer.
     A different calibration, automatic exposure or unknown graph needs the
     normal bind so that Blender computes the actual upstream result first.
     """
-    if sys.platform != 'darwin' or _detail or len(views) != 1 or len(requests) != 2 or photo.packed:
+    if (_detail or len(views) != 1 or not views[0].detail_visible or len(requests) != 2 or photo.packed):
         return False
     from . import catalog
     try:
         (_, reader), (developer, developed) = requests
+        # Use the exact full decode. The LibRaw Reader and default Developer
+        # share its WB and calibration. Apple RAW, custom profiles, LUTs and
+        # split developments continue to bind before evaluating any detail.
+        settings = reader['settings']
+        if settings.get('camera_input') == 'AUTO':
+            if (sys.platform not in {'darwin', 'win32'} or settings.get('white_balance') != 'CAMERA'
+                    or settings.get('look') != 'NONE'):
+                return False
+        elif sys.platform != 'darwin' or settings.get('camera_input') != 'IMAGE':
+            return False
         if (not developer or developer.auto_exposure != 'AS_SHOT' or developer.photo_uid != photo.uid
                 or developer.error or developer.get('recipe_dirty')
-                or reader['settings'].get('camera_input') != 'IMAGE' or reader['key'] != developed['key']
+                or settings != developed['settings'] or reader['key'] != developed['key']
+                or settings.get('preview') or settings.get('preview_limit') or settings.get('preview_percent')
                 or photo.decode_key != catalog.request(photo, 'preview')['key']
                 or photo.decode_key != catalog.request(photo, 'preview', developer)['key']):
             return False
@@ -417,7 +433,7 @@ def stage(photo, views, requests):
         with closing(oiio.ImageInput.open(str(path))) as header:
             spec = header.spec()
             size = spec.width, spec.height
-        from . import adaptive_preview, preview_view
+        from . import adaptive_preview
         if max(size) != adaptive_preview.source_edge(photo) or not preview_view._same_aspect(views[0].size, size):
             return False
         _request(photo.scene, views, (str(path), size, token))
@@ -463,7 +479,9 @@ def _request(scene, views, early=None):
         if image.session_uid != early[2][0]:
             return
         path, size, token = early
-    view = max(views, key=lambda v: v.zoom * max(v.size))
+    view = max((v for v in views if v.detail_visible), key=lambda v: v.zoom * max(v.size), default=None)
+    if view is None:
+        return
     scale = view.zoom * max(view.size) / max(size)
     if (scale < .96 or max(view.size) >= max(size) or view.size != tuple(last.size)
             or tuple(image.size) != (scene.render.resolution_x, scene.render.resolution_y)):
@@ -526,7 +544,7 @@ def _current(scene):
     stack = _stack(scene)
     if not stack:
         return False
-    film, image, _, levels = stack
+    film, image, exposure, levels = stack
     last = film_preview._result_image(film)
     signature, missing = film_preview._signature(film, scene)
     if staged():
@@ -534,7 +552,7 @@ def _current(scene):
         if (uid != image.session_uid or _file_id(source) != identity
                 or _file_id(Path(_detail.inputs['source'])) != exr):
             return False
-    return (not missing and last and film_preview._key(film) == _detail.key
+    return (not missing and last and exposure == _detail.inputs['exposure'] and film_preview._key(film) == _detail.key
             and (signature, levels, last.session_uid) == _detail.signature
             and tuple(image.size) == (_detail.view.size if staged() else _detail.size))
 
@@ -546,7 +564,8 @@ def poll(scene, views):
     try:
         view = next((v for v in views if v.key == detail.view.key), None)
         if (detail.invalidated()
-                or not view or view.size != detail.view.size or view.zoom * max(view.size) < .95 * max(detail.size)
+                or not view or not view.detail_visible or view.size != detail.view.size
+                or view.zoom * max(view.size) < .95 * max(detail.size)
                 or time.monotonic() - detail.started > 300 or not _current(scene)):
             clear()
         else:
@@ -638,9 +657,7 @@ def _draw():
     space = ctx.space_data
     image = space.image
     if (not film_display._standard_srgb(ctx.scene) or bpy.data.colorspace.working_space != 'Linear Rec.709'
-            or not image or not image.use_view_as_render or image.type != 'COMPOSITING'
-            or space.mode != 'VIEW' or space.show_repeat
-            or space.display_channels not in {'COLOR', 'COLOR_ALPHA'} or tuple(image.size) != detail.view.size
+            or not preview_view.detail_visible(space) or tuple(image.size) != detail.view.size
             or (ctx.scene.session_uid, ctx.window.as_pointer(), ctx.screen.session_uid,
                 ctx.area.as_pointer(), ctx.region.as_pointer(), image.session_uid) != detail.view.key):
         return

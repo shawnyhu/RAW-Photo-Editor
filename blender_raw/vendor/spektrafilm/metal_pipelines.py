@@ -111,12 +111,14 @@ def memory_guard(source, body):
     }
     const uint64_t pixels = static_cast<uint64_t>(width) * height;
     const bool external = gExternalMetalBufferContext && gExternalMetalBufferContext->active;
-    const uint64_t budget = pixels > 16000000 ? [impl_->device recommendedMaxWorkingSetSize] : 0;
+    const bool portrait = photo_film::portrait && !external && pixels >= 8000000;
+    const uint64_t budget = (pixels > 16000000 || portrait) ? [impl_->device recommendedMaxWorkingSetSize] : 0;
+    const uint64_t footprint = portrait && budget ? photo_film::processFootprint() : 0;
     return impl_->memoryPolicy.run(pixels, budget, external, impl_->preferPrivateScratch,
       impl_->lastError, [&](bool protect, bool &exhausted) -> bool {
       photo_film::scratchSaved = 0;
       photo_film::scratchAllocated = 0;''' + body + '''
-      }, [&]() { impl_->releaseTransientResources(); });'''
+      }, [&]() { impl_->releaseTransientResources(); }, footprint);'''
     success = '  return true;\n      },'
     if body.count(success) != 1:
         raise ValueError("Unexpected Metal render return")

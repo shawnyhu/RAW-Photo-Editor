@@ -1,3 +1,10 @@
+2026-12-29 — RAW Photo Editor portrait memory management
+
+Add a scoped Metal export entry point for a captured Retouch portrait.
+Check the process footprint against the device working set before
+allocating Production scratch. Reuse the existing bounded, synchronous
+FP32 path if needed. Preserve film data, kernels and output precision.
+
 2026-12-28 — RAW Photo Editor Vulkan Production grain overlap
 
 Account for the final density blur after film layer and microstructure

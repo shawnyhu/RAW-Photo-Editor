@@ -35,6 +35,26 @@ int main() {
   check(true, 24000000);
   check(false, 12000000);
   check(false, 24000000, true);
+  constexpr uint64_t footprint = 3400ULL << 20;
+  assert(!portraitPressure(12000000, hosted, footprint));
+  {
+    PortraitScope scope;
+    assert(!portraitPressure(12000000, 0, footprint));
+    assert(!portraitPressure(12000000, hosted, 0));
+    assert(!portraitPressure(12000000, hosted, 940ULL << 20));
+    assert(!portraitPressure(12000000, 12ULL << 30, footprint));
+    assert(!portraitPressure(7999999, hosted, hosted));
+    assert(portraitPressure(12000000, hosted, footprint));
+    assert(portraitPressure(12000000, hosted, hosted + 1));
+    for (bool external : {false, true}) {
+      assert(policy.run(12000000, hosted, external, preferPrivate, error,
+                        [&](bool split, bool &) { return split == !external && preferPrivate == external; },
+                        release, footprint));
+      assert(preferPrivate && !policy.learned && lastMemoryMode == int(!external));
+    }
+  }
+  assert(!portraitPressure(12000000, hosted, footprint));
+  check(false, 12000000);
   auto recover = [&](bool split, bool &oom) {
     ++count;
     if (!split) {

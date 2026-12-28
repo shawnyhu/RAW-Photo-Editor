@@ -401,6 +401,8 @@ def _process(scene, root, node, path, folder, output, *, temporary=False, mode='
     if optimize and temporary and mode == 'RENDER' and sys.platform == 'darwin' and _centered(folder):
         from . import export_memory
         released = export_memory.release_captured_inputs(scene, masks)
+        if masks:
+            params['_portrait'] = True
     return film_backend.process(pixels, output, params, temporary=temporary, memory=optimize,
                                 released_pixels=released)
 

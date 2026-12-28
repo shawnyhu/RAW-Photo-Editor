@@ -12,6 +12,8 @@ Use --pan-grain for repeated pans with full-density Production grain, or
 Add --hold-full to --pan-grain for a separate cache check that defers binding
 the full result. Do not use that run for timings.
 Add --trace-pan to --pan-grain to diagnose worker scheduling separately from timing.
+Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
+LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
@@ -52,10 +54,15 @@ marker = Path(args[0])
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
-                         '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow'}
+                         '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
+raw_dng = '--raw-dng' in args
+if raw_dng:
+    assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
+    assert not ('--charts' in args and '--trace-pan' in args)
+red_name = 'red.dng' if raw_dng else 'red.jpg'
 oriented = '--oriented' in args
 assert not oriented or (pan_grain and '--charts' in args)
 hold_full = '--hold-full' in args
@@ -130,9 +137,28 @@ def chart(path, blue, *, pin=pinned_paint, period=4):
                 rgb[int(height*.52):int(height*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
     if blue:
         rgb = rgb[..., ::-1].copy()
+    if path.suffix == '.dng':
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name('dng_chart.py')))['write'](path, rgb)
+        return
     with closing(oiio.ImageOutput.create(str(path))) as output:
         assert output.open(str(path), oiio.ImageSpec(width, height, 3, oiio.UINT8))
         assert output.write_image(rgb)
+
+
+def check_raw(photo, stage):
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview, raw_backend
+    developer = native_effects.effect_node(photo.scene.compositor_effects[1])
+    limit = adaptive_preview.bound_limit(photo)
+    assert bool(limit) == (stage == 'fit')
+    req = catalog.request(photo, 'preview', developer, preview_limit=limit)
+    settings = req['settings']
+    assert req['key'] == photo.decode_key and settings['camera_input'] == 'AUTO'
+    assert (settings['white_balance'], settings['look'], developer.auto_exposure) == ('CAMERA', 'NONE', 'AS_SHOT')
+    profile, _, edge = raw_backend.decode_metadata(req['output'], include_source_edge=True)
+    assert profile == 'Embedded DNG calibration', profile
+    assert not limit or edge == WIDTH
+    print('PREVIEW_RAW', stage, (WIDTH, HEIGHT), tuple(photo.image.size), profile, flush=True)
 
 
 def workflow(photo):
@@ -619,7 +645,7 @@ def check(folder):
     area = next(a for a in window.screen.areas if a.type == 'IMAGE_EDITOR')
     region = next(r for r in area.regions if r.type == 'WINDOW')
     gallery_region = next(r for r in left.regions if r.type == 'WINDOW')
-    names = ('0red.jpg', '1blue.jpg', '2red.jpg', '3blue.jpg', '4red.jpg') if sequence else ('red.jpg', 'blue.jpg')
+    names = ('0red.jpg', '1blue.jpg', '2red.jpg', '3blue.jpg', '4red.jpg') if sequence else (red_name, 'blue.jpg')
     for index, name in enumerate(names):
         chart(folder / name, name.endswith('blue.jpg'), period=4 + 2*index if sequence else 4)
         with bpy.context.temp_override(window=window, area=left, region=gallery_region):
@@ -637,6 +663,8 @@ def check(folder):
 
     initial = yield from wait_frame(area, region, red, 'first fit', select(red))
     check_fit(initial, region)
+    if raw_dng:
+        check_raw(red, 'fit')
     print('PREVIEW_DEVICE', red.scene.render.compositor_device, flush=True)
     if not skip_film:
         mask = native_effects.effect_node(red.scene.compositor_effects[2])
@@ -872,6 +900,8 @@ def check(folder):
         assert viewport_tile.direct_input(red.scene, native_effects.effect_node(red.scene.compositor_effects[4]))
 
     assert tuple(red.image.size) == (WIDTH, HEIGHT)
+    if raw_dng:
+        check_raw(red, 'full')
     assert abs(after[2] - WIDTH) < 2 and np.max(abs(after[:2] - .5)) > .01, after
     if not baseline:
         np.testing.assert_allclose(after[2:], before[2:], rtol=.002)
@@ -949,9 +979,9 @@ def tick():
 
 
 if '--charts' in args:
-    assert bpy.app.background and set(args[1:]) <= {'--charts', '--pan-grain', '--oriented'}
+    assert bpy.app.background and set(args[1:]) <= {'--charts', '--pan-grain', '--oriented', '--raw-dng'}
     marker.mkdir()
-    chart(marker / 'red.jpg', False)
+    chart(marker / red_name, False)
     chart(marker / 'blue.jpg', True)
     if oriented:
         (marker / 'pinned').mkdir()

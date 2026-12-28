@@ -143,8 +143,27 @@ def window_reads(folder):
                 result = film_backend._read_window(reader, actual, tile)
                 expected = data[height-top:height-bottom, 33:217]
                 np.testing.assert_array_equal(result.view('u4'), expected.view('u4'))
+            # Reuse only ungraded sensor rows. Mutating the first crop
+            # must not affect the second, even where both crops overlap.
+            retained = {}
+            first = dict(size=(width, height), padded=(0, 7, 129, 307), _retain=retained)
+            second = dict(size=(width, height), padded=(101, 7, 229, 307), _reuse=retained)
+            film_backend._read_window(reader, actual, first)[:] = -1.
+            assert 0 < sum(row.nbytes for row in retained.values()) <= film_backend._PAN_ROWS_LIMIT
+            actual_pan = film_backend._read_window(Mock(read_scanlines=Mock(
+                side_effect=AssertionError('horizontal pan re-read cached rows'))), actual, second)
+            assert not retained
+            expected = data[height-307:height-7, 101:229]
+            np.testing.assert_array_equal(actual_pan.view('u4'), expected.view('u4'))
+            with patch.object(film_backend, '_PAN_ROWS_LIMIT', width * channels * 4 * 128):
+                film_backend._read_window(reader, actual, first)
+                assert sum(v.nbytes for v in retained.values()) <= film_backend._PAN_ROWS_LIMIT
+                moved = dict(second, padded=(101, 6, 229, 306))
+                actual_pan = film_backend._read_window(reader, actual, moved)
+                assert not retained
+                np.testing.assert_array_equal(actual_pan.view('u4'), data[height-306:height-6, 101:229].view('u4'))
         del data
-    print('PASS bounded ZIP scanlines, negative EXR origin, RGB and RGBA float32 bits', flush=True)
+    print('PASS bounded ZIP scanlines, warm horizontal pan, shifted rows, negative EXR origin and float32 bits', flush=True)
 
 
 def chart(path, size, channels):

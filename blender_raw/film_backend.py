@@ -71,6 +71,9 @@ def _window_strips(spec, first, count):
         start = stop
 
 
+_PAN_ROWS_LIMIT = 32 << 20
+
+
 def _read_window(reader, spec, tile):
     """Read a padded, bottom-origin rectangle from a top-down Developer EXR."""
     left, bottom, right, top = tile['padded']
@@ -81,12 +84,25 @@ def _read_window(reader, spec, tile):
     # and limit the temporary full-width strip even for panoramic photographs.
     pixels = np.empty((top-bottom, right-left, spec.nchannels), dtype=np.float32)
     first = spec.y + spec.height - top
+    # The first visible crop has to decompress the entire width anyway.
+    # Keep a bounded subset of those rows for the immediately following
+    # horizontal pan. Neither exposure nor grain may mutate these samples.
+    retain, reuse = tile.get('_retain'), tile.get('_reuse')
+    spare = _PAN_ROWS_LIMIT
     for start, stop in _window_strips(spec, first, len(pixels)):
-        rows = reader.read_scanlines(0, 0, first + start, first + stop, spec.z, 0, spec.nchannels, oiio.FLOAT)
+        key = first + start, first + stop
+        rows = reuse.pop(key, None) if reuse else None
         if rows is None:
-            raise OSError(reader.geterror())
+            rows = reader.read_scanlines(0, 0, *key, spec.z, 0, spec.nchannels, oiio.FLOAT)
+            if rows is None:
+                raise OSError(reader.geterror())
+            if retain is not None and rows.nbytes <= spare:
+                retain[key] = rows
+                spare -= rows.nbytes
         pixels[start:stop] = rows[:, left:right]
         del rows
+    if reuse:
+        reuse.clear()  # Unmatched rows need not survive the next Film call.
     return pixels
 
 

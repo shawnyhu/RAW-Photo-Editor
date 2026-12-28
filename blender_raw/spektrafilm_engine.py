@@ -99,6 +99,8 @@ def _library():
     for fn in (render_batch, render_preview):
         fn.argtypes = [ct.POINTER(ct.c_void_p), *render_params.argtypes]
         fn.restype = ct.c_int
+    if portrait := getattr(lib, "photo_film_render_portrait", None):
+        portrait.argtypes, portrait.restype = render_batch.argtypes, ct.c_int
     if detail := getattr(lib, "photo_film_render_detail", None):
         detail.argtypes = [*render_preview.argtypes, ct.POINTER(ct.c_int32)]
         detail.restype = ct.c_int
@@ -384,7 +386,7 @@ def render(rgb, **recipe):
 
 def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
                 grain=False, grain_model=None, halation=False, frame=0.0, effects=None, parameters=None,
-                _draft=False, _tile=None):
+                _draft=False, _tile=None, _portrait=False):
     """Native buffers contain contiguous float32, straight RGB and an opaque fourth channel."""
     height, width = _frame_size(rgba, 4)
     if rgba.dtype != np.float32 or not rgba.flags.c_contiguous:
@@ -452,6 +454,8 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
                 args = (*args, (ct.c_int32 * 4)(*_tile))
         else:
             fn = _library().photo_film_render_batch
+            if _portrait and grain and grain_model == 1 and not _draft and width * height >= 8_000_000:
+                fn = getattr(_library(), 'photo_film_render_portrait', fn)
         batch.finish_prepare()
         status = fn(ct.byref(batch.handle), *args)
         batch.created += status == 1

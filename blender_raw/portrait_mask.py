@@ -102,11 +102,21 @@ def _refine(rgb, probability):
     radius = max(2, round(max(rgb.shape[:2]) / 180))
     mean = _mean(guide, radius)
     base = _mean(probability, radius)
-    variance = _mean(guide * guide, radius) - mean * mean
-    covariance = _mean(guide * probability, radius) - mean * base
-    a = covariance / (variance + .0025)
-    b = base - a * mean
-    return _mean(a, radius) * guide + _mean(b, radius)
+    # Each _mean returns a private float32 plane. Reuse these after
+    # their final read, preserving each operation and both filter passes.
+    variance = _mean(guide * guide, radius)
+    variance -= mean * mean
+    a = _mean(guide * probability, radius)
+    a -= mean * base
+    variance += .0025
+    a /= variance
+    del variance
+    base -= a * mean
+    del mean
+    result = _mean(a, radius) * guide
+    del guide, a
+    result += _mean(base, radius)
+    return result
 
 
 def _neck_patch(body, crop, chin, span):
@@ -133,6 +143,7 @@ def _analyze(rgb):
     oval, protected, orbital = portrait_faces.masks(height, width, faces)
     body, face = portrait_faces.resize(_segment(rgb), height, width).transpose(2, 0, 1)
     skin = body + face
+    del body, face
 
     # A distant face can be only a few pixels wide on the full-frame model.
     # Re-segment its neighbourhood at portrait scale and keep the result local.
@@ -155,8 +166,10 @@ def _analyze(rgb):
             patch = _neck_patch(local[..., 0], roi, points[152], span)
             if patch is not None:
                 necks.append(patch)
+        del local
 
     refined = _refine(rgb, skin)
+    del skin
     # Face Mesh supplies independent evidence for difficult lighting. Still
     # respect strong evidence of hair, glasses or occlusion inside the oval.
     facial = oval * _ramp(refined, .12, .53)
@@ -197,8 +210,15 @@ def _mask_roi(face, combined, orbital, width, height):
     return oiio.ROI(*bounds(occupied.any(axis=0), width), *bounds(occupied.any(axis=1), height))
 
 
-def process(source, output, *, raw_exposure=0., omit_empty=False):
-    """Build all masks. Exports may request False in place of an all-zero file."""
+def _read_for_resize(buf):
+    # Read locally rather than fetching a scanline EXR through the
+    # shared image cache from every resampling thread.
+    if not buf.read(force=True):
+        raise RuntimeError(buf.geterror() or 'Could not load Retouch input')
+
+
+def _analysis_pixels(source):
+    """Keep both ImageBufs and their owner-backed specs local to decoding."""
     buf = oiio.ImageBuf(str(source))
     spec = buf.spec()
     width, height = spec.width, spec.height
@@ -206,23 +226,38 @@ def process(source, output, *, raw_exposure=0., omit_empty=False):
         raise ValueError(f'Cannot read Retouch RGB input: {buf.geterror() or source}')
     scale = min(1., _MAX_SIDE / max(width, height))
     if scale < 1:
+        # Preserve the existing lazy path for large or nonstandard inputs.
+        if (width * height <= 16_000_000 and not spec.deep and spec.depth == 1
+                and not spec.tile_width and spec.format == oiio.FLOAT
+                and Path(source).suffix.lower() == '.exr'):
+            _read_for_resize(buf)
+        del spec  # The binding can keep the entire source alive through this reference.
         roi = oiio.ROI(0, max(1, round(width*scale)), 0, max(1, round(height*scale)))
         buf = oiio.ImageBufAlgo.resize(buf, filtername='triangle', roi=roi)
     pixels = buf.get_pixels(oiio.FLOAT)
     if pixels is None or buf.has_error:
         raise RuntimeError(buf.geterror() or 'Could not load Retouch input')
+    return pixels, width, height, scale
+
+
+def process(source, output, *, raw_exposure=0., omit_empty=False):
+    """Build all masks. Exports may request False in place of an all-zero file."""
+    pixels, width, height, scale = _analysis_pixels(source)
     rgb = pixels[..., :3].copy()
     if pixels.shape[2] == 4 and not np.all(pixels[..., 3] == 1):
         alpha = pixels[..., 3]
         visible = alpha > 1e-5
         np.divide(rgb, alpha[..., None], out=rgb, where=visible[..., None])
         rgb[~visible] = 0
+        del alpha
     else:
         visible = None
+    del pixels
     rgb *= np.float32(2**raw_exposure)
     np.clip(np.nan_to_num(rgb, copy=False), 0., 1., out=rgb)
     rgb = np.where(rgb <= .0031308, 12.92 * rgb, 1.055 * rgb**(1/2.4) - .055)
     face, combined, orbital, people, face_scale = _analyze(rgb)
+    del rgb
     if visible is not None:
         face *= visible
         combined *= visible

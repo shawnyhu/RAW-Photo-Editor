@@ -875,6 +875,7 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
         appearance = _ProfileAppearance(calibration, weight)
     return _write_image(output_path, pixels, matrix, 65535.0, appearance, input_name, wb=wb,
                         temporary=settings.get('temporary_output', False),
+                        fast_zip=settings.get('fast_zip', False),
                         fast_preview=adaptive, meter_pixels=meter_pixels, source_edge=source_edge)
 
 
@@ -1220,6 +1221,7 @@ def decode(source_path, output_path, settings):
         appearance = _Rendering({}, 0, _baseline_gain(camera, {}), settings)
         return _write_image(output_path, pixels, matrix, 65535.0, appearance, 'LibRaw RGB conversion',
                             temporary=settings.get('temporary_output', False), fast_preview=adaptive,
+                            fast_zip=settings.get('fast_zip', False),
                             meter_pixels=meter_pixels, source_edge=source_edge)
     gain = _baseline_gain(camera, calibration) if settings.get('profile_mode') == 'AUTO' else 1.0
     return _write_image(output_path, pixels, matrix, 65535.0 / gain, temporary=settings.get('temporary_output', False),

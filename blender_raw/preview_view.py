@@ -17,10 +17,19 @@ class ViewerSnapshot:
     image_width: int
     image_height: int
     center: tuple
+    detail_visible: bool = True
 
     @property
     def size(self):
         return self.image_width, self.image_height
+
+
+def detail_visible(space):
+    """Only a normal color Viewer can display the transient Film texture."""
+    image = space.image
+    return bool(image and image.type == 'COMPOSITING' and image.use_view_as_render
+                and space.mode == 'VIEW' and not space.show_repeat
+                and space.display_channels in {'COLOR', 'COLOR_ALPHA'})
 
 
 def _viewers(scene):
@@ -53,7 +62,7 @@ def _snapshot(window, area, region):
     # zoom_percentage tracks the native zoom even *before* the next redraw.
     # space.zoom is derived from the last draw and the current image size.
     return ViewerSnapshot(key, w, h, space.zoom_percentage / 100., *image.size,
-                          ((u + x) / 2., (v + y) / 2.))
+                          ((u + x) / 2., (v + y) / 2.), detail_visible(space))
 
 
 def capture_views(scene):

@@ -183,20 +183,39 @@ def _try_detail(folder, req, session):
             (folder / (req['name'] + '.failed')).touch()
 
 
+def _source_id(req):
+    if not req.get('source'):
+        return None
+    try:
+        info = Path(req['source']).stat()
+    except OSError:
+        return None
+    return req['source'], info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _serve_details(folder, req, session):
     slot = folder / (req['name'] + '.slot')
+    source = _source_id(req) if slot.is_dir() else None
+    rows = {}
+    if source:
+        req = dict(req, plan=dict(req['plan'], _retain=rows))
     try:
         levels = _try_detail(folder, req, session)
         if levels is None or not slot.is_dir():
             return
         pan = _take_pan(slot)
         if pan:
+            if rows and source == _source_id(pan) and pan['plan']['size'] == req['plan']['size']:
+                pan['plan']['_reuse'] = rows
+            else:
+                rows.clear()
             # Both belong to this single zoom and reference the same
             # immutable fit scan. Avoid rereading its EXR for every pan.
             if pan['levels'] == req['levels'] == 'auto' and pan['previous'] == req['previous']:
                 pan['levels'] = levels
             _try_detail(folder, pan, session)
     finally:
+        rows.clear()
         try:
             slot.rmdir()
         except FileNotFoundError:

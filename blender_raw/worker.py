@@ -25,7 +25,8 @@ def process_image(req):
                 raise ValueError("This file has no usable thumbnail")
         else:
             settings = req["settings"]
-            if req["mode"] == "preview" and Path(req["source"]).suffix.lower() in raw_backend.raster.JPEG_EXTENSIONS:
+            if req["mode"] == "preview" and (settings.get("camera_input") == "AUTO" or
+                                             Path(req["source"]).suffix.lower() in raw_backend.raster.JPEG_EXTENSIONS):
                 # A native 1:1 preview shares the export cache key. Change only
                 # compression effort, never the request or its pixel settings.
                 settings = dict(settings, fast_zip=True)

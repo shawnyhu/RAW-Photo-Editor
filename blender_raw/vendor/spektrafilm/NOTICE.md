@@ -1,5 +1,12 @@
 # Spektrafilm renderer for RAW Photo Editor
 
+On 2026-12-29 RAW Photo Editor modified the Apple Silicon bridge and
+memory policy to account for live portrait compositor buffers before
+allocating Production scratch. The corresponding source is included in
+`photo_bridge.mm`, `metal_memory.hpp` and `metal_pipelines.py`. Run
+`build_macos.py` on macOS to rebuild the Metal library. The shader and
+profiling tables are unchanged.
+
 The Apple Silicon Metal and Windows x64 Vulkan builds use Aedan Diez's GPL-3.0 renderers from
 [spektrafilm-ofx at 86476af](https://github.com/chaert-s/spektrafilm-ofx/tree/86476afc5b077de77e2278e3658d1ba9309892a1),
 based on the [spektrafilm simulation by Andrea Volpato](https://github.com/andreavolpato/spektrafilm).

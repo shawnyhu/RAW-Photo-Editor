@@ -117,6 +117,41 @@ def pan_deadlines(folder):
     print('PASS coalesced continuous pan, latest location at deadline and normal idle cadence')
 
 
+def large_pan(folder):
+    # A single serial handoff costs one bounded region, not a second
+    # concurrent full-resolution renderer. Try both a live and a closed slot.
+    for accepting in (True, False):
+        recipe = dict(grain=True, grain_model=1)
+        detail = queue._Detail((), None, (), (7008, 4672), recipe, {}, 1., preview_guard.detail_revision)
+        queue._detail = detail
+        plan = queue.film_tile.plan(recipe, detail.size, (.2, .5), (320, 240))
+        assert plan and not queue._can_pan(plan) and queue._can_pan(plan, shared=True)
+        oversized = dict(plan, padded=(0, 0, 2000, 1501))
+        assert not queue._can_pan(oversized, shared=True)
+        shared = Mock()
+        queue._send(detail, plan, folder, shared, first=True)
+        slot = detail.slot
+        assert slot and slot.is_dir()
+        (folder / 'detail.json').unlink()
+        detail.tiles = [detail.pending]
+        detail.pending = None
+        if not accepting:
+            slot.rmdir()
+        with patch.object(jobs, '_start', side_effect=AssertionError('large concurrent render')):
+            detail.demand = ((.7, .5), (320, 240))
+            queue._pan(detail, 2.)
+            assert detail.warm_pan == accepting and not detail.worker
+            if accepting:
+                assert detail.pending.process is shared
+                assert queue.film_session._take_pan(slot)['name'] == detail.pending.path.stem
+                detail.pending = None
+            detail.demand = ((.9, .5), (320, 240))
+            queue._pan(detail, 3.)
+            assert not detail.pending and not detail.worker
+        queue.clear()
+    print('PASS large-photo serial pan limit and no extra renderer after expiry or reuse')
+
+
 def run(folder):
     detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 1., preview_guard.detail_revision)
     worker = Mock()
@@ -416,6 +451,7 @@ with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     preparation(Path(root))
     staged_timeout(Path(root))
     pan_deadlines(Path(root))
+    large_pan(Path(root))
     acknowledge(Path(root))
     handoff(Path(root))
     abrupt_exit(Path(root))

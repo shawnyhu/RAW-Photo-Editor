@@ -24,6 +24,40 @@ worker = import_module('.worker', addon.__name__)
 mask = import_module('.portrait_mask', addon.__name__)
 
 
+def exact_filter():
+    """Check the guided filter against the original, non-reusing equations."""
+    rng = np.random.default_rng(221)
+    for h, w in ((1, 1), (3, 13), (65, 211), (911, 518)):
+        rgb = rng.random((h, w, 3), dtype=np.float32)
+        probability = rng.random((h, w), dtype=np.float32)
+        guide = rgb @ np.array([.2126, .7152, .0722], np.float32)
+        radius = max(2, round(max(h, w) / 180))
+        mean = mask._mean(guide, radius)
+        base = mask._mean(probability, radius)
+        variance = mask._mean(guide * guide, radius) - mean * mean
+        covariance = mask._mean(guide * probability, radius) - mean * base
+        a = covariance / (variance + .0025)
+        b = base - a * mean
+        reference = mask._mean(a, radius) * guide + mask._mean(b, radius)
+        assert mask._refine(rgb, probability).tobytes() == reference.tobytes()
+    print('PASS guided filter identical float32 planes')
+
+
+def exact_decode(folder):
+    rng = np.random.default_rng(223)
+    for channels in (3, 4):
+        source = folder / f'portrait-{channels}.exr'
+        pixels = rng.uniform(-.1, 1.2, (73, 2053, channels)).astype(np.float32)
+        assert oiio.ImageBuf(pixels).write(str(source), oiio.FLOAT)
+        with patch.object(mask, '_read_for_resize', wraps=mask._read_for_resize) as read:
+            actual, *shape = mask._analysis_pixels(source)
+            read.assert_called_once()
+        with patch.object(mask, '_read_for_resize'):
+            reference, *expected = mask._analysis_pixels(source)
+        assert shape == expected and actual.tobytes() == reference.tobytes()
+    print('PASS local scanline EXR read matches lazy RGB and RGBA triangle resize')
+
+
 def exact_regions():
     rng = np.random.default_rng(73)
     for h, w, H, W in ((1, 7, 1, 301), (23, 1, 517, 1), (35, 51, 36, 53),
@@ -118,14 +152,17 @@ def multiple_faces(folder):
     # fresh, synchronous model loading and the original full-frame resize.
     candidate = analyze(folder / 'candidate.exr')
     mask._session.cache_clear()
-    with patch.object(mask, '_mask_roi', return_value=oiio.ROI()):
+    with (patch.object(mask, '_mask_roi', return_value=oiio.ROI()),
+          patch.object(mask, '_read_for_resize')):
         reference = analyze(folder / 'full.exr')
     assert candidate == reference
     print('PASS two-person mask and geometry identical', candidate[0])
 
 
+exact_filter()
 exact_regions()
 with TemporaryDirectory(prefix='photo-mask-export-') as tmp:
+    exact_decode(Path(tmp))
     worker_setup(Path(tmp))
     multiple_faces(Path(tmp))
 print('PORTRAIT_MASK_EXPORT_PASS')
