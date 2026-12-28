@@ -174,9 +174,11 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 用 `--pinned-paint` 单独验证锁定查焦。红图横纹和蓝图竖纹位于相同位置。脚本只在场景正确、达到 1:1、中心偏差小于一个像素且条纹方向正确时记录 `PINNED_PAINT`。原生 Viewer 和叠加层可能处于不同的帧缓冲中。`unobserved` 表示绘制回调未读到目标条纹，不能解读为图像没有显示。最终仍检查原生 Viewer 的颜色、条纹和焦点。对照应用用[录屏工具](benchmarks/preview-comparison.md)中的 `pin-blue` 和 `pin-red` 事件。
 
-从 beta.19 开始，`focus_cache.py` 只在生成缩略图时另存可见部分。`focus_stamp.py` 核对来源、节点、显影和 Film 文件。任何新节点或显示变换在未经验证时应沿用原生 Viewer。回归测试沿用上面的界面命令，每次使用新的退出标记和独立 Blender 进程。
+从 beta.20 开始，`focus_cache.py` 在 1200 万像素以内沿用缩略图的读回缓冲，更大的画面在 1:1 稳定后先由 `focus_memory.py` 检查余量。暂存区最多 1 GiB，分配后至少还需保留 512 MiB 或另一个暂存区的空间，取较大者。内存信息不可用时跳过。只保留可见部分，单份最多 32 MiB，总计最多四份、64 MiB。`focus_stamp.py` 核对来源、节点、显影和 Film 文件。任何新节点或显示变换在未经验证时应沿用原生 Viewer。回归测试沿用上面的界面命令，每次使用新的退出标记和独立 Blender 进程。
 
 - `--pinned-reuse` 在首次访问后反复重绘，要求此后五次返回均在原生合成完成前看到正确条纹，交接后叠加层已释放。额外重绘会影响计时，单独统计。
+- `--pinned-follow` 等原尺寸图稳定后再打开图钉，检查缓存建立，然后平移 27 像素，要求视区重新采集并能正确回看。平移期间不读回，停止约 700 毫秒后再核对已完成的场景和源图。
+- `--pinned-large` 使用两张 6048×4032 图卡。要求四次切换的视区与最终 Viewer 的浮点数据逐值相等，检查回看时的条纹，且插件总共只读回两次大图。独立校验也需要整图读取，请给测试机留足内存。用 `tests/focus_cache_limits.py` 单独验证内存不足时跳过缓存。
 - `--pinned-rapid` 连续按九次方向键。每次仅等待场景切换，检查已绘制区域、最终 Viewer 条纹、焦点和时间线帧号。
 - `--pinned-sequence` 从第一张连续向右翻到第五张，再逐张返回。图卡通过条纹方向、间距和颜色区分。按窗口实际占用计算可保留的照片数，检查每次的命中和淘汰。最早被淘汰的照片必须重新从原生 Viewer 取得画面。
 - 在 `-P tests/adaptive_preview_ui.py` 前加 `-P tests/focus_cache_guards.py`，末尾用 `--pinned-paint`。核对五处原始浮点值，修改显示设置、画布、曝光、色阶以及临时 JPEG 的时间戳。每次更改都必须阻止使用旧缓存。换成 `-P tests/focus_history_ui.py` 可复查真实撤销、重做和重新捕获。
@@ -222,7 +224,21 @@ python tests/preview_records.py 1.5.0-beta.16 dist/raw_photo_editor-1.5.0-beta.1
 python tests/preview_records.py 1.5.0-beta.17 dist/raw_photo_editor-1.5.0-beta.17.zip
 python tests/preview_records.py 1.5.0-beta.18 dist/raw_photo_editor-1.5.0-beta.18.zip
 python tests/preview_records.py 1.5.0-beta.19 dist/raw_photo_editor-1.5.0-beta.19.zip
+python tests/preview_records.py 1.5.0-beta.20 dist/raw_photo_editor-1.5.0-beta.20.zip
 ```
+
+#### macOS 合成线程与人像导出
+
+在 Blender 5.3 的 Mac 图形界面上，`native_preview.py` 让内置组与原控制卡共享处理树，保持相同输入，图形界面仍通过原卡片调整参数。副本、保存和独立渲染快照需要恢复原始链接。自定义结构、动画、静音和手动编辑要分别检查。用 `-P tests/context_probe.py -P tests/viewer_keep_focus_ui.py` 检查标准卡的工作线程 Python 调用次数，同时检查完整日志中的 `Python context internal state bug`。以下检查分别覆盖原生执行组的全浮点输出与保存重开、栈签名失效、遮罩边缘与后台预热。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/native_preview.py
+blender -b --offline-mode --python-exit-code 1 -P tests/stack_signature.py
+blender -b --offline-mode --python-exit-code 1 -P tests/portrait_mask_export.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 4242 --repeat 1 --icc --verify-float --resources --check-cleanup --portraits --trace-setup
+```
+
+最后一项测量独立进程内第一张人像。每次都用全新 Blender 进程和对应版本的独立安装配置，不清空系统的驱动或文件缓存。`film_setup_wait_s` 是调用 Film 前仍需等待设备准备的时间，包含在 `film_seconds` 中。它无法测量后台准备的总成本，也不包含原生渲染调用内部的延迟初始化。常规对照不加 `--trace-setup`。
 
 #### Windows 颗粒与分块接缝
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0-beta.20 — 2026-12-28
+
+- Revisit details in large photos with **Keep 1:1 Focus**. The editor checks memory before capturing a finished crop. Repeated visits can reuse that crop without reading the whole Viewer again.
+- Reduce repeated checks and thumbnail work during pinned switches. Give full-size Film previews more time on slower devices while keeping the draft timeout unchanged.
+- On macOS with Blender 5.3, evaluate standard photo cards through Blender's built-in groups to avoid Python callbacks on the compositor worker. Saving restores the editable graph.
+- Load portrait models during full-resolution decoding when memory allows. Resize only the part of a skin mask that can contribute to the output, with the same filter and full image coordinates.
+
 ## 1.5.0-beta.19 — 2026-12-28
 
 - With **Keep 1:1 Focus** on, revisit recent details while Blender finishes the new frame. The Viewer can reuse a matching opaque crop from the same six effects in Standard sRGB. It discards the temporary display on edits, undo, redo or a change of view.
