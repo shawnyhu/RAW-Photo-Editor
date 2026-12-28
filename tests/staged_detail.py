@@ -122,6 +122,10 @@ def raw_handoff(folder):
             with patch.dict(s.requests[1][1]['settings'], white_balance='DAYLIGHT'):
                 assert not tile.stage(s.photo, [s.view], s.requests)
             old = start(s)
+            assert tile.wait_for_paint(old.started + 3.) == (platform == 'win32')
+            assert not tile.wait_for_paint(old.started + 10.)
+            with patch.object(old, 'pending', None):
+                assert not tile.wait_for_paint(old.started + 3.)  # no draw or live request
             bind(s)
             assert tile._detail is old and not s.inbox.exists()
     print('PASS shared full LibRaw decode on Mac and Windows, no proxy or separate WB')

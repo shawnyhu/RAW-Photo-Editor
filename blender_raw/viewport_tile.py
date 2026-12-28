@@ -451,7 +451,15 @@ def staged():
 def wait_for_paint(now):
     """Bound the delay even when the Viewer is hidden or the child stops."""
     detail = _detail
-    if not staged() or now - detail.started >= 2.5:
+    if not staged():
+        return False
+    # Software Vulkan can still be computing the first crop at 2.5 s.
+    # Starting the Reader composite in the middle of that crop or its
+    # first pan makes both compete for the same CPU. Keep a hard deadline.
+    # Only extend while work is in flight or the result can actually paint.
+    elapsed = now - detail.started
+    if elapsed >= 2.5 and (sys.platform != 'win32' or elapsed >= 10.
+                           or not (detail.pending or detail.first_paint or now < detail.responsive_until)):
         return False
     if not detail.first_paint:
         return True
