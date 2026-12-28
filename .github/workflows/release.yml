@@ -1,78 +1,46 @@
-name: Blender 5.4 upstream context fix on Apple Silicon
+name: Blender Python callback controls without extensions
 on: workflow_dispatch
 permissions:
   contents: read
-env:
-  INSTALLER_SHA256: f27755c4d69b1f033348d5b4e6b62fdaa5dbf71ee9f136541b9ec929c9a04f5e
 jobs:
-  recover:
-    runs-on: ubuntu-24.04
+  host:
+    runs-on: macos-latest
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Reproduce the original Blender ZIP and verify the release digest
-        run: python3 reproduce_zip.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candidate
-          path: |
-            installer.zip
-            release.zip
-          compression-level: 0
-          retention-days: 3
-  validate:
-    needs: recover
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            suite: context54
-    env:
-      SUITE: ${{ matrix.suite }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 76
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: candidate
-      - name: Verify the shared installer
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -c "import hashlib, pathlib, os; digest = hashlib.sha256(pathlib.Path('installer.zip').read_bytes()).hexdigest(); print(digest); assert digest == os.environ['INSTALLER_SHA256']"
-      - name: Check upstream fix on Blender 5.4 alpha on Apple Silicon and run installed tests
-        if: runner.os == 'macOS'
+      - name: Run bare host control in 5.3.1 and 5.4 Alpha
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          dmg="$RUNNER_TEMP/blender.dmg"
-          sha=5e8215bcd19bc3feaf08c418db4dc0c758e8d3685a3baf8fe8f1413e4e1267d9
-          curl -fsSL --retry 3 -o "$dmg" "https://cdn.builder.blender.org/download/daily/blender-5.4.0-alpha+main.322b32c6356a-macos.arm64-release.dmg"
-          printf '%s  %s\n' "$sha" "$dmg" | shasum -a 256 -c -
           sw_vers
-          mount="$RUNNER_TEMP/blender-dmg"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-          blender="$mount/Blender.app/Contents/MacOS/Blender"
-          system_profiler SPDisplaysDataType
-          sysctl hw.memsize
-          xcrun swift -e 'import Metal; if let d = MTLCreateSystemDefaultDevice() { print(d.name, d.hasUnifiedMemory, d.recommendedMaxWorkingSetSize, d.maxBufferLength) }' || true
-          c++ -std=c++17 tests/metal_memory.cpp -o "$RUNNER_TEMP/policy" && "$RUNNER_TEMP/policy"
-          echo "VALIDATE final"
-          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile"
-          mkdir -p "$BLENDER_USER_RESOURCES"
-          "$blender" -b --factory-startup --offline-mode --command extension install-file --repo user_default --enable "$PWD/installer.zip"
-          python3 run_cases.py "$blender"
-      - name: Preserve the detailed timing and regression logs
+          for HOST in stable alpha; do
+            export HOST
+            dmg="$RUNNER_TEMP/$HOST.dmg"
+            if [ "$HOST" = stable ]; then
+              base=https://download.blender.org/release/Blender5.3
+              curl -fsSL --retry 3 "$base/blender-5.3.1.sha256" -o "$RUNNER_TEMP/hashes"
+              sha=$(awk '/macos-arm64[.]dmg$/ {print $1}' "$RUNNER_TEMP/hashes")
+              curl -fsSL --retry 3 -o "$dmg" "$base/blender-5.3.1-macos-arm64.dmg"
+            else
+              sha=5e8215bcd19bc3feaf08c418db4dc0c758e8d3685a3baf8fe8f1413e4e1267d9
+              curl -fsSL --retry 3 -o "$dmg" "https://cdn.builder.blender.org/download/daily/blender-5.4.0-alpha+main.322b32c6356a-macos.arm64-release.dmg"
+            fi
+            printf '%s  %s\n' "$sha" "$dmg" | shasum -a 256 -c -
+            mount="$RUNNER_TEMP/blender-$HOST"
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+            blender="$mount/Blender.app/Contents/MacOS/Blender"
+            export BLENDER_USER_RESOURCES="$RUNNER_TEMP/profile-$HOST"
+            mkdir -p "$BLENDER_USER_RESOURCES"
+            python3 run_cases.py "$blender"
+            mv results "results-$HOST"
+            hdiutil detach "$mount"
+          done
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: results-${{ matrix.os }}-${{ matrix.suite }}
-          path: results/
-          if-no-files-found: warn
+          name: bare-blender-logs
+          path: results*
           retention-days: 7

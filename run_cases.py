@@ -5,13 +5,8 @@ win=sys.platform=='win32'
 out=Path('results')
 out.mkdir(exist_ok=True)
 new=os.environ['BLENDER_USER_RESOURCES']
-suite=os.environ['SUITE']
 failures=[]
-print('PLATFORM',platform.platform(),platform.machine(),suite,flush=True)
-for filename,metadata in [('installer.zip','candidate.json'),('release.zip','release.json')]:
-    sha=hashlib.sha256(Path(filename).read_bytes()).hexdigest()
-    assert sha==json.loads(Path(metadata).read_text())[0]
-    print('CHECKED',filename,sha,flush=True)
+print('PLATFORM',platform.platform(),platform.machine(),os.environ['HOST'],flush=True)
 def run(case,profile=new,tag='',ui=False,limit=700):
     test,*args=case.split()
     label=test+tag
@@ -52,17 +47,9 @@ def run(case,profile=new,tag='',ui=False,limit=700):
             if line.startswith(('CONTEXT_PROBE','first fit','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-profiles={'1.5.0-beta.5':new}
-for version,archive in [('1.5.0-beta.3','release.zip')]:
-    previous=str(Path(new).with_name('profile-'+version))
-    Path(previous).mkdir(exist_ok=True)
-    subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
-    profiles[version]=previous
-run('context_control',new,'-control',ui=True,limit=160)
-run('context_control --native',new,'-native',ui=True,limit=160)
-old=profiles['1.5.0-beta.3']
-for idx,profile in enumerate([old,new,new,old]):
-    tag=('-prev' if old==profile else '-new')+('-probe' if idx<2 else '')+str(idx)
-    run('preview_crash_stress',profile,tag,ui=True,limit=650)
+
+run('context_control --native --overlap',new,'-native',ui=True,limit=160)
+for i in range(3):
+    run('context_control --overlap',new,'-custom'+str(i),ui=True,limit=160)
 if failures:sys.exit('Failed tests '+str(failures))
-print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
+print('ACCEPTANCE PASS',os.environ['HOST'],flush=True)
