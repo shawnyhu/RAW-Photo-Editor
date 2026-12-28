@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: remaining
+            suite: pan
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

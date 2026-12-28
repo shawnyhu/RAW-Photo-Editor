@@ -9,6 +9,8 @@ Use --baseline with the 1.4.2-beta.1 extension for the manual Full/Proxy compari
 Use --detail on the tiled build and --reference on beta.3 to time drawn 1:1 detail.
 Use --pan-grain for repeated pans with full-density Production grain, or
 --grain-reference on the earlier whole-frame-only grain path.
+Add --hold-full to --pan-grain for a separate cache check that defers binding
+the full result. Do not use that run for timings.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -31,8 +33,10 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full'}
 pan_grain = '--pan-grain' in args
+hold_full = '--hold-full' in args
+assert not hold_full or pan_grain
 grain = pan_grain or '--grain-reference' in args
 detail = '--detail' in args or pan_grain
 measure = detail or grain or '--reference' in args or '--charts' in args
@@ -220,8 +224,11 @@ def inspect_pans(window, area, region, start, readings):
     state = viewport_tile._detail
     assert state and state.recipe['grain'] and state.recipe['grain_model'] == 1
     original = state.tiles[0]
-    delta = round(.30 * state.view.image_width)
-    for step, offset in enumerate((-delta, delta)):
+    initial = view(region)
+    used_viewer = False
+    for step, target in enumerate((initial[0] - .30, initial[0])):
+        width = area.spaces.active.image.size[0]
+        offset = round((target - view(region)[0]) * width)
         with bpy.context.temp_override(window=window, area=area, region=region):
             assert bpy.ops.image.view_pan(offset=(offset, 0)) == {'FINISHED'}
         started = monotonic()
@@ -229,10 +236,35 @@ def inspect_pans(window, area, region, start, readings):
         while not readings:
             yield
             assert monotonic() - started < 120, 'Pan timed out'
-            assert viewport_tile._detail is state, 'Full scan overtook the pan test'
-        assert len(state.tiles) == 2 and original in state.tiles
+            if viewport_tile._detail is state:
+                continue
+            assert not hold_full, 'Lost tiles while full scan binding was held'
+            # A native scan may win the race. Verify the live pan and the
+            # actual two-pixel pattern at the new center before accepting it.
+            if preview_guard.busy():
+                continue
+            image = area.spaces.active.image
+            frame = view(region)
+            if (not image or tuple(image.size) != (WIDTH, HEIGHT)
+                    or abs(frame[2] - WIDTH) >= 2 or abs(frame[0] - target)*WIDTH >= 3):
+                continue
+            assert abs(frame[1] - initial[1])*HEIGHT < 3
+            row, col = round(frame[1]*HEIGHT), round(frame[0]*WIDTH)
+            pos = 4 * (row*WIDTH + col - 24)
+            red = np.array(image.pixels[pos:pos + 192])[::4]
+            contrast = float(np.mean(abs(red[2:] - red[:-2])))
+            if contrast > .16:
+                readings.append(monotonic() - start)
+                used_viewer = True
+                print('PAN_GRAIN Viewer at', frame[:2], 'contrast', contrast, flush=True)
+        if not used_viewer:
+            assert len(state.tiles) == 2 and original in state.tiles
         print('PAN_GRAIN', step, 'visible_s', round(monotonic()-started, 4),
+              'source', 'viewer' if used_viewer else 'tile',
               'boxes', [t.box for t in state.tiles], flush=True)
+    if used_viewer:
+        print('PASS native Viewer preserves panned 1:1 detail and return', flush=True)
+        return
     assert state.pending is None and original.texture is not None
     print('PASS Production grain pan and return reuse the first texture', flush=True)
 
@@ -308,7 +340,19 @@ def check(folder):
         probe = bpy.types.SpaceImageEditor.draw_handler_add(
             observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
     try:
-        if pan_grain:
+        if hold_full:
+            from unittest.mock import patch
+            original_poll = film_preview._poll_job
+
+            def defer_scan(job, active, now):
+                if job and job.interactive and not job.cancelled:
+                    return job
+                return original_poll(job, active, now)
+
+            print('PAN_GRAIN diagnostic only, full scan binding deferred', flush=True)
+            with patch.object(film_preview, '_poll_job', defer_scan):
+                yield from inspect_pans(window, area, region, start, readings)
+        elif pan_grain:
             yield from inspect_pans(window, area, region, start, readings)
         after = yield from wait_frame(area, region, red, 'zoom', start, full=True)
     finally:

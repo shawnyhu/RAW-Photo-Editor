@@ -25,7 +25,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     cmd+=['-P','tests/'+test+'.py']
     if args:cmd+=['--',*args]
     marker=out/(label+'.json')
-    if ui:cmd+=['--',str(marker.resolve())]+((['--rapid-switch'] if tag=='-rapid' else (['--pan-grain'] if tag=='-pan' else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
+    if ui:cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain'] if tag=='-pan' else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -62,8 +62,7 @@ if suite in ('pan','remaining'):
     run('adaptive_preview_ui',new,'-pan',ui=True,limit=1200)
     run('adaptive_preview_ui',profiles['1.5.0-beta.5'],'-grain',ui=True,limit=1200)
     run('focus_zoom_ui',ui=True,limit=210)
-if suite=='remaining':
-    suite='portrait'
+    run('adaptive_preview_ui',new,'-cache',ui=True,limit=1200)
 if suite in ('preview','reverse'):
     old=profiles['1.5.0-beta.5']
     for idx,profile in enumerate([new,old] if suite=='reverse' else [old,new] if win else [old,new,new,old]):
