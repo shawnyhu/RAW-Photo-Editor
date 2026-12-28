@@ -233,7 +233,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     aligned = False
     busy_ticks = mismatches = 0
     last_pixel = None
-    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 1200 if large else 480
+    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 240 if large else 480
     while monotonic() - start < timeout:
         yield
         if pinned_rapid and focus is not None:
