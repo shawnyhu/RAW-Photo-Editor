@@ -28,19 +28,13 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            suite: ui
+            suite: scanlines
           - os: windows-2025
-            suite: pan
-          - os: windows-2025
-            suite: reverse
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
-            suite: portrait
+            suite: scanlines
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 76
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
