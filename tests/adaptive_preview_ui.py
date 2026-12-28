@@ -10,6 +10,8 @@ Use --detail on the tiled build and --reference on beta.3 to time drawn 1:1 deta
 Use --pan-grain for repeated pans with full-density Production grain, or
 --grain-reference on the earlier whole-frame-only grain path.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
+Use -b with a fresh directory instead of a marker and --charts to save the
+same JPEGs for an external comparison. Add --pan-grain for the second target.
 """
 from contextlib import closing
 from pathlib import Path
@@ -29,11 +31,11 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts'}
 pan_grain = '--pan-grain' in args
 grain = pan_grain or '--grain-reference' in args
 detail = '--detail' in args or pan_grain
-measure = detail or grain or '--reference' in args
+measure = detail or grain or '--reference' in args or '--charts' in args
 skip_film = '--skip-film' in args
 baseline = '--baseline' in args
 rapid_switch = '--rapid-switch' in args
@@ -368,10 +370,6 @@ def check(folder):
           'Linux without Film' if skip_film else 'six live effects', flush=True)
 
 
-scratch = TemporaryDirectory(prefix='photo-preview-ui-')
-steps = check(Path(scratch.name))
-
-
 def tick():
     passed = False
     try:
@@ -392,4 +390,13 @@ def tick():
     return None
 
 
-bpy.app.timers.register(tick, first_interval=.85, persistent=True)
+if '--charts' in args:
+    assert bpy.app.background and set(args[1:]) <= {'--charts', '--pan-grain'}
+    marker.mkdir()
+    chart(marker / 'red.jpg', False)
+    chart(marker / 'blue.jpg', True)
+    print('Saved comparison photos to', marker, flush=True)
+else:
+    scratch = TemporaryDirectory(prefix='photo-preview-ui-')
+    steps = check(Path(scratch.name))
+    bpy.app.timers.register(tick, first_interval=.85, persistent=True)

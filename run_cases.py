@@ -71,7 +71,7 @@ if suite in ('preview','reverse'):
     run('preview_view_ui',ui=True,limit=210)
     run('deferred_viewer_ui',ui=True,limit=150)
 if suite in ('quality','all'):
-    cases=['film_parallel_preview --installed --real-film','gallery_prefetch --installed','film_tile --installed --real-film','adaptive_preview --installed','adaptive_preview_decode --installed','sony_arw6_synthetic','raw_preview_resize','raw_highlights','auto_exposure','developer_refresh','native_install_smoke --require-gpu','film_bake_fast','film_exchange','retouch --installed','retouch_ai --installed',
+    cases=['viewport_queue','film_parallel_preview --installed --real-film','gallery_prefetch --installed','film_tile --installed --real-film','adaptive_preview --installed','adaptive_preview_decode --installed','sony_arw6_synthetic','raw_preview_resize','raw_highlights','auto_exposure','developer_refresh','native_install_smoke --require-gpu','film_bake_fast','film_exchange','retouch --installed','retouch_ai --installed',
            'retouch_mask --installed','photo_workflow --installed --real-film','transform --installed','auto_level --installed',
            'film_interactive --real-film','low_memory_export --real-film','export_buffer_cleanup',
            'native_scene_pipeline --installed --real-film','film_worker_render --installed','preview_guard',
