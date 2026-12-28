@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.0-beta.5**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
+This guide covers **RAW Photo Editor 1.5.0-beta.6**. For the current stable release, see the [1.4.1 guide](https://github.com/shawnyhu/RAW-Photo-Editor/blob/v1.4.1/docs/workflow.md).
 
 ## Originals and adjustments
 

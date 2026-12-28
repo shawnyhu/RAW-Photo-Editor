@@ -5,7 +5,7 @@
 - Double-click a point in the photo workspace to see it at 1:1 in the visible part of the editor. Double-click again to fit.
 - Pan across a compatible live Film preview to inspect another detail while the whole frame finishes. Recent details stay available for the return trip. Production grain follows the original film coordinates on Metal and Vulkan.
 - After the first tile, a neutral Retouch node can prepare its skin mask alongside Film when both read the same developed image and no adjustment uses the mask. This also applies to first fit and photo switching, with a 12 MP limit.
-- Use Blender's CPU compositor on software graphics drivers to avoid emulating GPU composites. Hardware-accelerated displays keep the existing device policy.
+- Use Blender's CPU compositor when the display renderer identifies itself as llvmpipe, softpipe or SwiftShader. Other displays keep the existing device policy.
 
 ## 1.5.0-beta.5 — 2026-12-28
 

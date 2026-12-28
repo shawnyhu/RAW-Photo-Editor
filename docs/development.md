@@ -134,6 +134,31 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 在 1.5.0-beta.3 配置中，将最后一行的 `--detail` 换成 `--reference` 并更换标记路径。两组都在平移后的焦点附近放置两像素宽的明暗条纹，全幅通过 Viewer 浮点像素检查对比度。图块通过实际绘制后的帧缓冲检查对比度。`1:1 drawn` 是首次可辨条纹的时间，新版必须在旧尺寸 Viewer 上画出图块。原生 Viewer 和 POST_PIXEL 可能分属不同帧缓冲，无法读回旧版屏幕条纹时，单独报告 `1:1 Viewer` 的全幅就绪时间。另记 `zoom settled`、首次切到下一张和回看的耗时。全幅原图的 Reader 解码仍然需要完成，只有后续 Film 和显示能先处理局部。
 
+1.5.0-beta.6 的平移测试使用 Eterna 250 和 Production 颗粒。先在新配置用 `--pan-grain` 记录初次放大、平移 30% 图宽和返回，再在 beta.5 用 `--grain-reference` 测相同条纹图到全幅清晰的等待时间。旧版没有两次额外平移，不能据此计算平移加速比。无颗粒对照两版均使用 `--detail`。每个窗口测试都用全新的标记路径。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/viewport_queue.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_parallel_preview.py -- --installed --real-film
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/focus_zoom_ui.py -- /path/to/focus.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/pan.txt --pan-grain
+```
+
+平移过程中完整扫描可能先于第二块到达。`PAN_GRAIN` 里的 `source viewer` 表示已切到整幅 Viewer，脚本会检查 1:1 缩放、平移中心误差和该处的两像素条纹。`source tile` 表示在绘制后的帧缓冲读到了局部结果。要单独验证第二块与返回缓存，在 `--pan-grain` 后增加 `--hold-full`。该检查会延迟绑定已完成的整幅扫描，强制验证两块真实纹理和第一块的复用。结果只用于功能验证，不能用于性能对比。
+
+#### 与 Capture One 做同机交互对照
+
+在安装测试版的 Blender 中生成两张可重复使用的 JPEG。目录须尚未创建。省略 `--pan-grain` 可生成与普通放大测试一致的单区域图卡。两款软件都打开同一组文件。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/comparison --charts --pan-grain
+```
+
+1. 用同一台电脑、显卡、屏幕缩放比例和预览区域尺寸，记下软件版本、硬件加速状态、预览缓存设置以及是否已生成预览。先比较默认显影，另列六节点带颗粒工作负载。两款软件的胶片算法不同，不能直接比较这两种负载的计算效率。
+2. 同帧率录屏，记录输入事件。从适屏双击红图右侧条纹查看 100%，平移到左侧条纹，再回到起点。逐帧记下从输入到条纹可辨的时间、返回是否立即可辨、焦点漂移以及拖动时是否出现空白、颗粒跳动。用相同方式测切到蓝图和返回红图的第一帧，不能把切图前的旧画面计入。
+3. 分开记录第一次与缓存后至少五次结果，交换测试先后次序，报告中位数、最慢一次和录屏时间分辨率。另用同一批高像素 RAW 和实际人像复测。用每个软件自己的完整导出作画质基准。下面的 Blender 上下文探针只用于诊断，计时期间应关闭。
+
+#### Python 上下文诊断
+
 排查 `Python context internal state bug` 时，用独立进程运行以下脚本。记录退出码、JSON 标记、第一条警告前的日志与警告行数。探针会改变线程时序，重复压力测试时还应去掉 `-P tests/context_probe.py`。应用层不能改变宿主进入 Python 前的加锁顺序。上游修复见 [Blender 9d682848](https://github.com/blender/blender/commit/9d682848c12243d88dfc419f17b1321b3f865050)。
 
 ```sh
