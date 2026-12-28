@@ -348,6 +348,7 @@ def developer_exposure(node):
 
 
 def _update_grade(node, context):
+    preview_guard.invalidate_focus()
     tree = node.node_tree
     if not tree:
         return
@@ -456,6 +457,7 @@ _dirty_trees = set()
 def _recipe_changed(node, context):
     if _copying_recipe or not node.node_tree or not node.node_tree.nodes.get("Calibration"):
         return
+    preview_guard.invalidate_focus()
     photo = developer_source(node)
     node.error = ""
     if not photo or not uses_camera_adjustments(node):

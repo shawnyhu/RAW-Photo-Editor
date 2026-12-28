@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Validate a finished Viewer crop on the main thread, outside drawing."""
+
+from pathlib import Path
+from stat import S_ISREG
+
+import bpy
+
+from . import (catalog, compositor, film_preview, jobs, levels_node, native_effects,
+               scene_pipeline, viewport_tile)
+
+
+def _file(path):
+    info = path.stat()
+    if not S_ISREG(info.st_mode) or not info.st_size:
+        raise ValueError("Missing preview input")
+    return str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _image(image, size):
+    if (not image or image.library or image.packed_file or image.is_dirty or not image.has_data
+            or image.source != 'FILE' or image.type != 'IMAGE' or image.use_multiview
+            or image.alpha_mode != 'PREMUL' or image.colorspace_settings.name != 'Linear Rec.709'
+            or tuple(image.size) != size):
+        raise ValueError("Untracked preview image")
+    path = Path(bpy.path.abspath(image.filepath))
+    if path.suffix.lower() != '.exr' or path.stem != image.get(catalog._CACHE_KEY):
+        raise ValueError("Untracked preview file")
+    return image.session_uid, _file(path)
+
+
+def stamp(scene, photo, *, stack=None):
+    """Match the active Reader, completed Film scan and final Auto Level graph.
+
+    On capture, stack may be the freshly validated thumbnail signature. On
+    return, recompute after open_preview has rechecked the linked recipes.
+    Never unpack, reload or schedule a missing input for this optimization.
+    """
+    try:
+        if (not photo or photo.scene != scene or photo.packed or photo.status != 'Ready'
+                or photo.error or not photo.decode_key or not photo.image
+                or photo.image.get(catalog._CACHE_KEY) != photo.decode_key
+                or scene.get(compositor.PHOTO_TAG) != photo.uid or jobs.developing(photo.uid)
+                or len(scene.compositor_effects) != 6 or len(scene_pipeline.effects(scene)) != 6):
+            return
+        # The same direct-input checks used for Film tiles reject arbitrary
+        # graphs, animations, non-identity Transform and active Retouch.
+        direct = viewport_tile._stack(scene)
+        if not direct:
+            return
+        film, developed, exposure, points = direct
+        reader, developer, retouch, _, _, levels = map(native_effects.effect_node, scene.compositor_effects)
+        if (reader.photo_uid != photo.uid or reader.node_tree.nodes['Decoded Image'].image != photo.image
+                or developer.photo_uid != photo.uid or developer.get('recipe_dirty') or developer.error
+                or developer.node_tree.nodes['As Shot RAW'].image != photo.image
+                or developer.look == 'LUT' or catalog.has_custom_input(developer)
+                or film.status != 'Ready' or film_preview._worker_phase(film) or film_preview._worker_phase(retouch)):
+            return
+        scan = film_preview._result_image(film)
+        if (not scan or not scan.has_data or film_preview._DRAFT in scan
+                or levels_node._scope_image(scene, levels, film.outputs['Image']) != scan):
+            return
+        (signature, reusable), missing = film_preview._signature(film, scene)
+        if missing or not reusable or film.get(film_preview._stamp_key(film)) != signature + ':' + scan[catalog._CACHE_KEY]:
+            return
+        render = scene.render
+        size = render.resolution_x, render.resolution_y
+        if stack is None:
+            stack = scene_pipeline.stack_signature(scene)
+        return (stack, photo.uid, photo.process_version, photo.decode_key, _file(catalog.linked_file(photo)),
+                _image(photo.image, size), _image(developed, size), _image(scan, size),
+                signature, exposure, points, render.compositor_device, render.compositor_precision,
+                render.pixel_aspect_x, render.pixel_aspect_y)
+    except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return None  # Missing files and hand-edited cards stay on the native Viewer.

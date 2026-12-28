@@ -40,6 +40,7 @@ def check_handoff():
           patch.object(edited, '_signature', return_value=(1, 'red', (), 'reader')) as signature,
           patch.object(edited.catalog, 'lookup_photo', return_value=photo),
           patch.object(edited.jobs, 'developing', return_value=False),
+          patch.object(edited.preview_view, 'debug_viewer', return_value=False),
           patch.object(edited.preview_view, 'restore_focus', return_value=True) as restore,
           patch.object(adaptive_preview, 'request_actual_pixels') as refine):
         for scene_id, uid, focus in [(11, 'red', pin), (10, 'old', pin), (10, 'red', None)]:
@@ -80,10 +81,30 @@ def check_handoff():
         timers.register.assert_not_called()
         assert edited._fit_views() == .15
         assert not api.ops.image.mock_calls
+        assert requests[1].fallback == 13.
+        clock.monotonic.return_value = 12.
+        assert edited._fit_views() == .15 and requests[1].fallback == 13.
         clock.monotonic.return_value = 13.1
         assert edited._fit_views() is None and not requests
         api.ops.image.view_all.assert_called_once_with(fit_view=True)
         assert restore.call_count == refine.call_count == 1
+
+        # In A -> B -> A, even a completion for A is ambiguous while
+        # the other jobs can still write to the shared Viewer.
+        signature.return_value = (1, 'red', (), 'reader')
+        signature.reset_mock()
+        requests[1] = edited._FitRequest(20, 10, 'red', focus=pin, interrupted=True)
+        api.app.is_job_running.return_value = True
+        edited._post(scene)
+        signature.assert_not_called()
+        assert edited._fit_views() == .15 and requests[1].interrupted
+        api.app.is_job_running.return_value = False
+        assert edited._fit_views() == .15 and not requests[1].interrupted
+        assert not requests[1].decode_key
+        edited._post(scene)
+        assert requests[1].decode_key == 'reader'
+        assert edited._fit_views() is None and not requests
+        assert restore.call_count == refine.call_count == 2
     print('PASS pinned Viewer completion, bounded busy retry and missing signature fallback')
 
 

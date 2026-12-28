@@ -208,6 +208,7 @@ def is_raster(photo):
 
 def _set_changed(photo, context):
     if photo.uid and (photo.scene or photo.image) and not bpy.app.background:
+        preview_guard.invalidate_focus()
         from . import jobs
         jobs.preview_later(photo)
 

@@ -542,7 +542,7 @@ class BR_GalleryPreferences(bpy.types.AddonPreferences):
             column.prop(self, name)
 
 
-def _activate(context, index, photo, extend=False, toggle=False):
+def _activate(context, index, photo, extend=False, toggle=False, *, pinned=False):
     library = catalog.library(context)
     visible = _filtered(library) if extend else ()
     ids = [entry[0] for entry in visible]
@@ -571,7 +571,7 @@ def _activate(context, index, photo, extend=False, toggle=False):
                 if area.ui_type == GALLERY_TYPE:
                     _anchors[area.as_pointer()] = photo.uid
     if not toggle and not extend:
-        bpy.ops.blender_raw.open_photo(uid=photo.uid)
+        bpy.ops.blender_raw.open_photo(uid=photo.uid, pinned=pinned)
     _redraw(context)
 
 
@@ -752,7 +752,7 @@ class BR_OT_browse_photo(bpy.types.Operator):
         target = _neighbor(catalog.library(context), context.scene, self.previous)
         if target:
             focus = edited_preview.browse_focus(context)
-            _activate(context, *target)
+            _activate(context, *target, pinned=bool(focus))
             if focus:
                 edited_preview.keep_browse_focus(context, target[1].uid, focus)
         # Consume the key at both ends too so Blender doesn't step the frame.

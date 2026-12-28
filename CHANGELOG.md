@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0-beta.19 — 2026-12-28
+
+- With **Keep 1:1 Focus** on, revisit recent details while Blender finishes the new frame. The Viewer can reuse a matching opaque crop from the same six effects in Standard sRGB. It discards the temporary display on edits, undo, redo or a change of view.
+- Retry a missed compositor update once after rapid arrow-key switches to keep the last photo at 1:1.
+
 ## 1.5.0-beta.18 — 2026-12-28
 
 - Restore pinned focus as soon as the selected photo finishes compositing. Keep the current framing when a cached photo already matches it, avoiding repeated zoom and pan adjustments.

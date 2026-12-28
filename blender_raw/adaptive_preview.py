@@ -9,7 +9,8 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, compositor, edited_preview, film_node, preview_guard, preview_view, scene_pipeline, viewport_tile
+from . import (catalog, compositor, edited_preview, film_node, focus_cache, preview_guard, preview_view,
+               scene_pipeline, viewport_tile)
 
 
 # Quantize demand to bound the number of EXRs generated while zooming.
@@ -288,6 +289,8 @@ def tick(can_start):
     global _failure
     if bpy.app.background:
         return .5
+    if not bpy.context.window_manager.blender_raw_keep_focus:
+        focus_cache.clear()
     try:
         return _update(time.monotonic(), can_start)
     except (OSError, RuntimeError, ValueError, ReferenceError, KeyError) as exc:

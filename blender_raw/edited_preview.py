@@ -12,7 +12,7 @@ import bpy
 from bpy.app.handlers import persistent
 import numpy as np
 
-from . import catalog, compositor, jobs, preview_view
+from . import catalog, compositor, focus_cache, jobs, preview_view
 
 
 _finished = None
@@ -28,6 +28,7 @@ class _FitRequest:
     fallback: float = 0.
     decode_key: str = ''
     focus: preview_view.BrowseFocus | None = None
+    interrupted: bool = False
 
     def matches(self, window):
         return (window and window.screen.session_uid == self.screen_id
@@ -38,6 +39,8 @@ class _FitRequest:
 def fit_on_switch(context, scene, uid, deferred=()):
     if bpy.app.background:
         return
+    _cancel()
+    focus_cache.dismiss()
     for window in context.window_manager.windows:
         if (window == context.window or window.scene == scene) and any(a.type == 'IMAGE_EDITOR' for a in window.screen.areas):
             if window == context.window:
@@ -47,7 +50,10 @@ def fit_on_switch(context, scene, uid, deferred=()):
                 _deferred.pop(key, None)
                 if deferred:
                     _deferred[key] = (window.screen.session_uid, deferred)
-            _fit_requests[window.as_pointer()] = _FitRequest(window.screen.session_uid, scene.session_uid, uid)
+            key = window.as_pointer()
+            previous = _fit_requests.get(key)
+            _fit_requests[key] = _FitRequest(window.screen.session_uid, scene.session_uid, uid,
+                                             interrupted=bool(previous and previous.focus))
     _schedule_fit()
 
 
@@ -75,6 +81,7 @@ def keep_browse_focus(context, uid, focus):
     request = _fit_requests.get(context.window.as_pointer())
     if request and request.uid == uid and request.matches(context.window):
         request.focus = focus
+        focus_cache.show(context, catalog.lookup_photo(context.window.scene, uid), request)
 
 
 def awaiting_viewer(context):
@@ -158,6 +165,18 @@ def _fit_views():
                     and time.monotonic() < request.fallback):
                 finishing = True
             continue
+        if request.interrupted and request.focus:
+            # A→B→A can deliver an old A completion followed by a B write
+            # into the shared Viewer. Drain both before asking for one fresh A.
+            if jobs.developing(uid) or bpy.app.is_job_running('RENDER'):
+                retry = True
+                continue
+            request.interrupted = False
+            if scene.compositor_effects.active and not preview_view.debug_viewer(scene):
+                request.fallback = time.monotonic() + 2.
+                scene.compositor_effects.active = scene.compositor_effects.active
+                retry = True
+                continue
         size = tuple(viewers[0].spaces.active.image.size)
         # Until the new image arrives, Blender can still expose the previous
         # photo's canvas. Edited graphs may produce a custom-sized Viewer.
@@ -176,6 +195,12 @@ def _fit_views():
                 retry = True
                 continue
             if not request.fallback:
+                # A new switch can cancel the previous job and swallow the
+                # next Viewer update. Ask once after the Reader settles.
+                # Only a matching composite_post may restore the pin.
+                if (request.focus and not request.decode_key and not bpy.app.is_job_running("RENDER")
+                        and scene.compositor_effects.active and not preview_view.debug_viewer(scene)):
+                    scene.compositor_effects.active = scene.compositor_effects.active
                 # Explicit Viewer nodes opt out of thumbnail capture and never
                 # receive a signature. Bound this wait independently of it.
                 request.fallback = time.monotonic() + 2.
@@ -195,6 +220,7 @@ def _fit_views():
                             adaptive_preview.request_actual_pixels(photo)
                         else:
                             bpy.ops.image.view_all(fit_view=True)
+    focus_cache.reap()
     if finishing:
         return .02
     return .15 if retry else None
@@ -231,6 +257,8 @@ def _post(scene, *_):
     uid = scene.get(compositor.PHOTO_TAG)
     if not uid or not any(w.scene == scene for w in bpy.context.window_manager.windows):
         return
+    if any(r.interrupted and r.focus and r.scene_id == scene.session_uid for r in _fit_requests.values()):
+        return  # Only the compositor request sent after the burst can commit.
     token = _signature(scene)
     if _fit_requests:
         matched = ready = False
@@ -250,12 +278,13 @@ def _post(scene, *_):
             bpy.app.timers.register(_commit, first_interval=.35)
 
 
-def _read_small(viewer, width, height):
+def _read_small(viewer, width, height, scene, photo, stack):
     # Read the completed preview. This does not request a compositor render.
     # gpu.texture.from_image does not expose the actual Viewer image on all backends.
     data = np.empty(width * height * 4, dtype=np.float32)
     viewer.pixels.foreach_get(data)
     source = data.reshape(height, width, 4)
+    focus_cache.remember(scene, photo, stack, source, viewer)
     scale = min(1, 240 / max(width, height))
     w, h = max(1, round(width * scale)), max(1, round(height * scale))
     xs = np.arange(w)
@@ -285,14 +314,14 @@ def _commit():
     # Bound main-thread memory and latency with unrelated full-size Viewer results.
     if width < 1 or height < 1 or width * height > 12_000_000:
         return
-    size, pixels = _read_small(viewer, width, height)
+    photo = catalog.lookup_photo(scene, token[1])
+    size, pixels = _read_small(viewer, width, height, scene, photo, token[2])
     # An empty Viewer can complete during a photo switch. Keep the last visible
     # thumbnail (or the camera thumbnail) instead of baking transparency to black.
     empty = not np.any(pixels[3::4] > 0)
     compositor.check_viewer_pixels(scene, viewer, empty=empty)
     if empty:
         return
-    photo = catalog.lookup_photo(scene, token[1])
     image = bpy.data.images.new(".Blender Photo Editor Thumbnail", *size, alpha=True, float_buffer=True)
     settings = scene.render.image_settings
     thumb_scene = scene
@@ -342,6 +371,8 @@ def _clear(*_):
 _handlers = ((bpy.app.handlers.save_pre, _restore_viewers),
              (bpy.app.handlers.undo_pre, _restore_viewers),
              (bpy.app.handlers.redo_pre, _restore_viewers),
+             (bpy.app.handlers.undo_pre, _clear),
+             (bpy.app.handlers.redo_pre, _clear),
              (bpy.app.handlers.composite_cancel, _cancel),
              (bpy.app.handlers.composite_post, _post),
              (bpy.app.handlers.load_pre, _clear))
@@ -354,9 +385,11 @@ def register():
         default=False, options={'SKIP_SAVE'})
     for handler, callback in _handlers:
         handler.append(callback)
+    focus_cache.register()
 
 
 def unregister():
+    focus_cache.unregister()
     del bpy.types.WindowManager.blender_raw_keep_focus
     _restore_viewers()
     if bpy.app.timers.is_registered(_fit_views):

@@ -17,6 +17,10 @@ Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
 Use --pinned-detail alone to check the first visible crop on the second photo.
 Use --pinned-paint alone to distinguish successive frames by stripe direction.
+Use --pinned-reuse alone to require the correct cached crop on every warm
+redraw until native composition completes. Do not use this run for timing.
+Use --pinned-rapid alone to alternate warm arrows without waiting for the
+previous composition, checking active crops and the final native result.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -42,7 +46,8 @@ args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
-                         '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint'}
+                         '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
+                         '--pinned-rapid'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -56,7 +61,9 @@ grain = pan_grain or '--grain-reference' in args
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
 pinned_detail = '--pinned-detail' in args
-pinned_paint = '--pinned-paint' in args
+pinned_reuse = '--pinned-reuse' in args
+pinned_rapid = '--pinned-rapid' in args
+pinned_paint = '--pinned-paint' in args or pinned_reuse or pinned_rapid
 pinned = '--pinned' in args or pinned_detail or pinned_paint
 assert not pinned or len(args) == 2
 detail = '--detail' in args or pan_grain
@@ -175,9 +182,14 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     previous = None
     first = None
     aligned = False
-    while monotonic() - start < 480:
+    while monotonic() - start < (100 if pinned_rapid and stage.startswith('pinned 2 ') else 480):
         yield
+        if pinned_rapid and focus is not None:
+            assert bpy.context.window_manager.windows[0].scene == photo.scene, stage
         assert not photo.error, photo.error
+        if pinned_reuse and focus is not None and edited_preview._fit_requests:
+            # Exercise repainting the same texture throughout a busy composite.
+            area.tag_redraw()
         if preview_guard.busy():
             stable = None
             continue
@@ -257,18 +269,56 @@ def correct_stripes(red, vertical):
     return along < .08 and across > .16
 
 
-def observe_switch(start, area, scene_id, focus, vertical, readings):
+def visible_stripes(focus, vertical):
     import gpu
-    if readings or bpy.context.area != area or bpy.context.scene.session_uid != scene_id:
-        return
     region = bpy.context.region
     frame = view(region)
     if abs(frame[2] - WIDTH) > 2 or max(abs(frame[:2] - focus[:2]) * frame[2:]) >= 1.:
-        return
+        return False
     pixels = gpu.state.active_framebuffer_get().read_color(
         region.width//2-16, region.height//2-16, 32, 32, 4, 0, 'FLOAT')
-    if correct_stripes(np.array(pixels, dtype=np.float32).reshape(32, 32, 4)[..., 0], vertical):
+    return correct_stripes(np.array(pixels, dtype=np.float32).reshape(32, 32, 4)[..., 0], vertical)
+
+
+def observe_switch(start, area, scene_id, focus, vertical, readings):
+    if readings or bpy.context.area != area or bpy.context.scene.session_uid != scene_id:
+        return
+    if visible_stripes(focus, vertical):
         readings.append(monotonic() - start)
+
+
+def observe_reuse(start, area, scene_id, focus, vertical, readings, decode_key, draws):
+    from bl_ext.user_default.raw_photo_editor import focus_cache
+    if bpy.context.area != area or bpy.context.scene.session_uid != scene_id:
+        return
+    active = focus_cache.active()
+    if decode_key is None:
+        # A first visit may show a freshly calculated tile, never a cached crop.
+        draws.append(not active)
+        observe_switch(start, area, scene_id, focus, vertical, readings)
+        return
+    request = edited_preview._fit_requests.get(bpy.context.window.as_pointer())
+    # _post marks this Reader complete before the Fit timer consumes the request.
+    pending = request and request.scene_id == scene_id and request.decode_key != decode_key
+    if not pending and not active:
+        return  # The native Viewer can use a separate framebuffer.
+    # Check every redraw, including any last overlay between _post and Fit.
+    # Record failures for the timer since Blender swallows draw exceptions.
+    draws.append(False)
+    draws[-1] = active and visible_stripes(focus, vertical)
+    if pending and draws[-1] and not readings:
+        readings.append(monotonic() - start)
+
+
+def observe_rapid(area, focus, directions, draws):
+    from bl_ext.user_default.raw_photo_editor import focus_cache
+    if bpy.context.area != area or not focus_cache.active():
+        return
+    # Manual input can skip intermediate images. Validate what the selected
+    # scene actually draws, independently of the last queued key.
+    scene_id = bpy.context.scene.session_uid
+    draws.append(False)
+    draws[-1] = scene_id in directions and visible_stripes(focus, directions[scene_id])
 
 
 def observe_detail(start, area, readings, target=None):
@@ -531,17 +581,42 @@ def check(folder):
             reference = yield from wait_frame(area, region, red, 'pinned initial', start, full=True)
             assert np.max(abs(reference[:2] - .5)) > .05
             signatures = {red.uid: red.decode_key}
-        for i in range(6 if pinned else 12):
+        for i in range(2 if pinned_rapid else 6 if pinned else 12):
             target = red if i % 2 else blue
             key = 'LEFT_ARROW' if i % 2 else 'RIGHT_ARROW'
             start = monotonic()
             probe = None
+            burst = pinned_rapid and i == 1
             if pinned_paint:
                 readings = []
-                probe = bpy.types.SpaceImageEditor.draw_handler_add(
-                    observe_switch, (start, area, target.scene.session_uid, reference, target == blue, readings),
-                    'WINDOW', 'POST_PIXEL')
+                callback = observe_switch
+                params = (start, area, target.scene.session_uid, reference, target == blue, readings)
+                if pinned_reuse:
+                    draws = []
+                    callback = observe_reuse
+                    params += (signatures[target.uid] if i else None, draws)
+                elif burst:
+                    draws = []
+                    callback = observe_rapid
+                    params = (area, reference, {red.scene.session_uid: False, blue.scene.session_uid: True}, draws)
+                probe = bpy.types.SpaceImageEditor.draw_handler_add(callback, params, 'WINDOW', 'POST_PIXEL')
             try:
+                if burst:
+                    # Start on the fully rendered blue image. Queue eight
+                    # manual arrows one UI tick apart, then finish on red.
+                    pending = 0
+                    for arrow in ('LEFT_ARROW', 'RIGHT_ARROW') * 4:
+                        expected = red if arrow == 'LEFT_ARROW' else blue
+                        assert window.scene != expected.scene
+                        for value in ('PRESS', 'RELEASE'):
+                            window.event_simulate(type=arrow, value=value, **point)
+                        deadline = monotonic() + 10.
+                        while window.scene != expected.scene:
+                            assert monotonic() < deadline, ('Arrow lost during burst', arrow)
+                            yield
+                        pending += int(edited_preview.fitting(window.scene))
+                    assert pending and window.scene == blue.scene
+                    start = monotonic()
                 for value in ('PRESS', 'RELEASE'):
                     window.event_simulate(type=key, value=value, **point)
                 while window.scene != target.scene:
@@ -565,8 +640,20 @@ def check(folder):
                 pixels = area.spaces.active.image.pixels
                 sample = np.array([pixels[4*(j*WIDTH+x-16):4*(j*WIDTH+x+16)][::4] for j in range(y-16, y+16)])
                 assert correct_stripes(sample, target == blue), label
-                print('PINNED_PAINT', i+1, target.name, 'draw_s',
-                      round(readings[0], 4) if readings else 'unobserved', flush=True)
+                if not burst:
+                    print('PINNED_PAINT', i+1, target.name, 'draw_s',
+                          round(readings[0], 4) if readings else 'unobserved', flush=True)
+            if pinned_reuse or burst:
+                from bl_ext.user_default.raw_photo_editor import focus_cache
+                assert draws and all(draws), (label, 'missing or incorrect pinned crop', draws)
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    assert not focus_cache.active(), (label, 'cached crop survived handoff')
+                if burst:
+                    assert frames == [p.scene.frame_current for p in (red, blue)]
+                    print('PINNED_RAPID keys 9 pending', pending, 'checked_draws', len(draws), flush=True)
+                else:
+                    assert draws and (not i or readings), (label, 'no cached crop before native completion')
+                    print('PINNED_REUSE', i+1, target.name, 'checked_draws', len(draws), flush=True)
             if pinned_detail and i == 0:
                 # Only the target photo has line pairs. A stale source or a
                 # matching canvas with the old pixels must never qualify.
@@ -583,7 +670,8 @@ def check(folder):
             else:
                 check_fit(frame, region)
             assert catalog.library(bpy.context).photos[catalog.library(bpy.context).active_index] == target
-        print('PASS', '6 pinned' if pinned else '12 alternating', 'Viewer keypresses with all six effects', flush=True)
+        count = '1 cold and 9 rapid pinned' if pinned_rapid else '6 pinned' if pinned else '12 alternating'
+        print('PASS', count, 'Viewer keypresses with all six effects', flush=True)
         return
     if rapid_switch:
         from bl_ext.user_default.raw_photo_editor import adaptive_preview

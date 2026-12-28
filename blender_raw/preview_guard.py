@@ -6,6 +6,14 @@ from bpy.app.handlers import persistent
 
 _pending = {}
 detail_revision = 0
+focus_revision = 0
+
+
+def invalidate_focus():
+    # A Reader rebind can change a completed Viewer, yet still be the
+    # expected refinement of a live detail tile. Keep those lifetimes apart.
+    global focus_revision
+    focus_revision += 1
 
 
 def invalidate_detail():
@@ -13,6 +21,7 @@ def invalidate_detail():
     # layer here. The main timer will dispose of its texture and scratch file.
     global detail_revision
     detail_revision += 1
+    invalidate_focus()
 
 
 def busy():

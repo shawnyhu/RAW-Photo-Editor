@@ -139,11 +139,18 @@ def preview_later(photo, immediate=False):
     redraw()
 
 
-def open_preview(photo):
+def open_preview(photo, *, pinned=False):
     """Reuse the current Reader and recheck the linked Developer recipes on a gallery visit."""
     from . import adaptive_preview
     adaptive_preview.selecting(photo)
     gallery_prefetch.selecting(photo)
+    if pinned and bpy.app.is_job_running('COMPOSITE') and not bpy.app.is_job_running('RENDER'):
+        # Nothing to bind when both requests still resolve to the same
+        # resident raster. Queuing it again would hide the completion event
+        # from the focus handoff until the previous composite stops.
+        from . import focus_cache
+        if focus_cache.bound_raster(photo):
+            return
     # Only linked raster files can have a staged first frame. Leave the
     # initial extraction of a packed original on the regular scheduler.
     warm = (photo.image and photo.decode_key) or (not photo.packed and catalog.is_raster(photo))

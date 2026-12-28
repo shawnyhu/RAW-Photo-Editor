@@ -77,6 +77,7 @@ class BR_OT_open_photo(bpy.types.Operator):
     bl_label = "Develop Photo"
     bl_description = "Open this photo's scene and native effects stack"
     uid: StringProperty(options={"HIDDEN"})
+    pinned: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
         lib = catalog.library(context)
@@ -88,7 +89,7 @@ class BR_OT_open_photo(bpy.types.Operator):
         photo = lib.photos[index]
         try:
             compositor.open_photo(context, photo, await_reader=True)
-            jobs.open_preview(photo)
+            jobs.open_preview(photo, pinned=self.pinned)
         except Exception as exc:
             photo.status, photo.error = "Develop failed", str(exc)
             self.report({"ERROR"}, str(exc))
