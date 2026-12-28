@@ -12,6 +12,7 @@ Use --pan-grain for repeated pans with full-density Production grain, or
 Add --hold-full to --pan-grain for a separate cache check that defers binding
 the full result. Do not use that run for timings.
 Add --trace-pan to --pan-grain to diagnose worker scheduling separately from timing.
+Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
@@ -36,7 +37,9 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom'}
+early = '--early-zoom' in args
+assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
 oriented = '--oriented' in args
 assert not oriented or (pan_grain and '--charts' in args)
@@ -194,6 +197,16 @@ def wait_frame(area, region, photo, stage, start, *, full=False):
                     else:
                         assert bpy.ops.image.view_all(fit_view=True) == {'FINISHED'}
                 continue
+        if early and stage == 'first fit':
+            from bl_ext.user_default.raw_photo_editor import adaptive_preview
+            if adaptive_preview._visible() == photo:
+                frame = view(region)
+                fill = max(frame[2]/region.width, frame[3]/region.height)
+                if .90 <= fill <= 1.01 and np.allclose(frame[:2], .5, atol=.01):
+                    node = native_effects.effect_node(photo.scene.compositor_effects[4])
+                    print('PREVIEW_EARLY', film_preview.preview_status(node)[0], flush=True)
+                    return frame
+            continue
         if not ready(photo, size):
             stable = None
             continue
@@ -241,13 +254,31 @@ def trace_pan(start):
     from unittest.mock import patch
     from bl_ext.user_default.raw_photo_editor import viewport_tile as tile
     stack = ExitStack()
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview as adaptive
     load, pan, request = tile.load, tile._pan, tile._request
+    launch, poll, bind = jobs._start, adaptive._poll, catalog.apply_image
     offered = tile.film_session.offer_pan
     previous = None
     events = []
 
     def mark(kind, *args):
         events.append((round(monotonic()-start, 4), kind, *args))
+
+    def launch_decoder(req, *args, **options):
+        mark('launch', req['mode'])
+        return launch(req, *args, **options)
+
+    def poll_decoder(now):
+        done = poll(now)
+        if done:
+            mark('decode complete')
+        return done
+
+    def bind_reader(*args, **options):
+        mark('bind reader')
+        result = bind(*args, **options)
+        mark('bound reader')
+        return result
 
     def submit(*args):
         mark('request')
@@ -292,7 +323,9 @@ def trace_pan(start):
             print('PAN_TRACE', *event, flush=True)
 
     stack.callback(report)
-    for owner, name, wrapped in ((tile, '_request', submit), (tile, 'load', receive),
+    for owner, name, wrapped in ((jobs, '_start', launch_decoder), (adaptive, '_poll', poll_decoder),
+                                  (catalog, 'apply_image', bind_reader),
+                                  (tile, '_request', submit), (tile, 'load', receive),
                                   (tile, '_pan', dispatch), (tile.film_session, 'offer_pan', offer)):
         stack.enter_context(patch.object(owner, name, wrapped))
     return stack
@@ -495,7 +528,7 @@ def check(folder):
         print(f'1:1 focus drift {drift:.3f} px', flush=True)
         assert drift < 3., (before, after)
 
-    if grain:
+    if grain or early:
         return
     start = monotonic()
     if baseline:
@@ -508,6 +541,16 @@ def check(folder):
     if not baseline:
         np.testing.assert_allclose(restored[2:], initial[2:], rtol=.02)
     for photo in (blue, red):
+        if detail:
+            from bl_ext.user_default.raw_photo_editor import gallery_prefetch
+            work = gallery_prefetch._work
+            if work and photo.uid == work.uid:
+                print('PREVIEW_PREFETCH', photo.name, 'retry', getattr(work, 'retry', False),
+                      'returncode', work.process.returncode, 'staged',
+                      (Path(work.folder.name) / 'preview.exr').is_file(), flush=True)
+            else:
+                print('PREVIEW_PREFETCH', photo.name, 'none', flush=True)
+            del work
         switched = yield from wait_frame(area, region, photo, 'switch ' + photo.name, select(photo))
         check_fit(switched, region)
     if not baseline and not skip_film:

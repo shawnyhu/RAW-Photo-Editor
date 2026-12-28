@@ -61,6 +61,12 @@ def capture_views(scene):
     return tuple(_snapshot(*viewer) for viewer in _viewers(scene))
 
 
+def _same_aspect(before, after):
+    # Transform and decoding may round the short edge to different pixels.
+    ratio = max(after) / max(before)
+    return all(abs(n - b * ratio) <= 2 * max(1., ratio) for n, b in zip(after, before))
+
+
 def restore_views(scene, snapshots):
     """Consume once when Viewer pixels change. Return the number of adjusted areas.
 
@@ -72,12 +78,9 @@ def restore_views(scene, snapshots):
     for window, area, region in _viewers(scene):
         now = _snapshot(window, area, region)
         before = previous.get(now.key)
-        if not before or now.size == before.size:
+        if not before or now.size == before.size or not _same_aspect(before.size, now.size):
             continue
         ratio = max(now.size) / max(before.size)
-        # Transform and decoding may round the short edge to different pixels.
-        if any(abs(n - b * ratio) > 2 * max(1., ratio) for n, b in zip(now.size, before.size)):
-            continue
         space = area.spaces.active
         # View2D can still describe the old frame. Infer which image dimensions
         # its normalized center refers to, then scale the pan in image pixels.
@@ -104,6 +107,111 @@ def at_actual_pixels(displayed_edge, full_edge):
     return isclose(displayed_edge, full_edge, abs_tol=1., rel_tol=.001)
 
 
+@dataclass(frozen=True)
+class BrowseFocus:
+    area: int
+    region: int
+    size: tuple
+    point: tuple
+
+    def matches(self, context):
+        return (context.area.as_pointer(), context.region.as_pointer()) == (self.area, self.region)
+
+
+def debug_viewer(scene):
+    """An explicit Viewer can show a different canvas from the photograph."""
+    from . import scene_pipeline
+    active = scene.compositor_effects.active
+    return active and any(effect == active for effect, _, _ in
+                          scene_pipeline.node_instances(scene, 'CompositorNodeViewer'))
+
+
+def _source_canvas(photo):
+    """Only transfer a point when the displayed axes still match the Reader."""
+    from . import adjust_effects, compositor, crop_node, film_node, scene_pipeline, viewport_tile
+    scene = photo.scene
+    if scene.animation_data or scene.render.resolution_percentage != 100 or debug_viewer(scene):
+        return False
+    reader = False
+    for _, node, _ in scene_pipeline.upstream(scene):
+        kind = node.bl_idname
+        if kind == compositor.READER_TYPE:
+            if reader or node.photo_uid != photo.uid:
+                return False
+            reader = True
+        elif kind == crop_node.TYPE:
+            # Reflections and half turns can leave both dimensions unchanged.
+            try:
+                if not node.node_tree or not viewport_tile._identity(node):
+                    return False
+            except KeyError:  # A manually edited Transform group.
+                return False
+        elif kind in film_node.FILM_TYPES:
+            if not node.live_preview:
+                return False
+        elif (kind != compositor.DEVELOPER_TYPE and kind not in adjust_effects.PHOTO_NODES
+              and kind not in adjust_effects.NODES and node.type not in {'GROUP_INPUT', 'REROUTE'}):
+            return False
+    return reader
+
+
+def capture_focus(context, photo):
+    from . import adaptive_preview, gallery
+    space = context.space_data
+    native = adaptive_preview.source_edge(photo)
+    if not native or not space.image or not space.image.has_data or min(space.image.size) <= 0:
+        return
+    view = _snapshot(context.window, context.area, context.region)
+    if not at_actual_pixels(view.zoom * max(view.size), native) or not _source_canvas(photo):
+        return
+    if view.size != tuple(photo.image.size):
+        # A full Reader can arrive before Film finishes replacing the proxy.
+        # Only that exact outgoing canvas is safe to inspect during a swap.
+        swap = adaptive_preview._swap
+        if (not swap or swap[:2] != (photo.scene.session_uid, photo.decode_key)
+                or not _same_aspect(view.size, photo.image.size)
+                or not any(v.key == view.key and v.size == view.size for v in swap[2])):
+            return
+    left, right = gallery.visible_horizontal_span(context)
+    if right <= left:
+        return
+    point = (view.center[0] + (left + right - view.width) / (2 * view.zoom * view.image_width),
+             view.center[1])
+    if all(0. <= x <= 1. for x in point):
+        return BrowseFocus(context.area.as_pointer(), context.region.as_pointer(), view.size, point)
+
+
+def _focus_offset(context, point, center, size, zoom):
+    from . import gallery
+    # The Scopes sidebar can cover the native center of the Viewer.
+    # Account for this at the target zoom in current image pixels.
+    left, right = gallery.visible_horizontal_span(context)
+    dx = (point[0] - center[0]) * size[0] + (context.region.width - left - right) / (2 * zoom)
+    dy = (point[1] - center[1]) * size[1]
+    return dx, dy
+
+
+def restore_focus(context, photo, focus):
+    """Called immediately after Fit, before View2D knows the new image's size."""
+    from . import adaptive_preview, viewer_background
+    space = context.space_data
+    if (not focus.matches(context) or not viewer_background.is_viewer(context) or space.show_repeat
+            or photo != adaptive_preview._visible() or not bpy.ops.image.view_pan.poll()):
+        return False
+    size = tuple(space.image.size)
+    if size != tuple(photo.image.size) or not _same_aspect(focus.size, size) or not _source_canvas(photo):
+        return False
+    zoom = adaptive_preview.source_edge(photo) / max(size)
+    # Blender's Fit centers a texel. Starting from exactly (.5, .5) adds
+    # half a proxy pixel on each arrow, magnified again during refinement.
+    fitted = tuple(.5 + .5 / n for n in size)
+    delta = _focus_offset(context, focus.point, fitted, size, zoom)
+    bpy.ops.image.view_pan(offset=delta)
+    space.zoom_percentage = 100. * zoom
+    context.area.tag_redraw()
+    return True
+
+
 def toggle_actual_pixels(context, full_long_edge, *, focus=None):
     """Toggle Fit / 1:1, optionally centering a normalized point in this Viewer."""
     viewers = (v for v in _viewers(context.scene) if v[0] == context.window)
@@ -120,15 +228,9 @@ def toggle_actual_pixels(context, full_long_edge, *, focus=None):
             return bpy.ops.image.view_all.poll() and 'FINISHED' in bpy.ops.image.view_all(fit_view=True)
         zoom = full_long_edge / max(view.size)
         if focus is not None:
-            from . import gallery
-            # The Scopes sidebar can cover the native center of the Viewer.
-            # Account for this at the target zoom in current image pixels.
             if not bpy.ops.image.view_pan.poll():
                 return False
-            left, right = gallery.visible_horizontal_span(bpy.context)
-            dx = (focus[0] - view.center[0]) * view.image_width + (view.width - left - right) / (2 * zoom)
-            dy = (focus[1] - view.center[1]) * view.image_height
-            bpy.ops.image.view_pan(offset=(dx, dy))
+            bpy.ops.image.view_pan(offset=_focus_offset(bpy.context, focus, view.center, view.size, zoom))
         area.spaces.active.zoom_percentage = 100. * zoom
         area.tag_redraw()
         return True

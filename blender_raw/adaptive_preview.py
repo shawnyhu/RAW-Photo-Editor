@@ -137,8 +137,16 @@ def _refine(photo, limit, views, now):
         if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req, node):
             process, folder = jobs._start(req)
             _worker = _Decode(photo.uid, process, folder, now)
+            if not limit and node is None and views:
+                viewport_tile.prepare(scene, views, source_edge(photo))
             jobs.redraw()
             return True
+    # If the first 1:1 click overlapped the initial Film scan, let that
+    # matching scan publish the base for the overlay. Only defer the bind,
+    # not decoding. A slow or stuck renderer must not strand the Reader.
+    if (not limit and views and now < _due + 5. and film_preview.busy()
+            and viewport_tile.waiting_for_fit(scene, views, source_edge(photo))):
+        return True
     # Never retain RNA objects while a worker is running. Reconstruct requests
     # from the current source file, WB, profiles and LUT at commit time.
     developments = {node: catalog.load_developer_image(photo, node, req)
@@ -273,8 +281,6 @@ def running():
 
 
 def _toggle_actual_pixels(context, *, focus=None):
-    global _intent, _due
-    from . import jobs
     photo = _visible()
     if not photo or photo.scene != context.scene or _modal():
         return False
@@ -282,6 +288,13 @@ def _toggle_actual_pixels(context, *, focus=None):
     actual = round(output_edge * source_edge(photo) / max(photo.image.size))
     if not preview_view.toggle_actual_pixels(context, actual, focus=focus):
         return False
+    request_actual_pixels(photo)
+    return True
+
+
+def request_actual_pixels(photo):
+    global _intent, _due
+    from . import jobs
     # A deliberate 1:1 command needs no wheel debounce. The next tick
     # rechecks the actual zoom, scene, source and normal scheduling guards.
     # A second click back to Fit therefore cannot force a full decode.
@@ -289,7 +302,6 @@ def _toggle_actual_pixels(context, *, focus=None):
         _intent = (photo.scene.session_uid, photo.uid, photo.decode_key, 0)
         _due = time.monotonic()
         jobs._wake_scheduler()
-    return True
 
 
 class BR_OT_actual_pixels(bpy.types.Operator):
@@ -344,6 +356,10 @@ def _draw_header(self, context):
                 inspecting = preview_view.at_actual_pixels(space.zoom_percentage * max(space.image.size) / 100., actual)
         row.operator(BR_OT_actual_pixels.bl_idname, text='Fit' if inspecting else '1:1',
                      icon='FULLSCREEN_ENTER' if inspecting else 'ZOOM_SELECTED')
+        if context.workspace and context.workspace.get('blender_raw_workspace'):
+            wm = context.window_manager
+            row.prop(wm, 'blender_raw_keep_focus', text='', toggle=True,
+                     icon='PINNED' if wm.blender_raw_keep_focus else 'UNPINNED')
         if ((_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
                 or (_swap and _swap[0] == scene.session_uid and viewport_tile.active())):
             row.label(text='Refining', icon='TIME')

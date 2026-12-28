@@ -201,6 +201,7 @@ def serve(folder, load):
 
     inbox = folder / 'next.json'
     detail = folder / 'detail.json'
+    preparation = folder / 'prepare-detail'
     capture = folder / 'input.exr'
     token = None
     last = time.monotonic()
@@ -212,6 +213,15 @@ def serve(folder, load):
             # Observe the inbox first so the two arrivals cannot race us
             # into a long full scan between checking the two paths.
             full_ready = inbox.is_file()
+            if preparation.is_file():
+                try:
+                    preparation.unlink()
+                    if not full_ready:
+                        # No pixel data or Blender state comes from this hint.
+                        # The detail pass joins the same setup before rendering.
+                        session.draft.prepare(preview=True)
+                except OSError:
+                    pass
             if detail.is_file():
                 req = json.loads(detail.read_text(encoding='utf-8'))
                 detail.unlink()

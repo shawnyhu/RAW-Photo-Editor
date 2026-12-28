@@ -22,12 +22,14 @@ else:
     import worker
 
 
-def develop(source, output, size, edge, limit=None, **settings):
+def develop(source, output, size, edge, limit=None, *, native_preview=False, **settings):
     if limit is not None:
         # Absolute display dimensions must win over both old scale hints.
         settings.update(preview=True, preview_percent=50, preview_limit=limit)
-    worker.process_image(dict(source=str(source), output=str(output), settings=settings,
-                              mode='full' if limit is None else 'preview'))
+    mode = 'preview' if native_preview or limit is not None else 'full'
+    original_settings = settings.copy()
+    worker.process_image(dict(source=str(source), output=str(output), settings=settings, mode=mode))
+    assert settings == original_settings
     profile, wb, original = raw.decode_metadata(output, include_source_edge=True)
     assert (profile, wb) == raw.decode_metadata(output)
     assert original == (edge if limit is not None else 0), (source, original, edge)
@@ -54,7 +56,16 @@ def check_rasters(folder, rng):
         output = folder / 'preview.exr'
         size = (301, 517) if orient == 6 else (517, 301)
         settings = dict(camera_input='IMAGE', white_balance='AUTO')
-        full, reference = develop(source, output, size, 517, **settings)
+        # A 1:1 request carries the same settings and no edge limit as export.
+        # Only JPEG previews should spend less time on lossless compression.
+        with patch.object(raw, '_write_image', wraps=raw._write_image) as write:
+            full, reference = develop(source, output, size, 517, **settings)
+            assert not write.call_args.kwargs.get('fast_zip')
+            native, measurements = develop(source, output, size, 517, native_preview=True, **settings)
+            assert write.call_args.kwargs.get('fast_zip', False) == (ext == 'jpg')
+            assert not write.call_args.kwargs.get('fast_preview')
+        assert measurements == reference
+        np.testing.assert_array_equal(native.view(np.uint32), full.view(np.uint32))
         for limit in (193, 367, 517, 1000):
             target = tuple(round(dim * min(1, limit / 517)) for dim in size)
             preview, measurements = develop(source, output, target, 517, limit, **settings)

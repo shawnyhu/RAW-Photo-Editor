@@ -269,6 +269,42 @@ def _pan(detail, now, *, warm_only=False):
     _send(detail, plan, Path(detail.worker[1].name))
 
 
+def _candidate(scene, views, edge):
+    # Only warm an existing session for a genuine 1:1 view. The final
+    # plan and signature still use the actual dimensions after decoding.
+    if not edge or not any(max(v.size) < edge and v.zoom * max(v.size) >= .96 * edge for v in views):
+        return
+    stack = _stack(scene)
+    if stack:
+        return stack[0]
+
+
+def prepare(scene, views, edge):
+    """Overlap device setup with native decoding. No render or new worker."""
+    from . import film_preview
+    session = film_preview._session
+    if not session or film_preview.busy() or session.process.poll() is not None:
+        return
+    try:
+        film = _candidate(scene, views, edge)
+        if film and film.status == 'Ready' and film_preview._result_image(film):
+            (session.folder / 'prepare-detail').touch()
+            session.last = time.monotonic()
+    except (AttributeError, KeyError, OSError, ValueError, RuntimeError):
+        pass  # Session closed or graph changed. Normal setup remains available.
+
+
+def waiting_for_fit(scene, views, edge):
+    from . import film_preview
+    try:
+        film = _candidate(scene, views, edge)
+        if film and not film_preview._result_image(film):
+            return film_preview._worker_phase(film) in {'QUEUED', 'PROCESSING'}
+    except (AttributeError, KeyError, OSError, ValueError, RuntimeError):
+        pass
+    return False
+
+
 def _request(scene, views):
     global _detail
     from . import film_preview

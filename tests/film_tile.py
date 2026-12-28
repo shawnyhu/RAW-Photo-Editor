@@ -61,6 +61,20 @@ def policy():
     limited = dict(effects=dict(dirCouplersDiffusionUm=50., dirCouplersDiffusionTailWeight=0.))
     adjusted = film_tile.plan(limited, size, (.5, .5), span)
     assert adjusted['recipe']['effects']['dirCouplersDiffusionUm'] == 100.
+    radius = film_tile._grain_radius
+    stock = dict(grainParticleAreaUm2=.32, grainParticleScale=(1., 1.3, .5),
+                 grainParticleScaleLayers=(1., .4, .25))
+    assert radius(stock, 9.7) == 16 and radius({}, 9.7) == 64
+    assert radius(dict(stock, grainSublayersEnabled=False), 9.7) == 64
+    assert radius(dict(stock, grainMicroStructure=(4., 30.)), 9.7) == 64
+    assert radius(dict(stock, grainBlurDyeCloudsUm=10.), 1.) == 64
+    for pitch in (.6, 1., 2., 5., 9.7, 16., 31.):
+        for amount in (.01, .3, 1., 2., 5.):
+            params = dict(stock, grainParticleAreaUm2=amount)
+            for share in (0., 1e-10, .01, .4, 1.):
+                count = max(.001, pitch**2 * share / (amount * 1.3))
+                sigma = np.sqrt(max(1.e-6, share * 17) / count)
+                assert radius(params, pitch) >= min(64, np.ceil(3 * sigma))
     print('PASS ROI guards, feather, pan reuse, DIR support and compensation', flush=True)
 
 
@@ -156,6 +170,9 @@ def grain_parity(folder):
     source, dest = folder / 'grain.exr', folder / 'grain.npy'
     chart(source, size, 3)
     recipe = dict(RECIPE, film='fujifilm_eterna_250', grain=True, grain_model=1)
+    params = engine.stock_defaults(recipe['film'])['parameters']
+    recipe['parameters'] = dict(recipe['parameters'], **{k: v for k, v in params.items() if k.startswith('grain')})
+    assert film_tile._grain_radius(recipe['parameters'], 35000 / size[0]) == 16
     full = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
     clean = film_backend._render_pixels(source, dict(recipe, grain=False), raw_exposure=.375)[0][::-1]
     assert np.mean(abs(full - clean)) > 1e-6

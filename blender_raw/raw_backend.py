@@ -627,7 +627,7 @@ class _CameraHighlights:
 
 
 def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_name=None, *, film_meter=None, wb=None,
-                 temporary=False, alpha=False, fast_preview=False, meter_pixels=None, source_edge=0):
+                 temporary=False, alpha=False, fast_preview=False, fast_zip=False, meter_pixels=None, source_edge=0):
     height, width = pixels.shape[:2]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -639,8 +639,8 @@ def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_
         spec = oiio.ImageSpec(width, height, 4 if alpha else 3, oiio.FLOAT if linear else oiio.UINT8)
         spec.attribute('oiio:ColorSpace', 'Linear Rec.709' if linear else 'sRGB')
         if linear:
-            # Keep the interactive proxy lossless, but spend less time on deflate.
-            compression = 'zip:1' if fast_preview else 'zip'
+            # Both proxy and native previews can use faster lossless compression.
+            compression = 'zip:1' if fast_preview or fast_zip else 'zip'
             spec.attribute('compression', 'none' if temporary else compression)
             if input_name:
                 spec.attribute(_CAMERA_INPUT_ATTRIBUTE, input_name)
@@ -1128,7 +1128,8 @@ def _decode_image(source, output_path, settings):
         pixels = raster.resize(pixels, longest, percent=percent)
     return _write_image(output_path, pixels, matrix, appearance=appearance, input_name=name, wb=wb,
                         alpha=alpha, film_meter=film_meter, temporary=settings.get('temporary_output', False),
-                        fast_preview=bool(longest), meter_pixels=meter_pixels, source_edge=edge if adaptive else 0)
+                        fast_preview=bool(longest), fast_zip=not resizing and settings.get('fast_zip', False),
+                        meter_pixels=meter_pixels, source_edge=edge if adaptive else 0)
 
 
 def decode(source_path, output_path, settings):

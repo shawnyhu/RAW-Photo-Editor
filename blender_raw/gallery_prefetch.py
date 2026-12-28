@@ -4,10 +4,20 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import time
+from typing import NamedTuple
 
 import bpy
 
 from . import catalog, filters, preview_guard, raster
+
+
+_IDLE_SECONDS = .65
+
+
+class _Intent(NamedTuple):
+    owner: str
+    due: float
+    retry: bool = False
 
 
 @dataclass
@@ -18,6 +28,8 @@ class _Preview:
     process: object
     folder: object
     started: float
+    retry: bool
+    interrupted: bool = False
 
 
 _intent = None
@@ -31,7 +43,7 @@ def selecting(photo):
         # Skip rapid navigation. Never keep a photo or a scene across timer ticks.
         if not _last_selection or _last_selection[-1] != photo.uid:
             _last_selection = (*_last_selection[-1:], photo.uid)
-        _intent = photo.uid, time.monotonic() + .65
+        _intent = _Intent(photo.uid, time.monotonic() + _IDLE_SECONDS)
 
 
 def running():
@@ -43,7 +55,7 @@ def stop(uids=None):
     from . import jobs
     if uids is None or any(uid in uids for uid in _last_selection):
         _last_selection = ()
-    if uids is None or (_intent and _intent[0] in uids):
+    if uids is None or (_intent and _intent.owner in uids):
         _intent = None
     if _work and (uids is None or _work.uid in uids or _work.owner in uids):
         work, _work = _work, None
@@ -98,34 +110,44 @@ def tick(idle):
         # A selected in-flight Reader is now foreground work. Otherwise
         # relinquish resources on a zoom, edit, export or unrelated switch.
         if running():
-            if (now - _work.started > 60 or
-                    (not jobs.developing(_work.uid) and
-                     (not idle or adaptive_preview.running() or film_preview.busy() or _intent))):
+            expired = now - _work.started > 60
+            if expired or (not _work.interrupted and not jobs.developing(_work.uid) and
+                           (not idle or adaptive_preview.running() or film_preview.busy() or _intent)):
                 try:
                     _work.process.kill()  # Reap on the next tick, without waiting in the UI.
+                    _work.interrupted = not expired
                 except ProcessLookupError:
                     pass
             return
         if _work.process.returncode or (_intent and not jobs.developing(_work.uid)):
             work, _work = _work, None
             work.folder.cleanup()
+            # Zooming does not reselect the photo. Give a preempted read one
+            # more chance after the foreground settles, never on decode errors.
+            if work.process.returncode and work.interrupted and not work.retry and not _intent:
+                _intent = _Intent(work.owner, now + _IDLE_SECONDS, retry=True)
         else:
             return
-    if (not _intent or now < _intent[1] or not idle or adaptive_preview.running()
-            or film_preview.busy() or preview_guard.busy()):
+    if not _intent:
+        return
+    if not idle or adaptive_preview.running() or film_preview.busy() or preview_guard.busy():
+        if _intent.retry:
+            _intent = _intent._replace(due=now + _IDLE_SECONDS)
+        return
+    if now < _intent.due:
         return
     lib = catalog.library(bpy.context)
     if not 0 <= lib.active_index < len(lib.photos):
         _intent = None
         return
     active = lib.photos[lib.active_index]
-    if (active.uid != _intent[0] or active.error or not active.scene
+    if (active.uid != _intent.owner or active.error or not active.scene
             or not any(w.scene == active.scene for w in bpy.context.window_manager.windows)):
         _intent = None
         return
     if active.status != 'Ready' or not active.image or edited_preview.fitting(active.scene):
         return
-    _intent = None
+    intent, _intent = _intent, None
     photo = _adjacent(lib)
     if (not photo or photo.image or photo.packed or photo.error
             or Path(catalog.original_filename(photo)).suffix.lower() not in raster.JPEG_EXTENSIONS):
@@ -136,6 +158,6 @@ def tick(idle):
         if Path(req['output']).is_file():
             return
         process, folder = jobs._start(req, stage_preview=True)
-        _work = _Preview(active.uid, photo.uid, req['key'], process, folder, now)
+        _work = _Preview(active.uid, photo.uid, req['key'], process, folder, now, intent.retry)
     except (OSError, ValueError, RuntimeError):
         pass  # Only a requested development reports an error to the user.

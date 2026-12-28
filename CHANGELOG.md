@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0-beta.11 — 2026-12-28
+
+- Pin the position beside **1:1** to compare the same detail with Left and Right. The pin starts off. Photos with incompatible geometry open at Fit.
+- Prepare the first Film detail while the Reader decodes and skip surplus pixels around Production grain tiles. Full-size JPEG previews use faster lossless EXR compression.
+- Give a matching initial Film scan a chance to finish when zooming immediately. Retry an interrupted adjacent JPEG read once after the foreground settles.
+
 ## 1.5.0-beta.10 — 2026-12-28
 
 - Use Blender’s CPU compositor for previews when Windows reports Microsoft Basic Render Driver through D3D12. Hardware-backed D3D12 displays keep their device selection. Film Simulation and full development use the same renderers as before.

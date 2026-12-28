@@ -24,6 +24,8 @@ With the standard sRGB view and a compatible live Film Simulation, the area you 
 
 With the standard sampling tool and the pointer over the Viewer, use the **Left** and **Right** arrow keys to move through photos matching the Gallery filters. At either end, the current photo stays selected.
 
+For a sequence with similar framing, enable **Keep 1:1 Focus** using the pin beside the zoom button. Double-click a detail such as an eye, then press **Right** to inspect the same position in the next shot. The pin follows the center of the visible area, including when the sidebar is open. It uses the position within the frame, so a moving subject may need a small pan. Different aspect ratios, reflected or cropped frames and paused Film scans open at Fit. Clicking a Gallery thumbnail still fits the image. The pin is off by default and is not saved in the project.
+
 When idle, the Gallery can prepare one adjacent linked 8-bit RGB JPEG up to 24 MP in the direction you are browsing. Changing the original or development settings invalidates a mismatched preview. Larger images and other formats open on demand.
 
 An inactive Retouch card with its default settings can show **Skin detection on demand**. Select the card, change an adjustment, or click **Edit Skin Mask** to run the detector. The brush opens automatically when its mask is ready. Press **Esc** to cancel while waiting.

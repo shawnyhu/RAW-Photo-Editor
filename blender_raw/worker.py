@@ -24,7 +24,12 @@ def process_image(req):
             if raw_backend.thumbnail(req["source"], str(temp), import_preview=req["mode"] == "import_thumb") is False:
                 raise ValueError("This file has no usable thumbnail")
         else:
-            raw_backend.decode(req["source"], str(temp), req["settings"])
+            settings = req["settings"]
+            if req["mode"] == "preview" and Path(req["source"]).suffix.lower() in raw_backend.raster.JPEG_EXTENSIONS:
+                # A native 1:1 preview shares the export cache key. Change only
+                # compression effort, never the request or its pixel settings.
+                settings = dict(settings, fast_zip=True)
+            raw_backend.decode(req["source"], str(temp), settings)
         if not temp.is_file() or temp.stat().st_size == 0:
             raise OSError("The decoder did not produce an image")
         os.replace(temp, out)

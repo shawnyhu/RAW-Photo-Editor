@@ -57,6 +57,34 @@ def check_pixels(candidate, req, folder):
         reference, include_source_edge=True)
 
 
+def check_retry_limits(owner, other):
+    for case in ('failure', 'timeout', 'second interruption', 'new selection'):
+        process, scratch = Mock(), Mock()
+        process.poll.return_value = None
+        with (patch.object(prefetch, 'time') as clock,
+              patch.object(jobs, '_start', return_value=(process, scratch)) as launch):
+            clock.monotonic.return_value = 10.
+            prefetch._intent = prefetch._Intent(owner.uid, 0., retry=case == 'second interruption')
+            prefetch.tick(True)
+            if case != 'failure':
+                if case == 'timeout':
+                    clock.monotonic.return_value += 61.
+                prefetch.tick(case == 'timeout')
+                process.kill.assert_called_once()
+            if case == 'new selection':
+                prefetch._intent = prefetch._Intent(other.uid, 11.)
+            process.returncode = process.poll.return_value = -1
+            prefetch.tick(True)
+            scratch.cleanup.assert_called_once()
+            launch.assert_called_once()
+            assert not prefetch._work
+            if case == 'new selection':
+                assert prefetch._intent == prefetch._Intent(other.uid, 11.)
+                prefetch.stop([other.uid])
+            assert not prefetch._intent, case
+    print('PASS no extra retries after failure, timeout, second interruption or new selection')
+
+
 def run(folder):
     lib = catalog.library(bpy.context)
     for n, color in enumerate(((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 0))):
@@ -89,9 +117,10 @@ def run(folder):
     settle(red)
     assert red.image and not red.error
     initial = (red.decode_key, red.image, catalog.request(red, 'full'))
+    check_retry_limits(red, last)
 
     # Use an elapsed idle interval and a known screen tier in background Blender.
-    prefetch._intent = (red.uid, 0.)
+    prefetch._intent = prefetch._Intent(red.uid, 0.)
     prefetch.tick(False)
     with patch.object(addon.adaptive_preview, 'running', return_value=True):
         prefetch.tick(True)
@@ -100,18 +129,29 @@ def run(folder):
     assert not prefetch._work
     process, scratch = Mock(), Mock()
     process.poll.return_value = None
-    with patch.object(jobs, '_start', return_value=(process, scratch)):
-        prefetch.tick(True)
-        with patch.object(addon.adaptive_preview, 'running', return_value=True):
+    with patch.object(prefetch, 'time') as clock:
+        clock.monotonic.return_value = time.monotonic()
+        with patch.object(jobs, '_start', return_value=(process, scratch)) as launch:
             prefetch.tick(True)
-            process.kill.assert_called_once()
-        process.returncode = process.poll.return_value = -1
+            with patch.object(addon.adaptive_preview, 'running', return_value=True):
+                prefetch.tick(True)
+                process.kill.assert_called_once()
+            process.returncode = process.poll.return_value = -1
+            prefetch.tick(True)
+            scratch.cleanup.assert_called_once()
+            assert not prefetch._work and not blue.image
+            # A foreground full decode can be followed by Film and compositing.
+            # Do not restart in the gap, and do not select the owner again.
+            clock.monotonic.return_value += 2.
+            with patch.object(addon.film_preview, 'busy', return_value=True):
+                prefetch.tick(True)
+            prefetch.tick(True)
+            launch.assert_called_once()
+        clock.monotonic.return_value += 1.
         prefetch.tick(True)
-        scratch.cleanup.assert_called_once()
-    assert not prefetch._work and not blue.image
-    prefetch._intent = (red.uid, 0.)
-    prefetch.tick(True)
     work = prefetch._work
+    assert work, '1:1 interrupted read-ahead never recovered after returning to idle'
+    assert work.retry
     assert work.uid == blue.uid and work.process.wait(timeout=30) == 0
     prefetch.tick(True)
     assert prefetch._work == work and not prefetch.running()
@@ -134,9 +174,9 @@ def run(folder):
     assert not prefetch._work and not candidate.exists()
     assert blue.image and blue.image.pixels[2] > .95
     assert Path(req['output']).read_bytes() == staged
-    print('PASS filtered neighbor, idle-only staging, guarded promotion, exact EXR and untouched owner')
+    print('PASS preempted 1:1 read-ahead recovers at idle, guarded promotion, exact EXR and untouched owner')
 
-    prefetch._intent = (blue.uid, 0.)
+    prefetch._intent = prefetch._Intent(blue.uid, 0.)
     prefetch.tick(True)
     work = prefetch._work
     assert work.uid == last.uid and work.process.wait(timeout=30) == 0
@@ -144,7 +184,7 @@ def run(folder):
     old_key = work.key
     jpeg(folder / last.name, (0, 255, 0), width=640)
     assert catalog.request(last, 'preview')['key'] != old_key
-    prefetch._intent = (last.uid, 0.)
+    prefetch._intent = prefetch._Intent(last.uid, 0.)
     assert bpy.ops.blender_raw.open_photo(uid=last.uid) == {'FINISHED'}
     settle(last)
     prefetch.tick(True)

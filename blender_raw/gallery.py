@@ -751,7 +751,10 @@ class BR_OT_browse_photo(bpy.types.Operator):
     def execute(self, context):
         target = _neighbor(catalog.library(context), context.scene, self.previous)
         if target:
+            focus = edited_preview.browse_focus(context)
             _activate(context, *target)
+            if focus:
+                edited_preview.keep_browse_focus(context, target[1].uid, focus)
         # Consume the key at both ends too so Blender doesn't step the frame.
         return {'FINISHED'}
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Transient 1:1 Film detail over a settled whole-photo preview."""
 from copy import deepcopy
-from math import ceil, isfinite
+from math import ceil, isfinite, sqrt
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -17,6 +17,27 @@ def _start(length, count, center):
     # Move a fixed-size rectangle at the edges so a pan can reuse the same
     # native renderer and the real photo boundary keeps its edge behaviour.
     return max(0, min(length - count, round(center - count / 2)))
+
+
+def _grain_radius(settings, pitch):
+    """Conservative support of the Production layer blur in native pixels."""
+    # Keep the native cap for incomplete or custom recipes, and near Metal's
+    # independent microstructure dispatch threshold. Below the threshold the
+    # microstructure pass reads no neighbours.
+    if (not settings.get('grainSublayersEnabled', True)
+            or settings.get('grainMicroStructure', (.2, 30.))[0] / pitch >= .39
+            or not all(key in settings for key in (
+                'grainParticleAreaUm2', 'grainParticleScale', 'grainParticleScaleLayers'))):
+        return 64
+    area = max(1.e-4, settings['grainParticleAreaUm2']
+               * max(.001, *settings['grainParticleScale'])
+               * max(.001, *settings['grainParticleScaleLayers']))
+    # In spektra_grain_layer_blur_sigma the layer fraction cancels
+    # between density and particle count. Include the 1e-6 / 1e-3 floor.
+    # All bundled curves sum to less than 16 per channel (see
+    # tests/film_density_bound.py). Native density minimum is at most 1.
+    sigma = settings.get('grainBlurDyeCloudsUm', 1.) * sqrt(max(.001, 17 * area / pitch**2))
+    return min(64, max(16, ceil(3 * sigma) + 1))
 
 
 def plan(recipe, size, center, span):
@@ -63,13 +84,13 @@ def plan(recipe, size, center, span):
     sigma = max(core, tail * 2.7684) * edge / (_FORMATS_MM[fmt] * 1000)
     padding = ceil(4 * sigma) + 2 if active else 0
     if grain:
-        # Add the layer filter's worst-case radius and the final blur to
+        # Add the layer filter's bounded support and the final blur to
         # DIR. The latter uses the bridge default and a 3-sigma, 64 px cap
         # on both backends. Leave an extra pixel for float rounding.
         mm = _FORMATS_MM[fmt]
         blur = max(0., settings.get('grainFinalBlurUm', 7.17))
         sigma = blur * (mm / 35.)**.62 * edge / (mm * 1000.)
-        padding += 64 + min(64, ceil(3 * sigma) + 1)
+        padding += _grain_radius(settings, mm * 1000. / edge) + min(64, ceil(3 * sigma) + 1)
     w, h = (min(d, ceil(s) + 2 * FEATHER + 1) for d, s in zip(size, span))
     x, y = _start(width, w, cx), _start(height, h, cy)
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)

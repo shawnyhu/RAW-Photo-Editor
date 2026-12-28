@@ -9,7 +9,38 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from bl_ext.user_default.raw_photo_editor import jobs, preview_guard, viewport_tile as queue
+from bl_ext.user_default.raw_photo_editor import film_preview, jobs, preview_guard, viewport_tile as queue
+
+
+def preparation(folder):
+    worker = Mock(folder=folder, last=0.)
+    worker.process.poll.return_value = None
+    hint = folder / 'prepare-detail'
+    scene = Mock()
+    view = Mock(zoom=1., size=(1200, 800))
+    node = Mock(status='Ready')
+    with (patch.object(film_preview, '_session', worker),
+          patch.object(film_preview, '_result_image', return_value=None) as image,
+          patch.object(film_preview, '_worker_phase', return_value='PROCESSING') as phase,
+          patch.object(film_preview, 'busy', return_value=True) as busy,
+          patch.object(queue, '_stack', return_value=(node,)),
+          patch.object(jobs, '_start', side_effect=AssertionError('extra process'))):
+        assert not queue.waiting_for_fit(scene, [view], 3600)
+        view.zoom = 3.
+        assert queue.waiting_for_fit(scene, [view], 3600)
+        phase.return_value = None  # An unrelated job cannot block this Reader.
+        assert not queue.waiting_for_fit(scene, [view], 3600)
+        image.return_value = Mock()
+        queue.prepare(scene, [view], 3600)
+        assert not hint.exists()
+        busy.return_value = False
+        queue.prepare(scene, [view], 3600)
+        assert hint.is_file() and worker.last > 0.
+        hint.unlink()
+        worker.process.poll.return_value = 1
+        queue.prepare(scene, [view], 3600)
+        assert not hint.exists()
+    print('PASS detail preparation in an idle child, matching Fit scan only')
 
 
 def run(folder):
@@ -224,6 +255,7 @@ def acknowledge(folder):
 
 with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     assert not queue.active()
+    preparation(Path(root))
     acknowledge(Path(root))
     handoff(Path(root))
     run(TemporaryDirectory(dir=root))
