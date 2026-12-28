@@ -58,10 +58,12 @@ for version,archive in [('1.5.0-beta.5','release.zip')]:
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
-if suite=='pan':
+if suite in ('pan','remaining'):
     run('adaptive_preview_ui',new,'-pan',ui=True,limit=1200)
     run('adaptive_preview_ui',profiles['1.5.0-beta.5'],'-grain',ui=True,limit=1200)
     run('focus_zoom_ui',ui=True,limit=210)
+if suite=='remaining':
+    suite='portrait'
 if suite in ('preview','reverse'):
     old=profiles['1.5.0-beta.5']
     for idx,profile in enumerate([new,old] if suite=='reverse' else [old,new] if win else [old,new,new,old]):

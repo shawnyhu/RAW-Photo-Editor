@@ -28,13 +28,7 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            suite: pan
-          - os: macos-15
-            suite: quality
-          - os: macos-15
-            suite: preview
-          - os: macos-15
-            suite: portrait
+            suite: remaining
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
