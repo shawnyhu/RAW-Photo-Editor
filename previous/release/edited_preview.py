@@ -1,0 +1,349 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Frame the selected photo in the Viewer and capture its color-managed thumbnail."""
+
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+import time
+
+import bpy
+from bpy.app.handlers import persistent
+import numpy as np
+
+from . import catalog, compositor, jobs, preview_view
+
+
+_finished = None
+_fit_requests = {}
+_deferred = {}
+
+
+@dataclass
+class _FitRequest:
+    screen_id: int
+    scene_id: int
+    uid: str
+    fallback: float = 0.
+    decode_key: str = ''
+    focus: preview_view.BrowseFocus | None = None
+
+    def matches(self, window):
+        return (window and window.screen.session_uid == self.screen_id
+                and window.scene.session_uid == self.scene_id
+                and window.scene.get(compositor.PHOTO_TAG) == self.uid)
+
+
+def fit_on_switch(context, scene, uid, deferred=()):
+    if bpy.app.background:
+        return
+    for window in context.window_manager.windows:
+        if (window == context.window or window.scene == scene) and any(a.type == 'IMAGE_EDITOR' for a in window.screen.areas):
+            if window == context.window:
+                key = window.as_pointer()
+                if key in _deferred and _deferred[key][0] != window.screen.session_uid:
+                    _resume(key)
+                _deferred.pop(key, None)
+                if deferred:
+                    _deferred[key] = (window.screen.session_uid, deferred)
+            _fit_requests[window.as_pointer()] = _FitRequest(window.screen.session_uid, scene.session_uid, uid)
+    _schedule_fit()
+
+
+def fitting(scene):
+    return any(item.scene_id == scene.session_uid for item in _fit_requests.values())
+
+
+def browse_focus(context):
+    from . import adaptive_preview
+    if not context.window_manager.blender_raw_keep_focus:
+        return
+    pending = _fit_requests.get(context.window.as_pointer())
+    if pending:
+        # A rapid second press can arrive with no Reader, or the old Viewer
+        # still on screen. Continue only the original, deliberate inspection.
+        if pending.matches(context.window) and pending.focus and pending.focus.matches(context):
+            return pending.focus
+        return
+    photo = adaptive_preview._visible()
+    if photo and photo.scene == context.scene:
+        return preview_view.capture_focus(context, photo)
+
+
+def keep_browse_focus(context, uid, focus):
+    request = _fit_requests.get(context.window.as_pointer())
+    if request and request.uid == uid and request.matches(context.window):
+        request.focus = focus
+
+
+def awaiting_viewer(context):
+    """True only for the temporarily empty editor waiting for a new Reader."""
+    entry = _deferred.get(context.window.as_pointer())
+    return bool(entry and entry[0] == context.screen.session_uid and context.area.as_pointer() in entry[1])
+
+
+def _schedule_fit():
+    if _fit_requests and not bpy.app.timers.is_registered(_fit_views):
+        bpy.app.timers.register(_fit_views, first_interval=.05)
+
+
+def _resume(key, window=None):
+    screen_id, areas = _deferred.pop(key)
+    screen = next((s for s in bpy.data.screens if s.session_uid == screen_id), None)
+    if not screen:
+        return
+    restored = False
+    for area in screen.areas:
+        if (area.as_pointer() in areas and area.type == 'IMAGE_EDITOR' and not area.spaces.active.image):
+            viewer = compositor.viewer_image()
+            if viewer:
+                viewer.use_view_as_render = True
+                area.spaces.active.image = viewer
+                area.tag_redraw()
+                restored = True
+    if restored and window and window.screen == screen:
+        effects = window.scene.compositor_effects
+        if effects.active:
+            effects.active = effects.active
+
+
+@persistent
+def _restore_viewers(*_):
+    # Never serialize an intentionally empty editor while an import is running.
+    for key in tuple(_deferred):
+        _resume(key)
+
+
+def _fit_views():
+    windows = {w.as_pointer(): w for w in bpy.context.window_manager.windows}
+    busy = bpy.app.is_job_running("COMPOSITE")
+    retry = False
+    for key, request in list(_fit_requests.items()):
+        window = windows.get(key)
+        if not request.matches(window):
+            if key in _deferred:
+                _resume(key)
+            del _fit_requests[key]
+            continue
+        scene = window.scene
+        uid = request.uid
+        photo = catalog.lookup_photo(scene, uid)
+        if key in _deferred:
+            if busy or (photo and not photo.image and not photo.error and jobs.developing(uid)):
+                retry = True
+                continue
+            _resume(key, window)
+            # Fit only after Blender has evaluated the newly attached Viewer.
+            retry = True
+            continue
+        viewers = [a for a in window.screen.areas if a.type == 'IMAGE_EDITOR'
+                   and a.spaces.active.image and a.spaces.active.image.type == 'COMPOSITING']
+        if not viewers or not photo or photo.error:
+            del _fit_requests[key]
+            continue
+        if photo.status != 'Ready' or not photo.image or busy:
+            retry |= busy or jobs.developing(uid)
+            continue
+        size = tuple(viewers[0].spaces.active.image.size)
+        # Until the new image arrives, Blender can still expose the previous
+        # photo's canvas. Edited graphs may produce a custom-sized Viewer.
+        if min(size) <= 0:
+            continue
+        # Two consecutive shots often have identical dimensions. Wait for a
+        # completed frame of this Reader before moving the inspection point.
+        focus = request.focus if bpy.context.window_manager.blender_raw_keep_focus else None
+        if (size != (scene.render.resolution_x, scene.render.resolution_y)
+                or (focus and request.decode_key != photo.decode_key)):
+            focus = None
+            # A composite of the initial 1920 x 1080 placeholder can complete
+            # before the Reader. Only permit a custom canvas after a settled
+            # composite of this decode. Most photos take the exact-size path.
+            if jobs.developing(uid):
+                retry = True
+                continue
+            if not request.fallback:
+                # Explicit Viewer nodes opt out of thumbnail capture and never
+                # receive a signature. Bound this wait independently of it.
+                request.fallback = time.monotonic() + 2.
+                retry = True
+                continue
+            if time.monotonic() < request.fallback:
+                retry = True
+                continue
+        del _fit_requests[key]
+        for area in viewers:
+            region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            if region:
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    if bpy.ops.image.view_all.poll():
+                        fitted = bpy.ops.image.view_all(fit_view=True)
+                        if (focus and 'FINISHED' in fitted
+                                and preview_view.restore_focus(bpy.context, photo, focus)):
+                            from . import adaptive_preview
+                            adaptive_preview.request_actual_pixels(photo)
+    return .15 if retry else None
+
+
+def _signature(scene):
+    from . import scene_pipeline
+    if not scene or not scene.get(compositor.STUDIO_TAG):
+        return None
+    uid = scene.get(compositor.PHOTO_TAG)
+    photo = catalog.lookup_photo(scene, uid)
+    if not photo or not photo.image or not photo.decode_key or photo.status != 'Ready' or jobs.developing(uid):
+        return None
+    if preview_view.debug_viewer(scene):
+        return None
+    return (scene.as_pointer(), uid, scene_pipeline.stack_signature(scene), photo.decode_key)
+
+
+@persistent
+def _cancel(*_):
+    global _finished
+    _finished = None
+
+
+@persistent
+def _post(scene, *_):
+    global _finished
+    # Blender 5.3 can run composite_pre on the compositor thread. Traversing
+    # the stack there invokes Python property callbacks concurrently with the
+    # UI. Observe only completed frames and revalidate on the main timer.
+    _finished = None
+    if bpy.app.background:
+        return
+    uid = scene.get(compositor.PHOTO_TAG)
+    if not uid or not any(w.scene == scene for w in bpy.context.window_manager.windows):
+        return
+    token = _signature(scene)
+    if _fit_requests:
+        for request in tuple(_fit_requests.values()):
+            if request.scene_id == scene.session_uid and request.uid == uid:
+                if token:
+                    request.decode_key = token[-1]
+                    if not request.fallback:
+                        request.fallback = time.monotonic() + .75
+                _schedule_fit()
+    if token:
+        _finished = token
+        if not bpy.app.timers.is_registered(_commit):
+            bpy.app.timers.register(_commit, first_interval=.35)
+
+
+def _read_small(viewer, width, height):
+    # Read the completed preview. This does not request a compositor render.
+    # gpu.texture.from_image does not expose the actual Viewer image on all backends.
+    data = np.empty(width * height * 4, dtype=np.float32)
+    viewer.pixels.foreach_get(data)
+    source = data.reshape(height, width, 4)
+    scale = min(1, 240 / max(width, height))
+    w, h = max(1, round(width * scale)), max(1, round(height * scale))
+    xs = np.arange(w)
+    ys = np.arange(h)
+    small = np.zeros((h, w, 4), dtype=np.float32)
+    for offset_y in (.25, .75):
+        y = ((ys + offset_y) * height / h).astype(int)
+        for offset_x in (.25, .75):
+            x = ((xs + offset_x) * width / w).astype(int)
+            small += source[y[:, None], x]
+    return (w, h), (small * .25).ravel()
+
+
+def _commit():
+    global _finished
+    token, _finished = _finished, None
+    if not token or bpy.app.is_job_running("COMPOSITE"):
+        return
+    scene = next((s for s in bpy.data.scenes if s.as_pointer() == token[0]), None)
+    if (not scene or not any(w.scene == scene for w in bpy.context.window_manager.windows)
+            or token != _signature(scene)):
+        return
+    viewer = next((i for i in bpy.data.images if i.type == 'COMPOSITING'), None)
+    if not viewer or not viewer.has_data:
+        return
+    width, height = viewer.size
+    # Bound main-thread memory and latency with unrelated full-size Viewer results.
+    if width < 1 or height < 1 or width * height > 12_000_000:
+        return
+    size, pixels = _read_small(viewer, width, height)
+    # An empty Viewer can complete during a photo switch. Keep the last visible
+    # thumbnail (or the camera thumbnail) instead of baking transparency to black.
+    empty = not np.any(pixels[3::4] > 0)
+    compositor.check_viewer_pixels(scene, viewer, empty=empty)
+    if empty:
+        return
+    photo = catalog.lookup_photo(scene, token[1])
+    image = bpy.data.images.new(".Blender Photo Editor Thumbnail", *size, alpha=True, float_buffer=True)
+    settings = scene.render.image_settings
+    thumb_scene = scene
+    try:
+        if (settings.file_format not in {"PNG", "JPEG"} or settings.color_management != "FOLLOW_SCENE"
+                or settings.color_mode == "BW"):
+            # Preserve the Viewer's display transform even when a different
+            # format or color space has been selected for final delivery.
+            thumb_scene = scene.copy()
+            thumbnail_format = thumb_scene.render.image_settings
+            thumbnail_format.media_type = "IMAGE"
+            thumbnail_format.file_format = "PNG"
+            thumbnail_format.color_mode = "RGB"
+            thumbnail_format.color_depth = "8"
+            thumbnail_format.color_management = "FOLLOW_SCENE"
+        suffix = thumb_scene.render.file_extension
+        image.pixels.foreach_set(pixels)
+        image.update()
+        with tempfile.TemporaryDirectory(dir=catalog.cache_dir()) as folder:
+            path = Path(folder) / ('preview'+suffix)
+            image.save_render(str(path), scene=thumb_scene)
+            payload = path.read_bytes()
+            target = catalog.cache_dir() / ('edited-'+hashlib.sha256(payload).hexdigest()+suffix)
+            if not target.is_file():
+                os.replace(path, target)
+        if photo.get("edited_thumbnail_path") != str(target):
+            photo["edited_thumbnail_path"] = str(target)
+            photo["edited_thumbnail_bytes"] = payload
+            for win in bpy.context.window_manager.windows:
+                for area in win.screen.areas:
+                    if area.type == 'NODE_EDITOR':
+                        area.tag_redraw()
+    finally:
+        if thumb_scene != scene:
+            bpy.data.scenes.remove(thumb_scene)
+        bpy.data.images.remove(image)
+
+
+@persistent
+def _clear(*_):
+    global _finished
+    _fit_requests.clear()
+    _deferred.clear()
+    _finished = None
+
+
+_handlers = ((bpy.app.handlers.save_pre, _restore_viewers),
+             (bpy.app.handlers.undo_pre, _restore_viewers),
+             (bpy.app.handlers.redo_pre, _restore_viewers),
+             (bpy.app.handlers.composite_cancel, _cancel),
+             (bpy.app.handlers.composite_post, _post),
+             (bpy.app.handlers.load_pre, _clear))
+
+
+def register():
+    bpy.types.WindowManager.blender_raw_keep_focus = bpy.props.BoolProperty(
+        name='Keep 1:1 Focus',
+        description='Keep the same detail centered when using Left/Right at 1:1 on photos with matching framing',
+        default=False, options={'SKIP_SAVE'})
+    for handler, callback in _handlers:
+        handler.append(callback)
+
+
+def unregister():
+    del bpy.types.WindowManager.blender_raw_keep_focus
+    _restore_viewers()
+    if bpy.app.timers.is_registered(_fit_views):
+        bpy.app.timers.unregister(_fit_views)
+    if bpy.app.timers.is_registered(_commit):
+        bpy.app.timers.unregister(_commit)
+    for handler, callback in _handlers:
+        handler.remove(callback)
+    _clear()
