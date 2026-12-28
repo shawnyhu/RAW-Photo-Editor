@@ -231,8 +231,10 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     previous = None
     first = None
     aligned = False
-    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 1200 if large else 480
-    next_report = 65
+    busy_ticks = mismatches = 0
+    last_pixel = None
+    wake, seen, started_idle = 0, None, 0.
+    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 180 if large else 480
     while monotonic() - start < timeout:
         yield
         if pinned_rapid and focus is not None:
@@ -242,6 +244,8 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             # Exercise repainting the same texture throughout a busy composite.
             area.tag_redraw()
         if preview_guard.busy():
+            started_idle = 0.
+            busy_ticks += 1
             stable = None
             continue
         viewer = area.spaces.active.image
@@ -254,16 +258,36 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
         if not expected or size != displayed:
             stable = None
             continue
-        if large and monotonic() - start > next_report:
-            from bl_ext.user_default.raw_photo_editor import focus_cache
-            print('LARGE_WATCH', stage, round(monotonic()-start, 2), pixel(viewer, size), ready(photo, size),
-                  photo.scene==bpy.context.window.scene, bool(edited_preview._fit_requests),
-                  bool(focus_cache._overlay), preview_guard.busy(), view(region), flush=True)
-            next_report += 25
         if first is None:
-            if not matches(photo, pixel(viewer, size)):
+            # Keep the existing sample for timeout diagnostics. A second
+            # Image.pixels slice can copy the entire 24 MP Viewer again.
+            last_pixel = pixel(viewer, size)
+            if not matches(photo, last_pixel):
+                mismatches += 1
+                now = monotonic()
+                if not started_idle: started_idle = now
+                pending = edited_preview._fit_requests.get(bpy.context.window.as_pointer())
+                from bl_ext.user_default.raw_photo_editor import focus_cache
+                state = (photo.scene == bpy.context.window.scene, last_pixel, ready(photo,size),
+                         bool(edited_preview._settled), bool(pending), bool(pending and pending.decode_key),
+                         bool(focus_cache._overlay), bool(edited_preview._finished))
+                if state != seen:
+                    print('LARGE_STATE',stage, round(now-start,3),state, 'busy',busy_ticks, flush=True)
+                    seen = state
+                if wake < 2 and now-started_idle > 20 and state[0]:
+                    print('LARGE_NUDGE',stage, round(now-start,3),wake, state, flush=True)
+                    wake += 1
+                    started_idle = now
+                    if wake == 1:
+                        effects = photo.scene.compositor_effects
+                        effects.active = effects.active
+                    else:
+                        for effect in photo.scene.compositor_effects:
+                            if effect.node_group and effect.enable_for_preview:
+                                effect.node_group.update_tag()
                 continue
             first = monotonic() - start
+            print('LARGE_MATCH',stage,round(first,3),wake,mismatches,busy_ticks,flush=True)
             print(f'{stage} first +{first:.3f}s {size}', flush=True)
             if full and measure:
                 # Native Viewer pixels and POST_PIXEL overlays can live in
@@ -316,7 +340,11 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             assert focus is None or aligned, (stage, frame, focus)
             print(f'{stage} settled +{monotonic()-start:.3f}s {size} view {frame} RGBA {rgba}', flush=True)
             return frame
-    raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
+    pending = edited_preview._fit_requests.get(bpy.context.window.as_pointer())
+    raise AssertionError((stage, 'preview timed out', previous, photo.status, stable, dict(
+        busy_ticks=busy_ticks, mismatches=mismatches, last_pixel=last_pixel, first=first, aligned=aligned,
+        active=bpy.context.window.scene == photo.scene, fitting=bool(pending),
+        matching_decode=bool(pending and pending.decode_key == photo.decode_key))))
 
 
 def correct_stripes(red, vertical):

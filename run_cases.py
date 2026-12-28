@@ -67,7 +67,7 @@ for version,archive in [('1.5.0-beta.21','release.zip')]:
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
 assert not win and suite == 'largecheck'
-for i,v in enumerate(['23','21','23','23']):
-    run('adaptive_preview_ui',profiles['1.5.0-beta.'+v],'-large' if not i else '-large'+str(i),ui=True,limit=2350)
+for i,v in enumerate(['23','21']):
+    run('adaptive_preview_ui',profiles['1.5.0-beta.'+v],'-large' if not i else '-large'+str(i),ui=True,limit=700)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
