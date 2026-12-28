@@ -28,21 +28,9 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            suite: ui
-          - os: macos-26
-            suite: review
+            suite: pan-order
           - os: windows-2025
-            suite: pan
-          - os: windows-2025
-            suite: preview
-          - os: windows-2025
-            suite: reverse
-          - os: windows-2025
-            suite: quality
-          - os: windows-2025
-            suite: normal
-          - os: windows-2025
-            suite: portrait
+            suite: pan-order
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

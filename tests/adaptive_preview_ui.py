@@ -11,6 +11,7 @@ Use --pan-grain for repeated pans with full-density Production grain, or
 --grain-reference on the earlier whole-frame-only grain path.
 Add --hold-full to --pan-grain for a separate cache check that defers binding
 the full result. Do not use that run for timings.
+Add --trace-pan to --pan-grain to diagnose worker scheduling separately from timing.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -33,9 +34,11 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan'}
 pan_grain = '--pan-grain' in args
 hold_full = '--hold-full' in args
+trace = '--trace-pan' in args
+assert not trace or (pan_grain and not hold_full)
 assert not hold_full or pan_grain
 grain = pan_grain or '--grain-reference' in args
 detail = '--detail' in args or pan_grain
@@ -219,6 +222,70 @@ def observe_detail(start, area, readings):
         print(f'1:1 drawn +{readings[0]:.3f}s line contrast {contrast:.4f}', flush=True)
 
 
+def trace_pan(start):
+    """Trace parent scheduling only. Use this separately from latency comparisons."""
+    from contextlib import ExitStack
+    from time import time
+    from unittest.mock import patch
+    from bl_ext.user_default.raw_photo_editor import viewport_tile as tile
+    stack = ExitStack()
+    load, pan, request = tile.load, tile._pan, tile._request
+    offered = tile.film_session.offer_pan
+    previous = None
+    events = []
+
+    def mark(kind, *args):
+        events.append((round(monotonic()-start, 4), kind, *args))
+
+    def submit(*args):
+        mark('request')
+        request(*args)
+        mark('sent')
+
+    def receive():
+        nonlocal previous
+        state = tile._detail
+        if state and state.pending:
+            path = state.pending.path
+            ready = path.is_file()
+            if ready:
+                mark('file ready', 'age_ms', round((time()-path.stat().st_mtime)*1000, 2))
+            load()
+            if ready:
+                mark('load complete', 'slot', bool(state.slot and state.slot.is_dir()))
+        else:
+            load()
+        if state and state.tiles and len(state.tiles) == 1:
+            sample = (state.drawn, bool(state.slot and state.slot.is_dir()), bool(state.demand),
+                      bool(state.pending), preview_guard.busy())
+            if previous != sample:
+                mark('drawn/slot/demand/pending/busy', *sample)
+                previous = sample
+
+    def dispatch(state, now):
+        if state.tiles and len(state.tiles) == 1 and state.demand and not state.pending:
+            mark('pan timer', 'due_in_ms', round((state.due - now)*1000, 2),
+                 'slot', bool(state.slot and state.slot.is_dir()))
+        pan(state, now)
+        if state.worker and state.pending and len(events) < 100 and not any(e[1]=='secondary' for e in events):
+            mark('secondary')
+
+    def offer(*args):
+        accepted = offered(*args)
+        mark('offer', accepted)
+        return accepted
+
+    def report():
+        for event in events:
+            print('PAN_TRACE', *event, flush=True)
+
+    stack.callback(report)
+    for owner, name, wrapped in ((tile, '_request', submit), (tile, 'load', receive),
+                                  (tile, '_pan', dispatch), (tile.film_session, 'offer_pan', offer)):
+        stack.enter_context(patch.object(owner, name, wrapped))
+    return stack
+
+
 def inspect_pans(window, area, region, start, readings):
     from bl_ext.user_default.raw_photo_editor import viewport_tile
     while not readings:
@@ -235,6 +302,8 @@ def inspect_pans(window, area, region, start, readings):
         with bpy.context.temp_override(window=window, area=area, region=region):
             assert bpy.ops.image.view_pan(offset=(offset, 0)) == {'FINISHED'}
         started = monotonic()
+        if trace:
+            print('PAN_TRACE', round(started-start, 4), 'moved', step, flush=True)
         readings.clear()
         while not readings:
             yield
@@ -359,6 +428,9 @@ def check(folder):
 
             print('PAN_GRAIN diagnostic only, full scan binding deferred', flush=True)
             with patch.object(film_preview, '_poll_job', defer_scan):
+                yield from inspect_pans(window, area, region, start, readings)
+        elif trace:
+            with trace_pan(start):
                 yield from inspect_pans(window, area, region, start, readings)
         elif pan_grain:
             yield from inspect_pans(window, area, region, start, readings)
