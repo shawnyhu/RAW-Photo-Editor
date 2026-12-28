@@ -438,7 +438,7 @@ def tick():
     interval = adaptive_preview.tick(not _pending and len(_active) < 2 and not analyzing)
     gallery_prefetch.tick(not (_pending or _active or _thumbnails or analyzing or _export))
     if _active or _thumbnails or gallery_prefetch.running():
-        return .04
+        return min(.04, interval)
     _idle = not (analyzing or _pending or _export)
     return min(interval, .5 if _idle else .12)
 

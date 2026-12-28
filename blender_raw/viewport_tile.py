@@ -99,6 +99,7 @@ class _Tile:
     path: Path
     pixels: object = None
     texture: object = None
+    process: object = None
 
     @property
     def area(self):
@@ -122,6 +123,9 @@ class _Detail:
     geometry: tuple = ()
     demand: tuple = ()
     due: float = 0.
+    burst_started: float = 0.
+    cold_due: float = 0.
+    responsive_until: float = 0.
     drawn: bool = False
     slot: object = None
     span: tuple = ()
@@ -144,6 +148,32 @@ def _redraw(detail):
 
 def active():
     return _detail is not None
+
+
+def next_poll(normal):
+    """Use the normal scheduler, briefly waking sooner for interactive pans."""
+    detail = _detail
+    if not detail or detail.pending:
+        return normal
+    now = time.monotonic()
+    if detail.demand and detail.due > now:
+        return min(normal, max(.008, detail.due - now))
+    if detail.slot and now < detail.responsive_until:
+        return min(normal, .024)
+    return normal
+
+
+def _move(detail, demand, now):
+    # Coalesce nearby draw events, but never keep deferring a continuous
+    # drag on an available renderer. Don't launch a cold child mid-drag.
+    if not detail.demand:
+        detail.burst_started = now
+    detail.geometry = detail.demand = demand
+    detail.cold_due = now + .065
+    if detail.slot or detail.worker:
+        detail.due = min(now + .018, detail.burst_started + .12)
+    else:
+        detail.due = detail.cold_due
 
 
 def awaiting_first():
@@ -205,13 +235,13 @@ def _can_pan(plan):
     return (right - x) * (top - y) <= 3_000_000 and w * h <= 24_000_000
 
 
-def _send(detail, plan, folder, *, first=False):
+def _send(detail, plan, folder, process, *, first=False):
     name = "detail-" + uuid4().hex
     if first and _can_pan(plan):
         detail.slot = folder / (name + '.slot')
         detail.slot.mkdir()
     film_session.publish(folder / 'detail.json', dict(detail.inputs, plan=plan, name=name))
-    detail.pending = _Tile(tuple(plan['box']), folder / (name + '.npy'))
+    detail.pending = _Tile(tuple(plan['box']), folder / (name + '.npy'), process=process)
 
 
 def _covers(box, target):
@@ -223,6 +253,22 @@ def _covers(box, target):
     return x <= l + margin and y <= b + margin and right >= r - margin and top >= t - margin
 
 
+def _lookup_pan(detail):
+    """Promote a covering tile or return the missing plan, without consuming demand."""
+    center, span = detail.demand
+    # The native renderer rebuilds on size changes. At the same zoom the
+    # measured span can drift by fractions of a pixel between draw calls.
+    if detail.span and all(abs(a - b) < 1 for a, b in zip(detail.span, span)):
+        span = detail.span
+    plan = film_tile.plan(detail.recipe, detail.size, center, span)
+    if plan:
+        for index in range(len(detail.tiles) - 1, -1, -1):
+            if _covers(detail.tiles[index].box, plan['box']):
+                detail.tiles.append(detail.tiles.pop(index))
+                return None, span
+    return plan, span
+
+
 def _pan(detail, now, *, warm_only=False):
     """Coalesce motion to the most recent visible rectangle, one request at a time."""
     if not detail.demand or detail.pending or now < detail.due or _retired:
@@ -230,34 +276,24 @@ def _pan(detail, now, *, warm_only=False):
     from . import jobs
     if jobs.export_running():
         return
-    center, span = detail.demand
-    detail.demand = ()
-    # The native renderer rebuilds on size changes. At the same zoom the
-    # measured span can drift by fractions of a pixel between draw calls.
-    if detail.span and all(abs(a - b) < 1 for a, b in zip(detail.span, span)):
-        span = detail.span
-    detail.span = span
-    plan = film_tile.plan(detail.recipe, detail.size, center, span)
-    if not plan:
-        return
-    for index in range(len(detail.tiles) - 1, -1, -1):
-        if _covers(detail.tiles[index].box, plan['box']):
-            detail.tiles.append(detail.tiles.pop(index))
-            return
-    if not _can_pan(plan):
+    plan, detail.span = _lookup_pan(detail)
+    demand, detail.demand = detail.demand, ()
+    if not plan or not _can_pan(plan):
         return
     slot, detail.slot = detail.slot, None
     if slot and slot.is_dir():
         name = 'detail-' + uuid4().hex
         request = dict(detail.inputs, plan=plan, name=name)
         if film_session.offer_pan(slot, request):
-            detail.pending = _Tile(tuple(plan['box']), slot.parent / (name + '.npy'))
+            # The one-shot slot belongs to the child that wrote the first tile.
+            detail.pending = _Tile(tuple(plan['box']), slot.parent / (name + '.npy'),
+                                   process=detail.tiles[0].process)
             detail.warm_pan = True
             return
     if warm_only:
         # The worker closed its slot between paint and submit. Preserve
         # the request until it is safe to revalidate the complete graph.
-        detail.demand = (center, span)
+        detail.demand = demand
         return
     # A later movement can arrive during a long native full-frame scan.
     # Only then start a second worker, subject to the same memory bounds.
@@ -265,8 +301,13 @@ def _pan(detail, now, *, warm_only=False):
         detail.worker[1].cleanup()
         detail.worker = None
     if not detail.worker:
+        if now < detail.cold_due:
+            # A slot can have expired or a worker exited since the draw.
+            # Restore the longer debounce before spawning a new process.
+            detail.demand, detail.due = demand, detail.cold_due
+            return
         detail.worker = jobs._start(dict(mode='film_session'))
-    _send(detail, plan, Path(detail.worker[1].name))
+    _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
 
 
 def _candidate(scene, views, edge):
@@ -348,7 +389,7 @@ def _request(scene, views):
     detail = _Detail(key, view, (signature, levels, last.session_uid), size, recipe,
                      inputs, session.last, preview_guard.detail_revision)
     detail.span = span
-    _send(detail, plan, session.folder, first=True)
+    _send(detail, plan, session.folder, session.process, first=True)
     _detail = detail
 
 
@@ -428,9 +469,12 @@ def load():
         if not detail or not detail.pending:
             return
         tile = detail.pending
+        # A native crash cannot publish .failed. Poll the original child
+        # before checking the file so a final atomic publication still wins.
+        exited = tile.process is not None and tile.process.poll() is not None
         if not tile.path.is_file():
             failed = tile.path.with_suffix('.failed')
-            if failed.is_file():
+            if exited or failed.is_file():
                 failed.unlink(missing_ok=True)
                 detail.pending = None
                 detail.warm_pan = False
@@ -441,6 +485,7 @@ def load():
         pixels = np.load(tile.path, allow_pickle=False)
         if not detail.tiles and detail.slot:
             detail.awaiting_draw = tile.path
+            detail.responsive_until = time.monotonic() + film_session._PAN_WINDOW
         else:
             tile.path.unlink()
         if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
@@ -449,8 +494,13 @@ def load():
         detail.tiles.append(tile)
         detail.pending = None
         detail.warm_pan = False
-        while len(detail.tiles) > _MAX_TILES or sum(t.area for t in detail.tiles) > _MAX_PIXELS:
-            detail.tiles.pop(0)
+        excess = sum(t.area for t in detail.tiles) - _MAX_PIXELS
+        if detail.demand and (len(detail.tiles) > _MAX_TILES or excess > 0):
+            # A reverse pan may have exposed the oldest texture while this
+            # tile was in flight. Protect it before evicting off-screen work.
+            _lookup_pan(detail)
+        while len(detail.tiles) > _MAX_TILES or excess > 0:
+            excess -= detail.tiles.pop(0).area
         _redraw(detail)
     except Exception as exc:
         clear()
@@ -481,8 +531,7 @@ def _draw():
               (ctx.region.height * .5 - v) / (top - v))
     demand = (center, (ctx.region.width / sx, ctx.region.height / sy))
     if detail.geometry != demand:
-        detail.geometry = detail.demand = demand
-        detail.due = time.monotonic() + .065
+        _move(detail, demand, time.monotonic())
     if not detail.tiles:
         return
     blend, depth = gpu.state.blend_get(), gpu.state.depth_test_get()

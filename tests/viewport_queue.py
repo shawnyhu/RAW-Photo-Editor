@@ -53,6 +53,42 @@ def preparation(folder):
     print('PASS detail preparation in an idle child, matching Fit scan only')
 
 
+def pan_deadlines(folder):
+    detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 1., preview_guard.detail_revision)
+    queue._detail = detail
+    origin = (.1, .5), (320, 240)
+    queue._move(detail, origin, 1.)
+    assert detail.due == 1.065
+    detail.slot = folder / 'test.slot'
+    detail.slot.mkdir()
+    detail.tiles = [queue._Tile((0, 1000, 512, 1400), folder / 'uploaded.npy')]
+    detail.demand = ()
+    detail.responsive_until = 2.32
+    with patch.object(queue.time, 'monotonic', return_value=2.):
+        assert queue.next_poll(.06) == .024
+        queue._move(detail, origin, 2.)
+        assert .017 < queue.next_poll(.06) < .019
+    with patch.object(jobs, '_start', side_effect=AssertionError('cold child mid-drag')):
+        # A new view every 10 ms must neither postpone the offer forever
+        # nor enqueue all the intermediate positions.
+        for i in range(13):
+            now = 2. + i / 100
+            queue._move(detail, ((.1 + .05*i, .5), origin[1]), now)
+            assert not detail.pending
+            queue._pan(detail, now)
+        assert detail.pending and detail.pending.box[0] < .7*3600 < detail.pending.box[2]
+        assert queue.next_poll(.06) == .06
+        assert queue.film_session._take_pan(folder / 'test.slot')['name'] == detail.pending.path.stem
+        detail.pending = None
+        detail.slot = folder / 'expired.slot'
+        queue._move(detail, ((.8, .5), origin[1]), 3.)
+        queue._pan(detail, 3.025)
+        assert not detail.pending and detail.demand and detail.due == 3.065
+    queue.clear()
+    assert queue.next_poll(.06) == .06
+    print('PASS coalesced continuous pan, latest location at deadline and normal idle cadence')
+
+
 def run(folder):
     detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 1., preview_guard.detail_revision)
     worker = Mock()
@@ -64,12 +100,13 @@ def run(folder):
         detail.demand = ((x, .5), (320, 240))
         queue._pan(detail, now)
 
-    def complete():
+    def complete(retained=True):
         request = detail.pending
         x, y, r, t = request.box
         np.save(request.path, np.zeros((t-y, r-x, 4), dtype=np.float32))
         queue.load()
-        assert request in detail.tiles and not request.path.exists() and not detail.pending
+        assert (request in detail.tiles) == retained
+        assert not request.path.exists() and not detail.pending
 
     assert queue.awaiting_first()
     detail.due = 1.5
@@ -100,6 +137,20 @@ def run(folder):
     complete()
     assert len(detail.tiles) == 4 and first in detail.tiles and second not in detail.tiles
 
+    # While a fifth tile renders, return to the least recently used
+    # texture. The upload must survive even before the next pan deadline.
+    visible = detail.tiles[0]
+    next_view(.55)
+    assert detail.pending
+    # Exercise the feather limit with a fractional span drift. Both the
+    # eviction check and the later dispatch must use the same stable span.
+    detail.demand = ((.35 + 48.7 / detail.size[0], .5), (320.01, 240))
+    queue._pan(detail, 2.)
+    complete()
+    assert len(detail.tiles) == 4 and detail.tiles[-1] is visible
+    queue._pan(detail, 3.)
+    assert not detail.pending
+
     detail.size = (7008, 4672)
     next_view(.35)
     assert not detail.pending
@@ -116,6 +167,12 @@ def run(folder):
         next_view(.5)
         complete()
         assert len(detail.tiles) == 1
+        visible = detail.tiles[0]
+        next_view(.7)
+        next_view(.5)
+        complete(retained=False)
+        queue._pan(detail, 3.)
+        assert detail.tiles == [visible] and not detail.pending
     next_view(.7)
     assert detail.pending
     detail.revision -= 1
@@ -125,6 +182,69 @@ def run(folder):
     assert queue._reap() and Path(folder.name).exists()
     worker.poll.return_value = 1
     assert queue._reap() is None and not Path(folder.name).exists()
+
+
+def abrupt_exit(folder):
+    detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 1., preview_guard.detail_revision)
+    plan = queue.film_tile.plan({}, detail.size, (.1, .5), (320, 240))
+    shared = Mock()
+    shared.poll.return_value = None
+    queue._detail = detail
+    queue._send(detail, plan, folder, shared, first=True)
+    queue.load()
+    assert detail.pending and queue.awaiting_first()
+    shared.poll.return_value = 1
+    queue.load()
+    assert not queue.active() and not detail.slot.exists()
+
+    def publish(tile):
+        x, y, right, top = tile.box
+        np.save(tile.path, np.zeros((top-y, right-x, 4), dtype=np.float32))
+
+    # A warm pan may die after the first tile was successfully published.
+    shared = Mock()
+    shared.poll.return_value = None
+    queue._detail = detail
+    queue._send(detail, plan, folder, shared, first=True)
+    first = detail.pending
+    publish(first)
+    queue.load()
+    detail.demand = ((.35, .5), (320, 240))
+    queue._pan(detail, 2.)
+    assert detail.warm_pan and queue.awaiting_first()
+    shared.poll.return_value = 1
+    queue.load()
+    assert not detail.pending and not queue.awaiting_first() and detail.tiles == [first]
+
+    # A secondary worker can also exit with no marker. Preserve a newer
+    # demand for the next safe poll, without automatically retrying the crash.
+    worker = Mock()
+    worker.poll.return_value = None
+    scratch = TemporaryDirectory(dir=folder)
+    detail.worker = (worker, scratch)
+    detail.demand = ((.55, .5), (320, 240))
+    queue._pan(detail, 3.)
+    assert detail.pending
+    detail.demand = ((.8, .5), (320, 240))
+    worker.poll.return_value = 1
+    replacement = Mock()
+    replacement.poll.return_value = None
+    with patch.object(jobs, '_start', return_value=(replacement, TemporaryDirectory(dir=folder))) as start:
+        queue.load()
+        assert not detail.pending and detail.tiles == [first]
+        start.assert_not_called()
+        queue._pan(detail, 4.)
+        start.assert_called_once()
+    assert not Path(scratch.name).exists()
+    last = detail.pending
+    assert last.box[0] < .8 * detail.size[0] < last.box[2]
+    publish(last)
+    replacement.poll.return_value = 1
+    queue.load()
+    assert detail.tiles == [first, last] and not detail.pending
+    queue.clear()
+    assert queue._reap() is None
+    print('PASS missing crash marker, retained demand, replacement worker and last publication')
 
 
 def handoff(folder):
@@ -266,7 +386,9 @@ def acknowledge(folder):
 with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     assert not queue.active()
     preparation(Path(root))
+    pan_deadlines(Path(root))
     acknowledge(Path(root))
     handoff(Path(root))
+    abrupt_exit(Path(root))
     run(TemporaryDirectory(dir=root))
 print('PASS pan coalescing, in-flight request, LRU, memory guards, invalidation and async cleanup')

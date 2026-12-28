@@ -16,7 +16,7 @@ Use **Add Scene Effect** above the stack to add a card. In a narrow panel the bu
 
 Select a photo to fit it in the Viewer. The first image is sized for the editor. Zoom with the mouse wheel or trackpad and pan as usual. Once the view settles, the editor develops more detail if the screen needs it. You can keep moving while **Refining** appears. The viewer keeps your focus point when the new image arrives.
 
-Double-click the detail you want to inspect in the photo workspace. The editor centers it in the visible area at 1:1. Double-click again to fit. This gesture is available with the regular image sampling tool.
+With the regular image sampling tool, point at a detail in the photo Viewer and press **Z** or double-click. The editor centers it in the visible area at 1:1. Repeat to fit. If your Image Editor already uses **Z** for another command, such as Zoom Border in the Industry Compatible keymap, use double-click. The **1:1** button's tooltip lists the available gestures.
 
 Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. **Refining** stays visible while the full scan catches up with the local detail. The beta has no preview resolution selector. A previous selection saved in an older project does not lock the Viewer to that size.
 

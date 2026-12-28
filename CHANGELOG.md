@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0-beta.17 — 2026-12-28
+
+- Press **Z** over a detail in the photo Viewer to center it at **1:1**. Press **Z** again to fit the photo. Existing Image Editor Z assignments take priority. Double-click still works.
+- Send pans sooner when the Film renderer is available. Continuous dragging now updates the requested region even before the mouse stops.
+- Keep the visible texture when a late crop arrives after panning back. Recover the detail queue when a worker exits without writing a result.
+
 ## 1.5.0-beta.16 — 2026-12-28
 
 - Reduce extra Film Simulation work around 1:1 crops on Windows with Production grain enabled. Keep the same visible region and grain coordinates during pans.

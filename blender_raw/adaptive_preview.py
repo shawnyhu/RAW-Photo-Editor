@@ -234,7 +234,7 @@ def _update(now, can_start):
     if preview_guard.busy():
         if _swap:
             viewport_tile.during_composite()
-        return .05 if _swap else .12
+        return viewport_tile.next_poll(.05) if _swap else .12
     photo = _visible()
     if not photo:
         viewport_tile.clear()
@@ -248,7 +248,7 @@ def _update(now, can_start):
         if (scene_id == scene.session_uid and key == photo.decode_key
                 and not edited_preview.fitting(scene)):
             if _modal():
-                return .06
+                return viewport_tile.next_poll(.06)
             if preview_view.restore_views(scene, previous):
                 _swap = None
                 return .09
@@ -259,7 +259,7 @@ def _update(now, can_start):
                     film_preview.preview_status(node)[0] == 'ERROR'
                     for _, node, _ in scene_pipeline.node_instances(scene, film_node.FILM_TYPE))
                 if not failed:
-                    return .06 if viewport_tile.active() else .2
+                    return viewport_tile.next_poll(.06) if viewport_tile.active() else .2
         _swap = None
         viewport_tile.clear()
     if not views or _modal() or jobs.export_running():
@@ -353,11 +353,33 @@ def request_actual_pixels(photo):
         jobs._wake_scheduler()
 
 
+def _focus_z_bound(context):
+    # Industry Compatible uses Z for Zoom Border. Check the merged keymap
+    # at use time so changing presets or assigning a shortcut takes effect live.
+    km = context.window_manager.keyconfigs.user.keymaps.get('Image')
+    if not km:
+        return False
+    bound = False
+    for key in km.keymap_items:
+        if not key.active or key.type != 'Z' or key.key_modifier != 'NONE':
+            continue
+        if 1 in (key.ctrl, key.shift, key.alt, key.oskey):  # -1 accepts either state
+            continue
+        if key.idname != BR_OT_focus_at_cursor.bl_idname:
+            return False
+        bound = True
+    return bound
+
+
 class BR_OT_actual_pixels(bpy.types.Operator):
     bl_idname = 'blender_raw.actual_pixels'
     bl_label = 'Fit / Actual Pixels'
-    bl_description = ('Toggle between Fit and actual pixels. In the photo workspace, '
-                      'double-click a detail to center it at 1:1 and double-click again to fit')
+
+    @classmethod
+    def description(cls, context, properties):
+        gesture = 'double-click or press Z' if _focus_z_bound(context) else 'double-click'
+        return (f'Toggle between Fit and actual pixels. In the photo workspace, {gesture} '
+                'over a detail to center it at 1:1. Repeat to fit')
 
     def execute(self, context):
         return {'FINISHED'} if _toggle_actual_pixels(context) else {'CANCELLED'}
@@ -383,6 +405,9 @@ class BR_OT_focus_at_cursor(bpy.types.Operator):
                     and (not tool or tool.idname == 'builtin.sample'))
 
     def invoke(self, context, event):
+        if (event.type == 'Z' and not (event.ctrl or event.shift or event.alt or event.oskey)
+                and not _focus_z_bound(context)):
+            return {'PASS_THROUGH'}
         focus = context.region.view2d.region_to_view(event.mouse_region_x, event.mouse_region_y)
         return {'FINISHED'} if _toggle_actual_pixels(context, focus=focus) else {'PASS_THROUGH'}
 
@@ -414,29 +439,28 @@ def _draw_header(self, context):
             row.label(text='Refining', icon='TIME')
 
 
-_focus_key = None
+_focus_keys = []
 
 
 def register():
-    global _focus_key
     viewport_tile.register()
     bpy.utils.register_class(BR_OT_actual_pixels)
     bpy.utils.register_class(BR_OT_focus_at_cursor)
     config = bpy.context.window_manager.keyconfigs.addon
     if config and not bpy.app.background:
         km = config.keymaps.new(name='Image', space_type='IMAGE_EDITOR', region_type='WINDOW')
-        _focus_key = km, km.keymap_items.new(BR_OT_focus_at_cursor.bl_idname, 'LEFTMOUSE', 'DOUBLE_CLICK')
+        for key, action in (('LEFTMOUSE', 'DOUBLE_CLICK'), ('Z', 'PRESS')):
+            item = km.keymap_items.new(BR_OT_focus_at_cursor.bl_idname, key, action, repeat=False)
+            _focus_keys.append((km, item))
     bpy.types.IMAGE_HT_header.append(_draw_header)
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
         handlers.append(reset)
 
 
 def unregister():
-    global _focus_key
-    if _focus_key:
-        km, item = _focus_key
+    for km, item in _focus_keys:
         km.keymap_items.remove(item)
-        _focus_key = None
+    _focus_keys.clear()
     viewport_tile.unregister()
     for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre, bpy.app.handlers.load_pre):
         handlers.remove(reset)
