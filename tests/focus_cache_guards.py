@@ -41,6 +41,23 @@ def check(context, photo):
         assert tuple(entry.pixels[j, i]) == tuple(viewer.pixels[k:k+4])
     baseline = focus_stamp.stamp(scene, photo)
     assert baseline is not None
+    # Simulate normal byte-budget trimming on a different, idle photo.
+    # Checking the file identity must neither fault the full EXR back in
+    # nor allow a fresh capture that lacks a resident completed scan.
+    other = next(p for p in catalog.library(context).photos if p.name == 'blue.jpg')
+    scan = film_preview._result_image(native_effects.effect_node(other.scene.compositor_effects[4]))
+    original = focus_cache._entries[other.scene.session_uid].stamp
+    assert other.scene != scene and not preview_guard.busy()
+    scan.buffers_free()
+    assert not scan.has_data
+    assert focus_stamp.stamp(other.scene, other) == original and not scan.has_data
+    assert focus_stamp.stamp(other.scene, other, stack=original[0]) is None
+    fingerprint = focus_stamp._file
+    path = Path(bpy.path.abspath(scan.filepath))
+    with patch.object(focus_stamp, '_file', side_effect=lambda p: ('changed',) if p == path else fingerprint(p)):
+        assert focus_stamp.stamp(other.scene, other) != original
+    assert not scan.has_data
+    print('PASS unloaded Film scan verified without reloading, changed scan rejected', flush=True)
     request = edited_preview._FitRequest(window.screen.session_uid, scene.session_uid, photo.uid, focus=focus)
 
     def offer():

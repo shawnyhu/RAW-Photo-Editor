@@ -403,8 +403,10 @@ def reset(node, _context=None):
     node.auto_level = True
 
 
-def _scope_image(scene, node, output):
-    """Use existing linear pixels only when their RGB values feed this input directly."""
+def _scope_image(scene, node, output, *, allow_unloaded=False):
+    """Resolve a direct linear input. Only the crop identity check may
+    inspect an unloaded file. Histogram sampling needs resident pixels.
+    """
     from . import compositor, film_bake, film_node
     # An Image node's Alpha output, for instance, requires conversion to gray.
     if not output or output.name != 'Image' or bpy.data.colorspace.working_space != 'Linear Rec.709':
@@ -434,9 +436,10 @@ def _scope_image(scene, node, output):
             return None
         source = cache
     image = source.image if source.bl_idname == 'CompositorNodeImage' else None
+    unloaded = allow_unloaded and image and image.source == 'FILE' and not image.has_data
     if (image and image.source in {'FILE', 'GENERATED'} and image.type == 'IMAGE'
-            and image.is_float and image.alpha_mode == 'PREMUL' and not image.use_multiview
-            and image.colorspace_settings.name == 'Linear Rec.709' and all(image.size)):
+            and (unloaded or image.is_float) and image.alpha_mode == 'PREMUL' and not image.use_multiview
+            and image.colorspace_settings.name == 'Linear Rec.709' and (unloaded or all(image.size))):
         return image
     return None
 

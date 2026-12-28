@@ -21,6 +21,8 @@ Use --pinned-reuse alone to require the correct cached crop on every warm
 redraw until native composition completes. Do not use this run for timing.
 Use --pinned-rapid alone to alternate warm arrows without waiting for the
 previous composition, checking active crops and the final native result.
+Use --pinned-sequence to browse five distinct photos and reverse direction
+to check which visible areas were evicted on the way out.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -47,7 +49,7 @@ marker = Path(args[0])
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
-                         '--pinned-rapid'}
+                         '--pinned-rapid', '--pinned-sequence'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -63,7 +65,8 @@ assert not browse or args[1:] == ['--browse']
 pinned_detail = '--pinned-detail' in args
 pinned_reuse = '--pinned-reuse' in args
 pinned_rapid = '--pinned-rapid' in args
-pinned_paint = '--pinned-paint' in args or pinned_reuse or pinned_rapid
+sequence = '--pinned-sequence' in args
+pinned_paint = '--pinned-paint' in args or pinned_reuse or pinned_rapid or sequence
 pinned = '--pinned' in args or pinned_detail or pinned_paint
 assert not pinned or len(args) == 2
 detail = '--detail' in args or pan_grain
@@ -77,7 +80,7 @@ assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
 
 
-def chart(path, blue, *, pin=pinned_paint):
+def chart(path, blue, *, pin=pinned_paint, period=4):
     width, height = (1920, 1280) if pin else (WIDTH, HEIGHT)
     # A broad colored center survives film, Auto Level and all preview scales.
     rgb = np.empty((height, width, 3), np.uint8)
@@ -89,7 +92,7 @@ def chart(path, blue, *, pin=pinned_paint):
         # photograph just because the old view is already sharp and at 1:1.
         x = np.arange(int(width*.52), int(width*.68))
         y = np.arange(int(height*.52), int(height*.70))
-        stripes = np.where((x if blue else y[:, None]) % 4 < 2, 25, 230)
+        stripes = np.where((x if blue else y[:, None]) % period < period//2, 25, 230)
         rgb[y[0]:y[-1]+1, x[0]:x[-1]+1] = stripes[..., None]
     elif (measure and not blue) or (pinned_detail and blue):
         # Two-pixel line pairs around the panned inspection point. The 1:1
@@ -174,7 +177,7 @@ def pixel(viewer, size):
 
 def matches(photo, rgba):
     r, _, b, a = rgba
-    return a > .9 and (b-r if photo.name == 'blue.jpg' else r-b) > .01
+    return a > .9 and (b-r if photo.name.endswith('blue.jpg') else r-b) > .01
 
 
 def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
@@ -520,6 +523,57 @@ def inspect_pans(window, area, region, start, readings, expected):
     print('PASS Production grain pan and return reuse the first texture', flush=True)
 
 
+def check_sequence(window, area, region, point, reference, photos):
+    import gpu
+    from bl_ext.user_default.raw_photo_editor import focus_cache
+
+    def recognizable(sample):
+        # Both orientation and wavelength identify the specific photo.
+        line = sample if i % 2 else sample.T
+        period = 4 + 2*i
+        def delta(n):
+            return np.mean(abs(line[:, n:] - line[:, :-n]))
+        return delta(period) < .08 and delta(period//2) > .16
+
+    def observe():
+        if bpy.context.area == area and focus_cache.active():
+            draws.append(False)
+            block = gpu.state.active_framebuffer_get().read_color(
+                region.width//2-16, region.height//2-16, 32, 32, 4, 0, 'FLOAT')
+            draws[-1] = (bpy.context.scene == target.scene and
+                         recognizable(np.array(block, dtype=np.float32).reshape(32, 32, 4)[..., 0]))
+
+    first = focus_cache._entries[photos[0].scene.session_uid]
+    capacity = min(4, focus_cache._MAX_BYTES // first.pixels.nbytes)
+    assert capacity >= 2
+    del first
+    for step, i in enumerate((1, 2, 3, 4, 3, 2, 1, 0)):
+        target = photos[i]
+        draws = []
+        expect = target.scene.session_uid in focus_cache._entries
+        assert expect == (step >= 4 and i >= 5 - capacity), (i, capacity, expect)
+        probe = bpy.types.SpaceImageEditor.draw_handler_add(observe, (), 'WINDOW', 'POST_PIXEL')
+        try:
+            start = monotonic()
+            for value in ('PRESS', 'RELEASE'):
+                window.event_simulate(type='RIGHT_ARROW' if step < 4 else 'LEFT_ARROW', value=value, **point)
+            while window.scene != target.scene:
+                assert monotonic()-start < 10.
+                yield
+            frame = yield from wait_frame(area, region, target, target.name, start, full=True, focus=reference)
+        finally:
+            bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+        assert bool(draws) == expect and all(draws), (i, expect, draws)
+        assert max(abs(frame[:2]-reference[:2])*frame[2:]) < 1.
+        x, y = map(round, frame[:2]*(WIDTH, HEIGHT))
+        pixels = area.spaces.active.image.pixels
+        sample = np.array([pixels[4*(j*WIDTH+x-16):4*(j*WIDTH+x+16)][::4] for j in range(y-16, y+16)])
+        assert recognizable(sample), target.name
+        assert len(focus_cache._entries) == min(step + 2, capacity)
+        print('SEQUENCE', target.name, 'draws', len(draws), 'resident', len(focus_cache._entries), flush=True)
+    print('PASS five-photo sequence, reverse direction and eviction', flush=True)
+
+
 def check(folder):
     assert not bpy.app.background
     bpy.context.preferences.view.show_splash = False
@@ -539,13 +593,15 @@ def check(folder):
     area = next(a for a in window.screen.areas if a.type == 'IMAGE_EDITOR')
     region = next(r for r in area.regions if r.type == 'WINDOW')
     gallery_region = next(r for r in left.regions if r.type == 'WINDOW')
-    for name in ('red.jpg', 'blue.jpg'):
-        chart(folder / name, name == 'blue.jpg')
+    names = ('0red.jpg', '1blue.jpg', '2red.jpg', '3blue.jpg', '4red.jpg') if sequence else ('red.jpg', 'blue.jpg')
+    for index, name in enumerate(names):
+        chart(folder / name, name.endswith('blue.jpg'), period=4 + 2*index if sequence else 4)
         with bpy.context.temp_override(window=window, area=left, region=gallery_region):
             assert bpy.ops.blender_raw.import_photos(filepath=str(folder / name)) == {'FINISHED'}
-    red, blue = catalog.library(bpy.context).photos
-    workflow(red)
-    workflow(blue)
+    photos = list(catalog.library(bpy.context).photos)
+    red, blue = photos[:2]
+    for photo in photos:
+        workflow(photo)
 
     def select(photo):
         start = monotonic()
@@ -581,6 +637,9 @@ def check(folder):
             reference = yield from wait_frame(area, region, red, 'pinned initial', start, full=True)
             assert np.max(abs(reference[:2] - .5)) > .05
             signatures = {red.uid: red.decode_key}
+            if sequence:
+                yield from check_sequence(window, area, region, point, reference, photos)
+                return
         for i in range(2 if pinned_rapid else 6 if pinned else 12):
             target = red if i % 2 else blue
             key = 'LEFT_ARROW' if i % 2 else 'RIGHT_ARROW'

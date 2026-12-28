@@ -17,12 +17,16 @@ def _file(path):
     return str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _image(image, size):
-    if (not image or image.library or image.packed_file or image.is_dirty or not image.has_data
+def _image(image, size, *, allow_unloaded=False):
+    if (not image or image.library or image.packed_file or image.is_dirty
             or image.source != 'FILE' or image.type != 'IMAGE' or image.use_multiview
-            or image.alpha_mode != 'PREMUL' or image.colorspace_settings.name != 'Linear Rec.709'
-            or tuple(image.size) != size):
+            or image.alpha_mode != 'PREMUL' or image.colorspace_settings.name != 'Linear Rec.709'):
         raise ValueError("Untracked preview image")
+    if image.has_data:
+        if tuple(image.size) != size:
+            raise ValueError("Unexpected preview dimensions")
+    elif not allow_unloaded:
+        raise ValueError("Preview pixels unavailable")
     path = Path(bpy.path.abspath(image.filepath))
     if path.suffix.lower() != '.exr' or path.stem != image.get(catalog._CACHE_KEY):
         raise ValueError("Untracked preview file")
@@ -57,8 +61,13 @@ def stamp(scene, photo, *, stack=None):
                 or film.status != 'Ready' or film_preview._worker_phase(film) or film_preview._worker_phase(retouch)):
             return
         scan = film_preview._result_image(film)
-        if (not scan or not scan.has_data or film_preview._DRAFT in scan
-                or levels_node._scope_image(scene, levels, film.outputs['Image']) != scan):
+        # The catalog trims full EXR buffers independently of the crop LRU.
+        # Capture needs resident pixels. On return the same image ID, file
+        # stamp, canvas and complete graph suffice. Reading image.size or
+        # is_float on an unloaded scan would reload it on the UI thread.
+        returning = stack is None
+        if (not scan or film_preview._DRAFT in scan or (not returning and not scan.has_data)
+                or levels_node._scope_image(scene, levels, film.outputs['Image'], allow_unloaded=returning) != scan):
             return
         (signature, reusable), missing = film_preview._signature(film, scene)
         if missing or not reusable or film.get(film_preview._stamp_key(film)) != signature + ':' + scan[catalog._CACHE_KEY]:
@@ -68,7 +77,7 @@ def stamp(scene, photo, *, stack=None):
         if stack is None:
             stack = scene_pipeline.stack_signature(scene)
         return (stack, photo.uid, photo.process_version, photo.decode_key, _file(catalog.linked_file(photo)),
-                _image(photo.image, size), _image(developed, size), _image(scan, size),
+                _image(photo.image, size), _image(developed, size), _image(scan, size, allow_unloaded=returning),
                 signature, exposure, points, render.compositor_device, render.compositor_precision,
                 render.pixel_aspect_x, render.pixel_aspect_y)
     except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):

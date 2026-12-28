@@ -113,9 +113,9 @@ def test(folder):
     opened = []
     original = jobs.open_preview
 
-    def track(photo):
+    def track(photo, **kwargs):
         opened.append(photo.uid)
-        original(photo)
+        original(photo, **kwargs)
 
     def press(direction):
         for value in ('PRESS', 'RELEASE'):
