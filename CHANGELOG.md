@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0-beta.9 — 2026-12-28
+
+- Pan during an active Reader composite. The existing Film worker can accept another visible crop while it is waiting for the full image. It uses the previously validated recipe and avoids starting another process during compositing.
+
+## 1.5.0-beta.8 — 2026-12-28
+
+- Count the short interval for an immediate pan from the first visible detail. Limit how long a hidden Viewer can hold up the full scan.
+- Match the Fit button to the zoom gesture near 1:1. Disable zoom in an unrelated photo window and avoid taking double-clicks during playback, popups and modal tools.
+- Keep arrow keys from changing Blender’s frame while Edit Skin Mask waits for the detector.
+
 ## 1.5.0-beta.7 — 2026-12-28
 
 - Inspect a second detail with the warm renderer when panning immediately after the first tile appears. This reuses the same whole-photo levels and avoids an intermediate file. Later pans keep the independent worker and memory limits.

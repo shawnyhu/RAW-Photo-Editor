@@ -48,35 +48,42 @@ def classify(pixels):
     red, blue = pixels[::3], pixels[2::3]
     delta = (sum(red) - sum(blue)) / len(red)
 
-    def difference(distance):
-        return sum(abs(red[y + x] - red[y + x + distance])
-                   for y in range(0, len(red), WIDTH) for x in range(WIDTH - distance)
-                   ) / (HEIGHT * (WIDTH - distance) * 255)
+    def difference(dx, dy):
+        offset = dx + dy * WIDTH
+        return sum(abs(red[y + x] - red[y + x + offset])
+                   for y in range(0, (HEIGHT - dy) * WIDTH, WIDTH) for x in range(WIDTH - dx)
+                   ) / ((HEIGHT - dy) * (WIDTH - dx) * 255)
 
-    contrast = difference(2)
-    if contrast > .16 and difference(4) < contrast * .5:
-        return 'stripes'
+    def striped(dx, dy):
+        contrast = difference(2 * dx, 2 * dy)
+        return contrast > .16 and difference(4 * dx, 4 * dy) < contrast * .5
+
+    vertical, horizontal = striped(1, 0), striped(0, 1)
+    if vertical and horizontal:
+        return 'other'  # Ambiguous pattern, e.g. a checkerboard.
+    if vertical or horizontal:
+        return 'vertical' if vertical else 'horizontal'
     if abs(delta) > 32:
         return 'red' if delta > 0 else 'blue'
     return 'other'
 
 
-def measure(frames, start, end, action):
+def measure(frames, start, end, action, *, legacy=False):
     """Report the first of two matching frames after observing a non-target image."""
-    target = dict(zoom='stripes', pan='stripes', back='stripes', red='red', blue='blue')[action]
+    target = dict(zoom='vertical', pan='vertical' if legacy else 'horizontal',
+                  back='vertical', red='red', blue='blue')[action]
     first = bisect_left(frames, start, key=lambda frame: frame[0])
     if first == 0:
         return 'no baseline', '', ''
     if first == len(frames) or frames[first][0] >= end:
         return 'unresolved', '', ''
     previous, baseline = frames[first - 1]
-    # For a switch, require the other chart before the keypress. A loading
-    # overlay briefly hiding the same photo must never count as a switch.
-    if target in ('red', 'blue'):
-        if baseline == target:
-            return 'already visible', '', ''
-        if baseline not in ('red', 'blue'):
-            return 'no baseline', '', ''
+    # An overlay briefly hiding the same target must not count as a change.
+    # Only the old chart used identical patterns on both sides of a pan.
+    if baseline == target and not (legacy and action in ('pan', 'back')):
+        return 'already visible', '', ''
+    if target in ('red', 'blue') and baseline not in ('red', 'blue'):
+        return 'no baseline', '', ''
     armed = baseline != target
     candidate = None
     for index in range(first, len(frames)):
@@ -101,6 +108,8 @@ def main():
     cli.add_argument('--event', nargs=2, action='append', required=True, metavar=('SECONDS', 'ACTION'),
                      help='Repeat for each zoom, pan, back, red or blue action in time order')
     cli.add_argument('--timeout', type=float, default=120.)
+    cli.add_argument('--legacy', action='store_true',
+                     help='Use only for old recordings with vertical stripes on both sides')
     args = cli.parse_args()
     try:
         events = [(float(t), name) for t, name in args.event]
@@ -116,7 +125,7 @@ def main():
     writer.writerow(['action', 'event_s', 'state', 'latency_ms', 'frame_interval_ms'])
     for i, (start, name) in enumerate(events):
         stop = min(events[i+1][0] if i+1 < len(events) else end, start + args.timeout)
-        writer.writerow([name, start, *measure(frames, start, stop, name)])
+        writer.writerow([name, start, *measure(frames, start, stop, name, legacy=args.legacy)])
 
 
 if __name__ == '__main__':

@@ -12,9 +12,11 @@ Use --pan-grain for repeated pans with full-density Production grain, or
 Add --hold-full to --pan-grain for a separate cache check that defers binding
 the full result. Do not use that run for timings.
 Add --trace-pan to --pan-grain to diagnose worker scheduling separately from timing.
+Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
+Use --charts --pan-grain --oriented for distinct targets in external recordings.
 """
 from contextlib import closing
 from pathlib import Path
@@ -34,13 +36,17 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse'}
 pan_grain = '--pan-grain' in args
+oriented = '--oriented' in args
+assert not oriented or (pan_grain and '--charts' in args)
 hold_full = '--hold-full' in args
 trace = '--trace-pan' in args
 assert not trace or (pan_grain and not hold_full)
 assert not hold_full or pan_grain
 grain = pan_grain or '--grain-reference' in args
+browse = '--browse' in args
+assert not browse or args[1:] == ['--browse']
 detail = '--detail' in args or pan_grain
 measure = detail or grain or '--reference' in args or '--charts' in args
 skip_film = '--skip-film' in args
@@ -64,8 +70,14 @@ def chart(path, blue):
         x = np.arange(int(WIDTH*.52), int(WIDTH*.68))
         rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
         if grain:
-            x = np.arange(int(WIDTH*.18), int(WIDTH*.45))
-            rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
+            if oriented:
+                # The screen recorder must tell a newly resolved pan from
+                # the original target returning after a temporary overlay.
+                y = np.arange(int(HEIGHT*.52), int(HEIGHT*.70))
+                rgb[y, int(WIDTH*.18):int(WIDTH*.45), :] = np.where(y % 4 < 2, 25, 230)[:, None, None]
+            else:
+                x = np.arange(int(WIDTH*.18), int(WIDTH*.45))
+                rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
     if blue:
         rgb = rgb[..., ::-1].copy()
     with closing(oiio.ImageOutput.create(str(path))) as output:
@@ -382,6 +394,34 @@ def check(folder):
         mask = native_effects.effect_node(red.scene.compositor_effects[2])
         print('PREVIEW_MASK', film_preview.preview_status(mask)[0], mask.status, flush=True)
         del mask
+    if browse:
+        # Keep keystrokes over exposed photo pixels. Use actual window
+        # events so an accidental timeline shortcut fails the same test.
+        space = area.spaces.active
+        space.show_region_ui = space.show_region_toolbar = False
+        while any(r.type in {'UI', 'TOOLS'} and r.width > 2 and r.height > 2 for r in area.regions):
+            yield
+        yield
+        point = dict(x=region.x + region.width//2, y=region.y + region.height//2)
+        window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
+        yield
+        frames = [p.scene.frame_current for p in (red, blue)]
+        for i in range(12):
+            target = red if i % 2 else blue
+            key = 'LEFT_ARROW' if i % 2 else 'RIGHT_ARROW'
+            start = monotonic()
+            for value in ('PRESS', 'RELEASE'):
+                window.event_simulate(type=key, value=value, **point)
+            while window.scene != target.scene:
+                assert monotonic() - start < 10, 'Arrow did not select the next photo'
+                yield
+            assert frames == [p.scene.frame_current for p in (red, blue)]
+            label = f'browse {i+1} {target.name}'
+            frame = yield from wait_frame(area, region, target, label, start)
+            check_fit(frame, region)
+            assert catalog.library(bpy.context).photos[catalog.library(bpy.context).active_index] == target
+        print('PASS 12 alternating Viewer keypresses with all six effects', flush=True)
+        return
     if rapid_switch:
         from bl_ext.user_default.raw_photo_editor import adaptive_preview
         fitted_key = red.decode_key
@@ -515,7 +555,7 @@ def tick():
 
 
 if '--charts' in args:
-    assert bpy.app.background and set(args[1:]) <= {'--charts', '--pan-grain'}
+    assert bpy.app.background and set(args[1:]) <= {'--charts', '--pan-grain', '--oriented'}
     marker.mkdir()
     chart(marker / 'red.jpg', False)
     chart(marker / 'blue.jpg', True)

@@ -18,6 +18,8 @@ ROOT_FILES = {
     "README.md", "CHANGELOG.md", "LICENSE", ".gitignore", ".gitattributes", "AGENTS.md",
     "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
     "docs/benchmarks/preview-comparison.md",
+    "docs/benchmarks/1.5.0-beta.9-preview.csv", "docs/benchmarks/1.5.0-beta.9-six-node.csv",
+    "docs/benchmarks/1.5.0-beta.8-preview.csv", "docs/benchmarks/1.5.0-beta.8-six-node.csv",
     "docs/benchmarks/1.5.0-beta.7-preview.csv", "docs/benchmarks/1.5.0-beta.7-six-node.csv",
     "docs/benchmarks/1.5.0-beta.6-preview.csv", "docs/benchmarks/1.5.0-beta.6-six-node.csv",
     "docs/benchmarks/1.5.0-beta.5-preview.csv", "docs/benchmarks/1.5.0-beta.5-six-node.csv",

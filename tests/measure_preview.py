@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from measure_preview import samples, measure
+from measure_preview import HEIGHT, WIDTH, classify, samples, measure
 
 with TemporaryDirectory() as directory:
     video = Path(directory) / 'chart.mkv'
@@ -19,8 +19,13 @@ with TemporaryDirectory() as directory:
     frames = samples(video, (32, 16), 1.)
     assert len(frames) == 40
     assert measure(frames, .10, .28, 'zoom') == ('visible', 100., 20.)
-    assert measure(frames, .24, .29, 'pan')[0] == 'already visible'
-    assert measure(frames, .28, .46, 'pan') == ('visible', 40., 20.)
+    # The vertical area disappears then reappears. A pan to the left
+    # requires horizontal stripes unless this is an old chart recording.
+    assert measure(frames, .28, .46, 'pan')[0] == 'unresolved'
+    assert measure(frames, .28, .46, 'back')[0] == 'already visible'
+    assert measure(frames, .24, .29, 'pan', legacy=True)[0] == 'already visible'
+    assert measure(frames, .28, .46, 'pan', legacy=True) == ('visible', 40., 20.)
+    assert measure(frames, .28, .46, 'back', legacy=True) == ('visible', 40., 20.)
     assert measure(frames, .4, .6, 'blue')[0] == 'no baseline'
     assert measure(frames, .55, .8, 'red') == ('visible', 110., 20.)
     assert measure(frames, .55, .66, 'red')[0] == 'unresolved'
@@ -33,6 +38,25 @@ with TemporaryDirectory() as directory:
         except ValueError:
             continue
         raise AssertionError('Out-of-bounds sample accepted')
+
+    # Both directions briefly show an overlay followed by the original area.
+    oriented = Path(directory) / 'oriented.mkv'
+    horizontal = (bytes([25, 25, 25]) * 64 * 2 + bytes([230, 230, 230]) * 64 * 2) * 8
+    checker = bytes(25 if (x // 2 + y // 2) % 2 else 230
+                    for y in range(HEIGHT) for x in range(WIDTH) for _ in range(3))
+    assert classify(checker) == 'other'
+    blank = bytes(len(red))
+    data = lines * 3 + blank + lines * 2 + horizontal * 6 + blank + horizontal * 4 + lines * 4
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
+                    '-s', '64x32', '-r', '50', '-i', '-', '-c:v', 'ffv1', str(oriented)], input=data, check=True)
+    frames = samples(oriented, (32, 16), 1.)
+    assert frames[0][1] == 'vertical' and frames[6][1] == 'horizontal'
+    assert measure(frames, .04, .20, 'pan') == ('visible', 80., 20.)
+    assert measure(frames, .16, .33, 'back')[0] == 'unresolved'
+    assert measure(frames, .16, .40, 'back') == ('visible', 180., 20.)
+    assert measure(frames, .16, .33, 'pan')[0] == 'already visible'
+    assert measure(frames, .11, .18, 'pan') == ('visible', 10., 20.)
+    assert measure(frames, .33, .40, 'back') == ('visible', 10., 20.)
     # Clip starts at a nonzero timestamp. Three frames are missing immediately
     # before blue appears, then a loading overlay briefly hides the same blue.
     vfr = Path(directory) / 'vfr.mkv'
@@ -47,4 +71,4 @@ with TemporaryDirectory() as directory:
     assert measure(frames, .35, .42, 'blue')[0] == 'no baseline'
     assert measure(frames, .39, .45, 'red')[0] == 'unresolved'
     assert measure(frames, .39, .5, 'red') == ('visible', 50., 20.)
-    print('PASS variable frame timestamps, stripe onset, cached pans, stale content, switches and invalid rectangles')
+    print('PASS variable frame timestamps, oriented and legacy pans, stale content, switches and invalid rectangles')
