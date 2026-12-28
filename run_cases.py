@@ -55,7 +55,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
             if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-profiles={'1.5.0-beta.14':new}
+profiles={'1.5.0-beta.15':new}
 for version,archive in [('1.5.0-beta.13','release.zip')]:
     previous=str(Path(new).with_name('profile-'+version))
     Path(previous).mkdir(exist_ok=True)
@@ -74,7 +74,7 @@ if suite in ('pan','ui','reverse'):
         run('preview_crash_stress',new,'-stress',ui=True,limit=680)
         run('adaptive_preview_ui',new,'-cache',ui=True,limit=900)
 for suite in (['normal','portrait'] if suite=='ui' else [suite] if suite in ('normal','portrait') else []):
-    candidate,ref='1.5.0-beta.14','1.5.0-beta.13'
+    candidate,ref='1.5.0-beta.15','1.5.0-beta.13'
     order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
     if suite=='reverse24':suite='large24'
 

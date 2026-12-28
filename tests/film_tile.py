@@ -96,6 +96,18 @@ def policy():
                 assert (rr-l-right+x, tt-b-top+y) == (2*saved, 2*saved)
                 assert bounded['recipe']['_tile'] == (*dims, x, dims[1] - top)
                 assert bounded['recipe']['effects'] == r['effects']
+    extreme = dict(recipe, grain=True, grain_model=1,
+                   parameters=dict(stock, filmFormat=0, grainParticleAreaUm2=5.,
+                                   grainBlurDyeCloudsUm=10., grainFinalBlurUm=25.))
+    with patch.object(film_tile, '_VULKAN', True):
+        assert film_tile.plan(extreme, size, (.5, .5), span) is None
+        assert film_tile.plan(dict(recipe, grain=True, grain_model=1), size, (.5, .5), span)
+        # Keep eligible small photos where the bridge won't tile internally.
+        short = dict(extreme, effects={'dirCouplersAmount': 0.})
+        assert film_tile.plan(short, (2048, 1024), (.5, .5), (128, 128))
+        assert film_tile.plan(short, (2048, 1025), (.5, .5), (128, 128)) is None
+    with patch.object(film_tile, '_VULKAN', False):
+        assert film_tile.plan(short, size, (.5, .5), span)
     print('PASS ROI guards, feather, pan reuse, DIR support and compensation', flush=True)
 
 

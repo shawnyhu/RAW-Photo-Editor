@@ -97,7 +97,21 @@ def plan(recipe, size, center, span):
         mm = _FORMATS_MM[fmt]
         blur = max(0., settings.get('grainFinalBlurUm', 7.17))
         sigma = blur * (mm / 35.)**.62 * edge / (mm * 1000.)
-        padding += _grain_radius(settings, mm * 1000. / edge) + min(64, ceil(3 * sigma) + 1)
+        final_radius = min(64, ceil(3 * sigma) + 1)
+        pitch = mm * 1000. / edge
+        layer_radius = _grain_radius(settings, pitch)
+        if _VULKAN and width * height > 2048 * 1024 and layer_radius + final_radius > 64:
+            # Internal Vulkan tiles allow 64 px for BOTH successive grain
+            # blurs. A local crop has a different tile grid than the final
+            # photo. Never show inconsistent seams. Resolve missing legacy
+            # values from SpektraAppMakeDefaultRenderParams for this check
+            # only, keeping the actual crop margin conservative.
+            effective = dict(grainParticleAreaUm2=.1, grainParticleScale=(1.2, 1., 2.5),
+                             grainParticleScaleLayers=(6., 1., .4))
+            effective.update(settings)
+            if _grain_radius(effective, pitch) + final_radius > 64:
+                return None
+        padding += layer_radius + final_radius
     w, h = (min(d, ceil(s) + 2 * FEATHER + 1) for d, s in zip(size, span))
     x, y = _start(width, w, cx), _start(height, h, cy)
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)
