@@ -76,6 +76,13 @@ def check_rasters(folder, rng):
 
 
 def check_raw(folder):
+    # A pre-demosaiced DNG can return the native size for half_size=True.
+    # Keep normal Bayer, odd dimensions and unknown-geometry fallbacks.
+    for width, returned, expected in ((3840, 3840, 3840), (3840, 1920, 3840),
+                                     (3839, 1920, 3839), (4000, 1920, 3840)):
+        sensor = raw._SensorSizes(width, 2160, 0, 0, 0, 0, 0, 0, 0)
+        assert raw._source_edge(np.empty((1, returned, 3)), 'sample.dng', sensor, True) == expected
+    print('PASS linear DNG, half-size Bayer and odd native sensor dimensions')
     source = folder / 'highlight-chart.dng'
     source.write_bytes(gzip.decompress((Path(__file__).parent / 'fixtures/highlight-chart.dng.gz').read_bytes()))
     output = folder / 'chart.exr'

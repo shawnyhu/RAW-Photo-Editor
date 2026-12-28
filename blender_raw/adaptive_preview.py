@@ -144,8 +144,8 @@ def _refine(photo, limit, views, now):
     # If the first 1:1 click overlapped the initial Film scan, let that
     # matching scan publish the base for the overlay. Only defer the bind,
     # not decoding. A slow or stuck renderer must not strand the Reader.
-    if (not limit and views and now < _due + 5. and film_preview.busy()
-            and viewport_tile.waiting_for_fit(scene, views, source_edge(photo))):
+    if (not limit and views and film_preview.busy()
+            and viewport_tile.waiting_for_fit(scene, views, source_edge(photo), now - _due)):
         return True
     # Never retain RNA objects while a worker is running. Reconstruct requests
     # from the current source file, WB, profiles and LUT at commit time.

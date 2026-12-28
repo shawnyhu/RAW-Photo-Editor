@@ -25,11 +25,21 @@ def preparation(folder):
           patch.object(film_preview, 'busy', return_value=True) as busy,
           patch.object(queue, '_stack', return_value=(node,)),
           patch.object(jobs, '_start', side_effect=AssertionError('extra process'))):
-        assert not queue.waiting_for_fit(scene, [view], 3600)
+        assert not queue.waiting_for_fit(scene, [view], 3600, 1.)
         view.zoom = 3.
-        assert queue.waiting_for_fit(scene, [view], 3600)
+        assert queue.waiting_for_fit(scene, [view], 3600, 1.)
+        job = Mock(interactive=True, draft=False, key=film_preview._key(node))
+        job.process.poll.return_value = None
+        with patch.object(film_preview, '_job', job):
+            assert queue.waiting_for_fit(scene, [view], 3600, 9.)
+            assert not queue.waiting_for_fit(scene, [view], 3600, 25.)
+            phase.return_value = 'QUEUED'
+            assert not queue.waiting_for_fit(scene, [view], 3600, 9.)
+            phase.return_value = 'PROCESSING'
+            job.key = ('other', 'film')
+            assert not queue.waiting_for_fit(scene, [view], 3600, 9.)
         phase.return_value = None  # An unrelated job cannot block this Reader.
-        assert not queue.waiting_for_fit(scene, [view], 3600)
+        assert not queue.waiting_for_fit(scene, [view], 3600, 1.)
         image.return_value = Mock()
         queue.prepare(scene, [view], 3600)
         assert not hint.exists()

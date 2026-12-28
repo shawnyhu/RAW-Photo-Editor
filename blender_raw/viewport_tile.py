@@ -294,12 +294,22 @@ def prepare(scene, views, edge):
         pass  # Session closed or graph changed. Normal setup remains available.
 
 
-def waiting_for_fit(scene, views, edge):
+def waiting_for_fit(scene, views, edge, elapsed):
+    """An in-flight Fit must leave the serial renderer before the full scan."""
     from . import film_preview
+    if elapsed >= 25.:
+        return False
     try:
         film = _candidate(scene, views, edge)
         if film and not film_preview._result_image(film):
-            return film_preview._worker_phase(film) in {'QUEUED', 'PROCESSING'}
+            phase = film_preview._worker_phase(film)
+            # A queued recipe can be held by unrelated work. Only extend
+            # the wait for this exact, live and non-cancellable native pass.
+            if elapsed < 5.:
+                return phase in {'QUEUED', 'PROCESSING'}
+            job = film_preview._job
+            return bool(phase == 'PROCESSING' and job and job.interactive and not job.draft
+                        and job.key == film_preview._key(film) and job.process.poll() is None)
     except (AttributeError, KeyError, OSError, ValueError, RuntimeError):
         pass
     return False

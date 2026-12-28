@@ -730,6 +730,9 @@ def request(photo, mode, recipe=None, *, preview_limit=None):
             stamp += ':highlight-blend-1'
         if resolution == "ADAPTIVE":
             settings["preview_limit"] = preview_limit
+            if not apple and source.suffix.lower() == '.dng':
+                # Older linear DNG proxies can advertise twice their true edge.
+                stamp += ':dng-native-edge-2'
         if resolution == "50":
             settings["preview_percent"] = 50
         if source.suffix.lower() == ".arw":

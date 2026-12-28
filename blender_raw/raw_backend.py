@@ -535,7 +535,9 @@ def _source_edge(pixels, source, sizes, half_size):
     # no sensor dimensions. In either case keep an upper bound for odd sizes.
     if sizes is not None:
         native = _sensor_edge(source, sizes)
-        if (native + 1) // 2 == edge:
+        # LibRaw can ignore half_size for linear RGB DNGs with no CFA.
+        # Their native pixels already span the entire sensor.
+        if edge in (native, (native + 1) // 2):
             return native
     return 2 * edge
 

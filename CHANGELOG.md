@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0-beta.12 — 2026-12-28
+
+- Keep local detail available when you zoom while the first Film preview is still rendering on a slower device. Only the matching live scan can extend the wait.
+- Fix 1:1 magnification on linear RGB DNGs whose decoder returns the original size even when asked for a half-size preview.
+
 ## 1.5.0-beta.11 — 2026-12-28
 
 - Pin the position beside **1:1** to compare the same detail with Left and Right. The pin starts off. Photos with incompatible geometry open at Fit.
