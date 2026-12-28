@@ -85,16 +85,19 @@ def test():
     tree.links.new(source, output)
     scratch = bpy.data.node_groups.new('Viewer initialization', 'CompositorNodeTree')
     scratch.nodes.new('CompositorNodeViewer')
-    viewer = next(i for i in bpy.data.images if i.type == 'COMPOSITING')
+    viewer = scene.viewer_image
     area = next(a for a in window.screen.areas if a.type == 'VIEW_3D')
     area.type = 'IMAGE_EDITOR'
-    area.spaces.active.image = viewer
+    area.ui_type = 'RENDER_VIEWER'
     bpy.types.Scene.context_probe = bpy.props.IntProperty(get=lambda self: 42)
     bpy.types.IMAGE_HT_header.append(draw)
     bpy.app.handlers.composite_post.append(completed)
     effect = scene.compositor_effects.new('Control')
     effect.node_group = tree
-    deadline = monotonic() + 120
+    area.spaces.active.render_stage = 'COMPOSITOR'
+    area.spaces.active.render_display_compositor = 'ACTIVE_VIEWER'
+    print('CONTEXT_PROBE 5.4 scene viewer', viewer, area.ui_type, flush=True)
+    deadline = monotonic() + 60
     for turn in range(36):
         before = counts['completed']
         scene.compositor_effects.active = effect

@@ -63,6 +63,13 @@ def make_jpeg(index, width, height):
 def open_photo(photo):
     assert bpy.ops.blender_raw.open_photo(uid=photo.uid) == {'FINISHED'}
     assert bpy.context.window.scene == photo.scene
+    # 5.4 diagnostics only. This alpha replaced the shared Viewer ID with a
+    # per-scene runtime image and a separate Image Editor subtype.
+    for area in bpy.context.window.screen.areas:
+        if area.type == 'IMAGE_EDITOR':
+            area.ui_type = 'RENDER_VIEWER'
+            area.spaces.active.render_stage = 'COMPOSITOR'
+            area.spaces.active.render_display_compositor = 'ACTIVE_VIEWER'
     counts['photo_opens'] += 1
 
 
@@ -125,7 +132,7 @@ def test():
             scan = film_preview._result_image(film)
             if scan.session_uid == previous.get(index):
                 continue
-            viewer = compositor.viewer_image()
+            viewer = window.scene.viewer_image
             if not viewer.has_data or tuple(viewer.size) != dimensions[index]:
                 continue
             assert tuple(scan.size) == dimensions[index] and scan.has_data
@@ -149,7 +156,7 @@ def test():
 
 
 steps = test()
-deadline = time.monotonic() + 540
+deadline = time.monotonic() + 180
 
 
 def advance():
