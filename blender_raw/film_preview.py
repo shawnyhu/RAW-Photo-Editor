@@ -636,7 +636,7 @@ def _render_timeout(scene, draft):
     # On software Vulkan a 24 MP settled frame can outlive the old fixed
     # five-minute watchdog. Keep drafts bounded and cancellation immediate.
     pixels = scene.render.resolution_x * scene.render.resolution_y
-    return 300. if draft else min(1200., max(300., pixels / 32_000))
+    return 300. if draft else min(1200., max(300., pixels / 24_000))
 
 
 def _interactive(key, scene, node, scratch, direct, token, draft):

@@ -251,6 +251,7 @@ def _update(now, can_start):
             if _modal():
                 return viewport_tile.next_poll(.06)
             if preview_view.restore_views(scene, previous):
+                focus_cache.await_redraw(views)
                 _swap = None
                 return .09
             # A retained Film result may keep the old Viewer dimensions until

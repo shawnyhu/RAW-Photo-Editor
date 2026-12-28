@@ -26,6 +26,7 @@ _entries = OrderedDict()
 _overlay = None
 _handle = None
 _watch = None
+_waiting = None
 
 
 @dataclass
@@ -53,10 +54,16 @@ def dismiss():
 
 @persistent
 def clear(*_):
-    global _watch
+    global _watch, _waiting
     dismiss()
     _entries.clear()
-    _watch = None
+    _watch = _waiting = None
+
+
+def await_redraw(views):
+    """View2D still has the old offset immediately after restoring a zoom."""
+    global _waiting
+    _waiting = views[0].key if len(views) == 1 else None
 
 
 def _display(scene, space):
@@ -102,7 +109,14 @@ def follow(photo, views, now, token):
         _watch = None
         return
     view = views[0]
-    if not _watch or _watch[0] != view or _watch[1] is not token:
+    if view.key == _waiting:
+        return
+    # A new completed frame already passed the thumbnail delay. Take it
+    # on the first idle tick after View2D has drawn the restored position.
+    # A subsequent pan of that same frame needs its own quiet period.
+    if not _watch or _watch[1] is not token:
+        _watch = (view, token, now)
+    elif _watch[0] != view:
         _watch = (view, token, now + .7)
         return
     if now < _watch[2]:
@@ -152,7 +166,8 @@ def remember(scene, photo, stack, source, viewer):
             return
         window, area, region = viewers[0]
         view = preview_view._snapshot(window, area, region)
-        if (area.spaces.active.image != viewer or view.size != size or abs(view.zoom - 1.) > .0001
+        if (view.key == _waiting or adaptive_preview._swap or area.spaces.active.image != viewer
+                or view.size != size or abs(view.zoom - 1.) > .0001
                 or adaptive_preview.source_edge(photo) != max(view.size)
                 or not _display(scene, area.spaces.active)):
             return
@@ -317,6 +332,11 @@ def handoff_token(scene, photo, request):
 
 
 def _draw():
+    global _waiting
+    if (_waiting and bpy.context.area.as_pointer() == _waiting[3]
+            and bpy.context.scene.session_uid == _waiting[0]
+            and bpy.context.region.as_pointer() == _waiting[4]):
+        _waiting = None  # Only signal the scheduler. Never read pixels here.
     state = _overlay
     if not state or bpy.context.area.as_pointer() != state.crop.view.key[3]:
         return

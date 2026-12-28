@@ -94,6 +94,7 @@ if large:
         result = read_crop(*params)
         large_reads.append(round(monotonic()-start, 4))
         print('LARGE_READ', params[1], result.shape, result.nbytes, 's', large_reads[-1], flush=True)
+        print('LARGE_BOUNDS', params[2], flush=True)
         return result
 
     focus_cache._read_crop = track_read
@@ -750,6 +751,8 @@ def check(folder):
                     sample = block[y-16:y+16, x-16:x+16, 0].copy()
                     u, v = entry.origin
                     h, w = entry.pixels.shape[:2]
+                    assert u <= x-16 and x+16 <= u+w and v <= y-16 and y+16 <= v+h, (label, x, y, u, v, w, h)
+                    assert max(abs(np.array(entry.view.center) - frame[:2]) * (WIDTH, HEIGHT)) < 1., label
                     assert np.array_equal(entry.pixels, block[v:v+h, u:u+w]), label
                     del block, data
                 else:

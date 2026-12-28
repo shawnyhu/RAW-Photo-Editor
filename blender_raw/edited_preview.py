@@ -330,9 +330,8 @@ def _commit():
     photo = catalog.lookup_photo(scene, token[1])
     _settled = token
     if width * height > 12_000_000:
-        # Do not enlarge the Gallery thumbnail budget. The pin has its own
-        # eligibility, memory and duplicate-read checks before touching pixels.
-        focus_cache.remember(scene, photo, token[2], None, viewer)
+        # A full frame can complete before the Viewer restores zoom/pan.
+        # Only the idle scheduler may read it, after a matching redraw.
         return
     size, pixels = _read_small(viewer, width, height, scene, photo, token[2])
     # An empty Viewer can complete during a photo switch. Keep the last visible

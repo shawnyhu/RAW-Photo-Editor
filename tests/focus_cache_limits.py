@@ -86,6 +86,11 @@ def check():
             read.assert_not_called()
             assert not cache._entries
             available.return_value = 8 << 30
+            cache.await_redraw([view])
+            cache.remember(scene, photo, (), None, viewer)
+            read.assert_not_called()
+            assert not cache._entries
+            cache.clear()
             for _ in range(3):
                 cache.remember(scene, photo, (), None, viewer)
             read.assert_called_once()
