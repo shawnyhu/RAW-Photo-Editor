@@ -51,7 +51,13 @@ def _take_pan(slot):
     # drawing it. Do not spend the user's pan window loading that array
     # or uploading a texture. A hidden area must not block the full scan.
     first = slot.with_suffix('.npy')
-    until = time.monotonic() + _DRAW_LIMIT
+    # During the Reader composite Blender may take seconds to even
+    # submit next.json. Keep this idle worker available, without adding
+    # a second grace period once actual work reaches either inbox.
+    full = slot.parent / 'next.json'
+    detail = slot.parent / 'detail.json'
+    start = time.monotonic()
+    until = start + _DRAW_LIMIT
     drawn = False
     while slot.is_dir() and not request.is_file():
         now = time.monotonic()
@@ -59,8 +65,11 @@ def _take_pan(slot):
             drawn = True
             until = now + _PAN_WINDOW
         if now >= until:
-            break
-        time.sleep(.01)
+            if full.is_file() or detail.is_file() or now - start >= 15.:
+                break
+            time.sleep(.03)
+        else:
+            time.sleep(.01)
     try:
         slot.rmdir()
         return

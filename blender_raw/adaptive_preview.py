@@ -178,7 +178,7 @@ def _update(now, can_start):
         jobs.redraw()
     if preview_guard.busy():
         if _swap:
-            viewport_tile.load()
+            viewport_tile.during_composite()
         return .05 if _swap else .12
     photo = _visible()
     if not photo:

@@ -118,6 +118,7 @@ def handoff(folder):
     # At the deadline either the worker closes an empty slot or the parent
     # has moved a complete request into it. A later pan can't go missing.
     slot.mkdir()
+    (folder / 'next.json').touch()
     with patch.object(session, '_PAN_WINDOW', 0):
         assert session._take_pan(slot) is None
     assert not session.offer_pan(slot, first) and not slot.exists()
@@ -145,12 +146,17 @@ def acknowledge(folder):
     session = queue.film_session
     def tick(seconds):
         clock.now += seconds
-        if clock.now > 2:
+        if clock.now > 15.1:
             raise AssertionError("A hidden area blocked the full scan")
 
     clock.sleep.side_effect = tick
     clock.monotonic.side_effect = lambda: clock.now
-    for mode in ('late', 'hidden', 'cancel'):
+    for mode in ('late', 'hidden', 'cancel', 'busy', 'resume', 'lost'):
+        full = folder / 'next.json'
+        if mode in ('late', 'hidden'):
+            full.touch()
+        else:
+            full.unlink(missing_ok=True)
         detail = queue._Detail((), None, (), (200, 200), {}, {}, 1., preview_guard.detail_revision)
         detail.slot = slot
         slot.mkdir()
@@ -163,6 +169,14 @@ def acknowledge(folder):
 
         def step(delay):
             tick(delay)
+            if mode == 'resume' and clock.now >= 2.5:
+                full.touch()
+            if mode == 'busy' and clock.now >= 2.5:
+                detail.drawn = True
+                detail.size = (3600, 2400)
+                detail.demand = ((.7, .5), (320, 240))
+                queue.during_composite()
+                assert detail.pending and detail.warm_pan
             if mode == 'cancel':
                 queue.clear()
             if mode == 'late' and clock.now >= .56:
@@ -173,18 +187,38 @@ def acknowledge(folder):
                     assert session.offer_pan(slot, {'name': 'late'})
 
         clock.sleep.side_effect = step
-        with patch.object(session, 'time', clock):
+        with (patch.object(session, 'time', clock),
+              patch.object(jobs, '_start', side_effect=AssertionError('unexpected Blender child')),
+              patch.object(queue, '_current', side_effect=AssertionError('graph traversal'))):
             result = session._take_pan(slot)
-        if mode == 'late':
+        if mode == 'busy':
+            assert result['name'] == detail.pending.path.stem
+        elif mode == 'late':
             assert result == {'name': 'late'}
         else:
             assert result is None
-            if mode == 'hidden':
+            if mode == 'resume':
+                assert 2.5 <= clock.now < 2.55
+            elif mode == 'lost':
+                assert 15. <= clock.now < 15.05
+            elif mode == 'hidden':
                 assert 1. <= clock.now < 1.06
             else:
                 assert clock.now < .05
         queue.clear()
         assert not path.exists() and not slot.exists()
+    # The slot can expire just before a timer tick. The next idle
+    # poll still needs to see the unserved demand.
+    detail.slot = slot
+    detail.size = (3600, 2400)
+    demand = ((.7, .5), (320, 240))
+    detail.demand = demand
+    queue._detail = detail
+    with patch.object(jobs, '_start', side_effect=AssertionError('unexpected Blender child')):
+        queue.during_composite()
+    assert detail.demand == demand and not detail.pending and not detail.slot
+    queue.clear()
+    print('PASS busy pan without graph access, inbox resume, idle expiry and lost race')
     print('PASS first paint, delayed pan, hidden area deadline and switch before draw')
 
 

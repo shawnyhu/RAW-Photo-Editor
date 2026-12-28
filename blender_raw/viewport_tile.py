@@ -223,7 +223,7 @@ def _covers(box, target):
     return x <= l + margin and y <= b + margin and right >= r - margin and top >= t - margin
 
 
-def _pan(detail, now):
+def _pan(detail, now, *, warm_only=False):
     """Coalesce motion to the most recent visible rectangle, one request at a time."""
     if not detail.demand or detail.pending or now < detail.due or _retired:
         return
@@ -254,6 +254,11 @@ def _pan(detail, now):
             detail.pending = _Tile(tuple(plan['box']), slot.parent / (name + '.npy'))
             detail.warm_pan = True
             return
+    if warm_only:
+        # The worker closed its slot between paint and submit. Preserve
+        # the request until it is safe to revalidate the complete graph.
+        detail.demand = (center, span)
+        return
     # A later movement can arrive during a long native full-frame scan.
     # Only then start a second worker, subject to the same memory bounds.
     if detail.worker and detail.worker[0].poll() is not None:
@@ -341,6 +346,23 @@ def poll(scene, views):
     except Exception as exc:
         clear()
         print('Photo detail expired:', exc)
+
+
+def during_composite():
+    """Send only the visible rectangle to an already running detail worker."""
+    load()
+    detail = _detail
+    if (not detail or not detail.slot or not detail.demand or detail.pending
+            or bpy.app.is_job_running('RENDER')):
+        return
+    # load() checked the revision and export guard. Use only the captured
+    # recipe, immutable paths and geometry from the last matching draw.
+    # Never traverse the stack or launch a process during compositing.
+    try:
+        _pan(detail, time.monotonic(), warm_only=True)
+    except (ValueError, TypeError, OSError, RuntimeError) as exc:
+        clear()
+        print('Photo detail offer failed:', exc)
 
 
 def load():

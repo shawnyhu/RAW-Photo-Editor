@@ -262,17 +262,17 @@ def trace_pan(start):
                 mark('drawn/slot/demand/pending/busy', *sample)
                 previous = sample
 
-    def dispatch(state, now):
+    def dispatch(state, now, **options):
         if state.tiles and len(state.tiles) == 1 and state.demand and not state.pending:
             mark('pan timer', 'due_in_ms', round((state.due - now)*1000, 2),
                  'slot', bool(state.slot and state.slot.is_dir()))
-        pan(state, now)
+        pan(state, now, **options)
         if state.worker and state.pending and len(events) < 100 and not any(e[1]=='secondary' for e in events):
             mark('secondary')
 
     def offer(*args):
         accepted = offered(*args)
-        mark('offer', accepted)
+        mark('offer', accepted, 'busy', preview_guard.busy())
         return accepted
 
     def report():
