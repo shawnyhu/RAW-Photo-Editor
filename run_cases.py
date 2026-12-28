@@ -64,21 +64,15 @@ for version,archive in [('1.5.0-beta.19','release.zip')]:
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
-assert suite=='firstportrait'
+assert suite == "revisit"
 candidate,ref='1.5.0-beta.20','1.5.0-beta.19'
-order=[ref,candidate,candidate,ref, candidate,ref,ref,candidate]*2
-captures=[]
+order=[candidate, ref, ref, candidate, ref, candidate, candidate, ref]
 for i,version in enumerate(order):
-    tag=f'-portrait-cold{i}'
-    run('jpeg_workflow_render --installed --width 4242 --repeat 1 --icc --verify-float --resources --check-cleanup --portraits --trace-setup',profiles[version],tag,limit=450)
-    text=(out/('jpeg_workflow_render'+tag+'.log')).read_text(errors='replace')
-    record=json.loads(next(l for l in text.splitlines() if l.startswith('JPEG_WORKFLOW_RESULT ')).split(' ',1)[1])
-    assert record['version']==version
-    f=record['runs'][0]
-    assert f['memory_result'] and not f['empty_mask_skipped'] and f['scratch_exr']==0 and f['loaded_after']==0
-    assert 0<=f['film_setup_wait_s']<=f['film_seconds'] and f['metal_mode']==0
-    captures.append(f)
-for key in ('film_sha256','sha256','mask_sha256'):
-    assert len({r[key] for r in captures})==1
+    tag=f'-pinned-revisit{i}'
+    print('PROFILE', tag, version, flush=True)
+    run('adaptive_preview_ui',profiles[version],tag,ui=True)
+    text=(out/('adaptive_preview_ui'+tag+'.log')).read_text(errors='replace')
+    assert 'PASS 6 pinned Viewer keypresses with all six effects' in text
+    assert version!=candidate or not 'Python context internal state bug' in text
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
