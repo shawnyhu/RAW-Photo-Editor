@@ -22,6 +22,7 @@ ROOT_FILES = {
     "docs/benchmarks/1.5.0-beta.20-six-node.csv", "docs/benchmarks/1.5.0-beta.20-pan-trace.csv",
     "docs/benchmarks/1.5.0-beta.20-pinned.csv", "docs/benchmarks/1.5.0-beta.20-window-read.csv",
     "docs/benchmarks/1.5.0-beta.20-switch-trace.csv", "docs/benchmarks/1.5.0-beta.20-large.csv",
+    "docs/benchmarks/1.5.0-beta.20-portrait-startup.csv", "docs/benchmarks/1.5.0-beta.20-revisit.csv",
     "docs/benchmarks/1.5.0-beta.19-checks.csv", "docs/benchmarks/1.5.0-beta.19-preview.csv",
     "docs/benchmarks/1.5.0-beta.19-six-node.csv", "docs/benchmarks/1.5.0-beta.19-pan-trace.csv",
     "docs/benchmarks/1.5.0-beta.19-pinned.csv", "docs/benchmarks/1.5.0-beta.19-window-read.csv",

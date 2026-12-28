@@ -206,6 +206,58 @@ def check_pan_trace(records, checks):
         assert abs(submitted * 1000 - float(r['move_to_offer_ms'])) < .01
 
 
+def check_repeat(rows, installers, versions, os_version):
+    """Keep additional hosts separate from the paired main measurements."""
+    assert len({r['job'] for r in rows}) == len({r['platform'] for r in rows}) == 1
+    assert rows[0]['platform'].startswith(f'macOS-{os_version}.')
+    assert {int(r['process']) for r in rows} == set(range(1, len(versions) + 1))
+    for r in rows:
+        version = versions[int(r['process']) - 1]
+        assert r['version'] == version and r['installer_sha256'] == installers[version]
+        assert r['result'] == '0'
+        if version == '1.5.0-beta.20':
+            assert r['context_warning_lines'] == '0'
+
+
+def check_startup(rows, installers, old, new, main):
+    check_repeat(rows, installers, [old, new, new, old, new, old, old, new] * 2, 26)
+    assert len(rows) == 16
+    for r in rows:
+        assert r['test'] == f"jpeg_workflow_render-portrait-cold{int(r['process']) - 1}"
+        assert (r['width'], r['height'], r['film'], r['grain'], r['quality']) == (
+            '4242', '2828', 'fujifilm_eterna_250', 'Production', '95')
+        assert r['icc'] == r['memory_result'] == 'true' and r['empty_mask_skipped'] == 'false'
+        assert r['metal_mode'] == r['scratch_exr'] == r['loaded_after'] == '0'
+        assert 0 <= float(r['film_setup_wait_s']) <= float(r['film_seconds']) < float(r['seconds'])
+    first = [r for r in main if r['platform'] == rows[0]['platform']
+             and r['subject'] == 'portrait' and r['index'] == '1']
+    assert len(first) == 4
+    for key in ('film_sha256', 'mask_sha256', 'sha256'):
+        assert re.fullmatch('[0-9a-f]{64}', rows[0][key]) and len({r[key] for r in rows + first}) == 1
+    for version in (old, new):
+        samples = [r for r in rows if r['version'] == version]
+        print('macOS 26', version, 'cold portrait', len(samples),
+              {k: median(float(r[k]) for r in samples)
+               for k in ('seconds', 'retouch_mask', 'film_seconds', 'film_setup_wait_s')})
+
+
+def check_revisits(rows, installers, old, new):
+    check_repeat(rows, installers, [new, old, old, new, old, new, new, old], 15)
+    assert len(rows) == 48
+    for process in range(1, 9):
+        series = [r for r in rows if int(r['process']) == process]
+        assert [int(r['round']) for r in series] == list(range(1, 7))
+        for i, r in enumerate(series):
+            assert r['test'] == f'adaptive_preview_ui-pinned-revisit{process - 1}'
+            assert r['photo'] == ('red.jpg' if i % 2 else 'blue.jpg')
+            assert 0 < float(r['first_s']) <= float(r['aligned_s']) <= float(r['settled_s'])
+            assert 0 <= float(r['center_error_px']) < 1
+    for version in (old, new):
+        warm = [r for r in rows if r['version'] == version and int(r['round']) > 1]
+        print('macOS 15', version, 'extra revisits', len(warm),
+              'aligned_s', median(float(r['aligned_s']) for r in warm))
+
+
 def verify(candidate, archive=None):
     root = Path(__file__).resolve().parents[1] / 'docs' / 'benchmarks'
 
@@ -250,6 +302,9 @@ def verify(candidate, archive=None):
     if archive:
         assert hashlib.sha256(Path(archive).read_bytes()).hexdigest() == installers[candidate]
     baseline, = installers.keys() - {candidate}
+    if large_timing:
+        check_startup(read('portrait-startup'), installers, baseline, candidate, data['six-node'])
+        check_revisits(read('revisit'), installers, baseline, candidate)
     if 'support' in data:
         support = data['support']
         assert len(support) == 6 and len({r['job'] for r in support}) == 1
