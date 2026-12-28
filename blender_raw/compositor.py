@@ -1198,7 +1198,8 @@ def open_photo(context, photo, *, await_reader=False):
         viewer = None if deferred else viewer_image()
         # Assigning even the same Viewer resets Blender's native zoom to Fit.
         # Keep the current view until the selected Reader can verify the pin.
-        keep_view = switched and context.window_manager.blender_raw_keep_focus
+        # The focus setting only exists in an interactive Blender session.
+        keep_view = switched and not bpy.app.background and context.window_manager.blender_raw_keep_focus
         for area in window.screen.areas:
             if area.type == 'IMAGE_EDITOR' and viewer:
                 if not keep_view or area.spaces.active.image != viewer:

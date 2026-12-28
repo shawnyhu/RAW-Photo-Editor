@@ -16,6 +16,7 @@ Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
 Use --pinned-detail alone to check the first visible crop on the second photo.
+Use --pinned-paint alone to distinguish successive frames by stripe direction.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -39,7 +40,9 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
-assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain', '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse', '--early-zoom', '--pinned', '--pinned-detail'}
+assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
+                         '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
+                         '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -53,7 +56,8 @@ grain = pan_grain or '--grain-reference' in args
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
 pinned_detail = '--pinned-detail' in args
-pinned = '--pinned' in args or pinned_detail
+pinned_paint = '--pinned-paint' in args
+pinned = '--pinned' in args or pinned_detail or pinned_paint
 assert not pinned or len(args) == 2
 detail = '--detail' in args or pan_grain
 measure = detail or grain or '--reference' in args or '--charts' in args
@@ -66,30 +70,38 @@ assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
 
 
-def chart(path, blue):
+def chart(path, blue, *, pin=pinned_paint):
+    width, height = (1920, 1280) if pin else (WIDTH, HEIGHT)
     # A broad colored center survives film, Auto Level and all preview scales.
-    rgb = np.empty((HEIGHT, WIDTH, 3), np.uint8)
-    rgb[..., 0] = np.linspace(130, 255, WIDTH, dtype=np.uint8)
-    rgb[..., 1] = np.linspace(0, 160, HEIGHT, dtype=np.uint8)[:, None]
+    rgb = np.empty((height, width, 3), np.uint8)
+    rgb[..., 0] = np.linspace(130, 255, width, dtype=np.uint8)
+    rgb[..., 1] = np.linspace(0, 160, height, dtype=np.uint8)[:, None]
     rgb[..., 2] = 40
-    if (measure and not blue) or (pinned_detail and blue):
+    if pin:
+        # Horizontal on red, vertical on blue. Do not count the departing
+        # photograph just because the old view is already sharp and at 1:1.
+        x = np.arange(int(width*.52), int(width*.68))
+        y = np.arange(int(height*.52), int(height*.70))
+        stripes = np.where((x if blue else y[:, None]) % 4 < 2, 25, 230)
+        rgb[y[0]:y[-1]+1, x[0]:x[-1]+1] = stripes[..., None]
+    elif (measure and not blue) or (pinned_detail and blue):
         # Two-pixel line pairs around the panned inspection point. The 1:1
         # framebuffer must resolve them before we report a visible detail.
-        x = np.arange(int(WIDTH*.52), int(WIDTH*.68))
-        rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
+        x = np.arange(int(width*.52), int(width*.68))
+        rgb[int(height*.52):int(height*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
         if grain:
             if oriented:
                 # The screen recorder must tell a newly resolved pan from
                 # the original target returning after a temporary overlay.
-                y = np.arange(int(HEIGHT*.52), int(HEIGHT*.70))
-                rgb[y, int(WIDTH*.18):int(WIDTH*.45), :] = np.where(y % 4 < 2, 25, 230)[:, None, None]
+                y = np.arange(int(height*.52), int(height*.70))
+                rgb[y, int(width*.18):int(width*.45), :] = np.where(y % 4 < 2, 25, 230)[:, None, None]
             else:
-                x = np.arange(int(WIDTH*.18), int(WIDTH*.45))
-                rgb[int(HEIGHT*.52):int(HEIGHT*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
+                x = np.arange(int(width*.18), int(width*.45))
+                rgb[int(height*.52):int(height*.70), x, :] = np.where(x % 4 < 2, 25, 230)[:, None]
     if blue:
         rgb = rgb[..., ::-1].copy()
     with closing(oiio.ImageOutput.create(str(path))) as output:
-        assert output.open(str(path), oiio.ImageSpec(WIDTH, HEIGHT, 3, oiio.UINT8))
+        assert output.open(str(path), oiio.ImageSpec(width, height, 3, oiio.UINT8))
         assert output.write_image(rgb)
 
 
@@ -236,6 +248,27 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             print(f'{stage} settled +{monotonic()-start:.3f}s {size} view {frame} RGBA {rgba}', flush=True)
             return frame
     raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
+
+
+def correct_stripes(red, vertical):
+    dx = float(np.mean(abs(red[:, 2:] - red[:, :-2])))
+    dy = float(np.mean(abs(red[2:, :] - red[:-2, :])))
+    along, across = (dy, dx) if vertical else (dx, dy)
+    return along < .08 and across > .16
+
+
+def observe_switch(start, area, scene_id, focus, vertical, readings):
+    import gpu
+    if readings or bpy.context.area != area or bpy.context.scene.session_uid != scene_id:
+        return
+    region = bpy.context.region
+    frame = view(region)
+    if abs(frame[2] - WIDTH) > 2 or max(abs(frame[:2] - focus[:2]) * frame[2:]) >= 1.:
+        return
+    pixels = gpu.state.active_framebuffer_get().read_color(
+        region.width//2-16, region.height//2-16, 32, 32, 4, 0, 'FLOAT')
+    if correct_stripes(np.array(pixels, dtype=np.float32).reshape(32, 32, 4)[..., 0], vertical):
+        readings.append(monotonic() - start)
 
 
 def observe_detail(start, area, readings, target=None):
@@ -502,24 +535,38 @@ def check(folder):
             target = red if i % 2 else blue
             key = 'LEFT_ARROW' if i % 2 else 'RIGHT_ARROW'
             start = monotonic()
-            for value in ('PRESS', 'RELEASE'):
-                window.event_simulate(type=key, value=value, **point)
-            while window.scene != target.scene:
-                assert monotonic() - start < 10, 'Arrow did not select the next photo'
-                yield
-            assert frames == [p.scene.frame_current for p in (red, blue)]
-            label = f'{"pinned" if pinned else "browse"} {i+1} {target.name}'
             probe = None
-            if pinned_detail and i == 0:
+            if pinned_paint:
                 readings = []
                 probe = bpy.types.SpaceImageEditor.draw_handler_add(
-                    observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
+                    observe_switch, (start, area, target.scene.session_uid, reference, target == blue, readings),
+                    'WINDOW', 'POST_PIXEL')
             try:
+                for value in ('PRESS', 'RELEASE'):
+                    window.event_simulate(type=key, value=value, **point)
+                while window.scene != target.scene:
+                    assert monotonic() - start < 10, 'Arrow did not select the next photo'
+                    yield
+                assert frames == [p.scene.frame_current for p in (red, blue)]
+                label = f'{"pinned" if pinned else "browse"} {i+1} {target.name}'
+                if pinned_detail and i == 0:
+                    readings = []
+                    probe = bpy.types.SpaceImageEditor.draw_handler_add(
+                        observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
                 frame = yield from wait_frame(area, region, target, label, start, full=pinned,
                                               focus=reference if pinned else None)
             finally:
                 if probe is not None:
                     bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+            if pinned_paint:
+                # Native Viewer content may not share the overlay framebuffer.
+                # Always validate the final stripes. Never invent a draw time.
+                x, y = map(round, frame[:2] * (WIDTH, HEIGHT))
+                pixels = area.spaces.active.image.pixels
+                sample = np.array([pixels[4*(j*WIDTH+x-16):4*(j*WIDTH+x+16)][::4] for j in range(y-16, y+16)])
+                assert correct_stripes(sample, target == blue), label
+                print('PINNED_PAINT', i+1, target.name, 'draw_s',
+                      round(readings[0], 4) if readings else 'unobserved', flush=True)
             if pinned_detail and i == 0:
                 # Only the target photo has line pairs. A stale source or a
                 # matching canvas with the old pixels must never qualify.
@@ -686,6 +733,10 @@ if '--charts' in args:
     marker.mkdir()
     chart(marker / 'red.jpg', False)
     chart(marker / 'blue.jpg', True)
+    if oriented:
+        (marker / 'pinned').mkdir()
+        chart(marker / 'pinned' / 'red.jpg', False, pin=True)
+        chart(marker / 'pinned' / 'blue.jpg', True, pin=True)
     print('Saved comparison photos to', marker, flush=True)
 else:
     scratch = TemporaryDirectory(prefix='photo-preview-ui-')
