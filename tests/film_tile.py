@@ -99,6 +99,54 @@ def policy():
     print('PASS ROI guards, feather, pan reuse, DIR support and compensation', flush=True)
 
 
+def window_reads(folder):
+    # Probe extreme widths without allocating full-width panoramic images.
+    for width, channels, compression, step in (
+        (4095, 3, 'zip', 128), (4096, 3, 'zip:1', 256), (7008, 3, 'zip', 240),
+        (7008, 4, 'zip', 176), (7008, 4, 'zips', 128), (7008, 4, 'none', 128),
+        (81920, 4, 'zip', 16), (81921, 4, 'zip', 15), (1310720, 4, 'zip', 1),
+    ):
+        spec = oiio.ImageSpec(width, 621, channels, oiio.FLOAT)
+        spec.attribute('compression', compression)
+        spec.y = -67
+        for offset in (0, 1, 15, 17):
+            intervals = list(film_backend._window_strips(spec, spec.y+offset, 600))
+            assert intervals[1][1] - intervals[1][0] == step
+            end = 0
+            for a, b in intervals:
+                assert a == end < b and (b-a) * width * channels * 4 <= 20 << 20
+                if b < 600 and step >= 16 and compression in {'zip', 'zip:1'}:
+                    assert (offset + b) % 16 == 0
+                end = b
+            assert end == 600
+    with np.testing.assert_raises(ValueError):
+        list(film_backend._window_strips(oiio.ImageSpec(1310721, 1, 4, oiio.FLOAT), 0, 1))
+
+    path = str(folder / 'strips.exr')
+    for width, channels, compression in ((4096, 3, 'zip:1'), (273, 4, 'zip'), (253, 4, 'none')):
+        height = 357
+        spec = oiio.ImageSpec(width, height, channels, oiio.FLOAT)
+        spec.attribute('compression', compression)
+        spec.x = spec.full_x = -19
+        spec.y = spec.full_y = -57
+        data = np.random.default_rng(18).random((height, width, channels), dtype=np.float32)
+        data[::3, :, 0] = -0.
+        data[::5, :, 2] = 10.
+        with closing(oiio.ImageOutput.create(path)) as writer:
+            assert writer.open(path, spec)
+            assert writer.write_image(data)
+        with closing(oiio.ImageInput.open(path)) as reader:
+            actual = reader.spec()
+            assert (actual.x, actual.y) == (spec.x, spec.y)
+            for bottom, top in ((0, height-11), (13, height), (79, 80)):
+                tile = dict(size=(width, height), padded=(33, bottom, 217, top))
+                result = film_backend._read_window(reader, actual, tile)
+                expected = data[height-top:height-bottom, 33:217]
+                np.testing.assert_array_equal(result.view('u4'), expected.view('u4'))
+        del data
+    print('PASS bounded ZIP scanlines, negative EXR origin, RGB and RGBA float32 bits', flush=True)
+
+
 def chart(path, size, channels):
     width, height = size
     pixels = np.empty((height, width, channels), np.float32)
@@ -243,6 +291,7 @@ def mock_render(pixels, **recipe):
 
 policy()
 with TemporaryDirectory() as scratch:
+    window_reads(Path(scratch))
     with patch.object(engine, 'render_rgba', new=mock_render):
         compare(Path(scratch), native=False)
     if '--real-film' in sys.argv:

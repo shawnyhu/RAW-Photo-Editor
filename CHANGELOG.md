@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0-beta.18 — 2026-12-28
+
+- Restore pinned focus as soon as the selected photo finishes compositing. Keep the current framing when a cached photo already matches it, avoiding repeated zoom and pan adjustments.
+- Align local Film Simulation reads to ZIP compression blocks. Read larger batches on wide photos, with a 20 MiB limit per temporary row buffer.
+
 ## 1.5.0-beta.17 — 2026-12-28
 
 - Press **Z** over a detail in the photo Viewer to center it at **1:1**. Press **Z** again to fit the photo. Existing Image Editor Z assignments take priority. Double-click still works.

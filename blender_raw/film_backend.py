@@ -50,6 +50,27 @@ def _opaque_image(pixels):
             bpy.data.images.remove(image)
 
 
+def _window_strips(spec, first, count):
+    """Yield local row intervals, limiting each full-width float32 read to 20 MiB."""
+    capacity = (20 << 20) // (spec.width * spec.nchannels * 4)
+    if not capacity:
+        # Even a single scanline would exceed the optional preview budget.
+        raise ValueError("Film preview scanline exceeds the temporary buffer limit")
+    compression = spec.get_string_attribute('compression').partition(':')[0].lower()
+    zipped = compression == 'zip'
+    rows = min(capacity, 256 if zipped and spec.width >= 4096 else 128)
+    start = 0
+    while start < count:
+        stop = min(start + rows, count)
+        # ZIP chunks start at the data window's first row, even for negative
+        # origins. Avoid inflating a shared chunk twice between reads. ZIPS
+        # compresses a single row. Very wide panoramas may need sub-chunk reads.
+        if zipped and rows >= 16 and stop < count:
+            stop -= (first + stop - spec.y) % 16
+        yield start, stop
+        start = stop
+
+
 def _read_window(reader, spec, tile):
     """Read a padded, bottom-origin rectangle from a top-down Developer EXR."""
     left, bottom, right, top = tile['padded']
@@ -60,8 +81,7 @@ def _read_window(reader, spec, tile):
     # and limit the temporary full-width strip even for panoramic photographs.
     pixels = np.empty((top-bottom, right-left, spec.nchannels), dtype=np.float32)
     first = spec.y + spec.height - top
-    for start in range(0, len(pixels), 128):
-        stop = min(start + 128, len(pixels))
+    for start, stop in _window_strips(spec, first, len(pixels)):
         rows = reader.read_scanlines(0, 0, first + start, first + stop, spec.z, 0, spec.nchannels, oiio.FLOAT)
         if rows is None:
             raise OSError(reader.geterror())

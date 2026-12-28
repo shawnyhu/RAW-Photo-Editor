@@ -1196,9 +1196,13 @@ def open_photo(context, photo, *, await_reader=False):
                     area.spaces.active.image = None
         window.scene = scene
         viewer = None if deferred else viewer_image()
+        # Assigning even the same Viewer resets Blender's native zoom to Fit.
+        # Keep the current view until the selected Reader can verify the pin.
+        keep_view = switched and context.window_manager.blender_raw_keep_focus
         for area in window.screen.areas:
             if area.type == 'IMAGE_EDITOR' and viewer:
-                area.spaces.active.image = viewer
+                if not keep_view or area.spaces.active.image != viewer:
+                    area.spaces.active.image = viewer
                 viewer.use_view_as_render = True
             elif area.type == 'NODE_EDITOR' and area.ui_type == 'CompositorNodeTree':
                 area.spaces.active.pin = False

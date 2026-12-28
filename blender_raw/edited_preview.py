@@ -83,9 +83,16 @@ def awaiting_viewer(context):
     return bool(entry and entry[0] == context.screen.session_uid and context.area.as_pointer() in entry[1])
 
 
-def _schedule_fit():
-    if _fit_requests and not bpy.app.timers.is_registered(_fit_views):
-        bpy.app.timers.register(_fit_views, first_interval=.05)
+def _schedule_fit(*, ready=False):
+    if not _fit_requests:
+        return
+    if bpy.app.timers.is_registered(_fit_views):
+        if not ready:
+            return
+        # A completed pinned frame should not wait out the 150 ms retry
+        # for a busy compositor. Keep all image operators on the UI timer.
+        bpy.app.timers.unregister(_fit_views)
+    bpy.app.timers.register(_fit_views, first_interval=0. if ready else .05)
 
 
 def _resume(key, window=None):
@@ -119,7 +126,10 @@ def _fit_views():
     windows = {w.as_pointer(): w for w in bpy.context.window_manager.windows}
     busy = bpy.app.is_job_running("COMPOSITE")
     retry = False
-    for key, request in list(_fit_requests.items()):
+    finishing = False
+    # Finish other windows first. While a second Viewer of the same scene
+    # still awaits Fit, adaptive_preview._visible() cannot restore the pin.
+    for key, request in sorted(_fit_requests.items(), key=lambda item: item[1].focus is not None):
         window = windows.get(key)
         if not request.matches(window):
             if key in _deferred:
@@ -144,6 +154,9 @@ def _fit_views():
             continue
         if photo.status != 'Ready' or not photo.image or busy:
             retry |= busy or jobs.developing(uid)
+            if (busy and request.focus and request.decode_key and request.decode_key == photo.decode_key
+                    and time.monotonic() < request.fallback):
+                finishing = True
             continue
         size = tuple(viewers[0].spaces.active.image.size)
         # Until the new image arrives, Blender can still expose the previous
@@ -177,11 +190,13 @@ def _fit_views():
             if region:
                 with bpy.context.temp_override(window=window, area=area, region=region):
                     if bpy.ops.image.view_all.poll():
-                        fitted = bpy.ops.image.view_all(fit_view=True)
-                        if (focus and 'FINISHED' in fitted
-                                and preview_view.restore_focus(bpy.context, photo, focus)):
+                        if focus and preview_view.restore_focus(bpy.context, photo, focus):
                             from . import adaptive_preview
                             adaptive_preview.request_actual_pixels(photo)
+                        else:
+                            bpy.ops.image.view_all(fit_view=True)
+    if finishing:
+        return .02
     return .15 if retry else None
 
 
@@ -218,13 +233,17 @@ def _post(scene, *_):
         return
     token = _signature(scene)
     if _fit_requests:
+        matched = ready = False
         for request in tuple(_fit_requests.values()):
             if request.scene_id == scene.session_uid and request.uid == uid:
+                matched = True
                 if token:
                     request.decode_key = token[-1]
                     if not request.fallback:
                         request.fallback = time.monotonic() + .75
-                _schedule_fit()
+                    ready |= request.focus is not None
+        if matched:
+            _schedule_fit(ready=ready)
     if token:
         _finished = token
         if not bpy.app.timers.is_registered(_commit):

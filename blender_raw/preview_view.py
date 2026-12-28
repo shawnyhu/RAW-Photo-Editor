@@ -192,7 +192,7 @@ def _focus_offset(context, point, center, size, zoom):
 
 
 def restore_focus(context, photo, focus):
-    """Called immediately after Fit, before View2D knows the new image's size."""
+    """Keep an aligned view intact, or establish a known origin before panning."""
     from . import adaptive_preview, viewer_background
     space = context.space_data
     if (not focus.matches(context) or not viewer_background.is_viewer(context) or space.show_repeat
@@ -202,6 +202,18 @@ def restore_focus(context, photo, focus):
     if size != tuple(photo.image.size) or not _same_aspect(focus.size, size) or not _source_canvas(photo):
         return False
     zoom = adaptive_preview.source_edge(photo) / max(size)
+    if not zoom:
+        return False
+    if (size == focus.size and isclose(space.zoom_percentage, 100. * zoom, abs_tol=.001)
+            and all(isclose(axis, zoom, rel_tol=1e-4) for axis in space.zoom)):
+        # Reopening an identically sized cached Reader can preserve both
+        # native offsets. A Fit/Pan cycle would introduce rounding drift.
+        view = _snapshot(context.window, context.area, context.region)
+        delta = _focus_offset(context, focus.point, view.center, size, zoom)
+        if max(abs(value) for value in delta) * zoom < .01:
+            return True
+    if 'FINISHED' not in bpy.ops.image.view_all(fit_view=True):
+        return False
     # Blender's Fit centers a texel. Starting from exactly (.5, .5) adds
     # half a proxy pixel on each arrow, magnified again during refinement.
     fitted = tuple(.5 + .5 / n for n in size)
