@@ -168,6 +168,8 @@ def _snapshot_group(source, copies, *, cache_images=()):
     finally:
         _copying_tree.reset(token)
     copies[source] = tree
+    from . import native_preview
+    native_preview.restore_tree(tree)
     tree.use_fake_user = False
     # Every copied effect has an independent instance identity. Tree tags are
     # deliberately retained so the native editor recognises the effect type.

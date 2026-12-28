@@ -28,6 +28,7 @@ class PreviewJob:
     draft: bool = False
     input_token: str = ''
     waiting_mask: tuple = ()
+    timeout: float = 300.
 
     @property
     def done(self):
@@ -197,15 +198,27 @@ def live_preview_changed(node):
             _job.cancel()
 
 
-def _values(owner, skip=()):
-    """Capture editable scalar/array settings (including socket defaults)."""
-    values = []
+def _value_fields(owner, skip):
     for prop in owner.bl_rna.properties:
         name = prop.identifier
         if prop.is_readonly or name in skip or prop.type not in {"BOOLEAN", "INT", "FLOAT", "STRING", "ENUM"}:
             continue
+        yield name, getattr(prop, "is_array", False)
+
+
+def _values(owner, skip=(), *, field_cache=None):
+    """Capture editable settings. Only share field names and shapes within one snapshot."""
+    if field_cache is None:
+        fields = _value_fields(owner, skip)
+    else:
+        key = type(owner), frozenset(skip)
+        fields = field_cache.get(key)
+        if fields is None:
+            fields = field_cache[key] = tuple(_value_fields(owner, skip))
+    values = []
+    for name, is_array in fields:
         value = getattr(owner, name)
-        if getattr(prop, "is_array", False):
+        if is_array:
             value = tuple(value)
         elif isinstance(value, set):
             value = tuple(sorted(value))
@@ -222,7 +235,8 @@ _TRACKED_NODE_DATA = {p.identifier for p in bpy.types.Node.bl_rna.properties} | 
 
 def _signature(node, scene, parents=(), *, inputs_only=False):
     """Track the connected branch without signing a node's own cached result."""
-    from . import compositor, film_node
+    from . import compositor, film_node, native_preview
+    node = native_preview.control(node)
     visited = set()
     missing_raw = False
     reusable = True
@@ -357,8 +371,9 @@ def _signature(node, scene, parents=(), *, inputs_only=False):
     def visit_socket(socket, path, effect):
         links = film_bake.active_input_links(socket)
         for link in links:
-            state.append((socket.identifier, link.from_node.name, link.from_socket.identifier))
-            visit(link.from_node, path, link.from_socket, effect)
+            output = native_preview.control_socket(link.from_socket)
+            state.append((socket.identifier, output.node.name, output.identifier))
+            visit(output.node, path, output, effect)
         if not links and hasattr(socket, "default_value"):
             state.append(_values(socket))
 
@@ -475,7 +490,7 @@ def _animated_exposures(tree, films):
 @persistent
 def migrate_exposure_caches(*_args):
     """Discard scans baked with the old Film/Print Exposure controls, including their consumers."""
-    from . import film_bake, film_node
+    from . import film_bake, film_node, native_preview
     trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == 'CompositorNodeTree']
     film_by_tree = {tree: [n for n in tree.nodes if n.bl_idname in film_node.FILM_TYPES] for tree in trees}
     film_nodes = [node for group in film_by_tree.values() for node in group]
@@ -491,7 +506,7 @@ def migrate_exposure_caches(*_args):
     parents = defaultdict(list)
     for tree in trees:
         for group in tree.nodes:
-            if group.bl_idname == 'CompositorNodeGroup' and group.node_tree:
+            if group.bl_idname == 'CompositorNodeGroup' and group.node_tree and not native_preview.is_proxy(group):
                 parents[group.node_tree].append(group)
 
     def instance_paths(tree):
@@ -617,6 +632,13 @@ def warm_session():
     return _session
 
 
+def _render_timeout(scene, draft):
+    # On software Vulkan a 24 MP settled frame can outlive the old fixed
+    # five-minute watchdog. Keep drafts bounded and cancellation immediate.
+    pixels = scene.render.resolution_x * scene.render.resolution_y
+    return 300. if draft else min(1200., max(300., pixels / 32_000))
+
+
 def _interactive(key, scene, node, scratch, direct, token, draft):
     folder = Path(scratch.name)
     warm_session()
@@ -629,7 +651,7 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
     film_session.publish(_session.folder / 'next.json', request)
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
-                      interactive=True, draft=draft, input_token=token)
+                      interactive=True, draft=draft, input_token=token, timeout=_render_timeout(scene, draft))
 
 
 def _start(key, scene, node, *, draft=False):
@@ -775,14 +797,14 @@ def _optional_mask(node):
 
 def _defer_mask(scene, node, parents):
     """A pristine, inactive photo card has no need for a detector until first use."""
-    from . import native_effects, retouch_editor, viewport_tile
+    from . import native_effects, native_preview, retouch_editor, viewport_tile
     if (bpy.app.background or parents or not scene.get('blenderraw_photo_id') or scene.animation_data
             or node.selection != 'AUTO' or not _optional_mask(node) or retouch_editor.editing(node)):
         return False
     root = node.id_data
     active = scene.compositor_effects.active
     if ((active and active.node_group == root) or root.get(native_effects.KIND_TAG) != retouch_node.TYPE
-            or not node.get(native_effects.PRIMARY_NODE_TAG) or len(root.nodes) != 3
+            or not node.get(native_effects.PRIMARY_NODE_TAG) or not native_preview.simple(node)
             or root.animation_data or not node.node_tree or node.node_tree.animation_data
             or any(area.type == 'NODE_EDITOR' and area.spaces.active.edit_tree == root
                    for window in bpy.context.window_manager.windows if window.screen for area in window.screen.areas)):
@@ -857,7 +879,8 @@ def _poll_job(job, active, now):
         if job.key not in _seen or (not job.interactive and (
                 job.signature != _seen.get(job.key) or job.key in _pending)):
             job.cancel()
-        elif job.interactive and now - _session.last > 300 and job.process.poll() is None:
+        elif (job.interactive and now - _session.last > job.timeout
+              and job.process.poll() is None and not job.done.is_file()):
             job.process.kill()
     if job.process.poll() is None and not (job.interactive and job.done.is_file()):
         return job

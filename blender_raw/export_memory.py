@@ -5,7 +5,7 @@ from pathlib import Path
 
 import bpy
 
-from . import catalog, compositor, native_effects, scene_pipeline
+from . import catalog, compositor, native_effects, native_preview, scene_pipeline
 
 
 class _PhotoSource(bpy.types.RenderEngine):
@@ -29,7 +29,7 @@ def _independent_reader(scene):
             or scene_pipeline.first_input(first.node_group) is not None):
         return False
     output = scene_pipeline.output_socket(first.node_group)
-    if not output or not any(link.is_valid and not link.is_muted and link.from_node == reader
+    if not output or not any(link.is_valid and not link.is_muted and link.from_node == native_preview.output(reader)
                              for link in output.links):
         return False
     # A custom graph can consult render passes even when its main output

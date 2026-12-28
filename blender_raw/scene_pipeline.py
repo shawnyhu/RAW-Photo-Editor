@@ -18,21 +18,28 @@ def photo_trees(photo):
 
 def node_instances(scene, node_type=None, mode='PREVIEW'):
     """Yield (effect, node, outer group nodes), preserving each executable instance."""
+    from . import native_preview
+
     def visit(effect, tree, parents, ancestors):
         if tree in ancestors:
             return
         for node in tree.nodes:
             if mode != 'ALL' and node.mute:
                 continue
-            if node_type is None or node.bl_idname == node_type:
+            kind = node.bl_idname
+            if kind == 'CompositorNodeGroup' and native_preview.is_proxy(node):
+                continue  # The control card represents this same executable instance.
+            if node_type is None or kind == node_type:
                 yield effect, node, parents
-            if node.bl_idname == 'CompositorNodeGroup' and node.node_tree:
+            if kind == 'CompositorNodeGroup' and node.node_tree:
                 yield from visit(effect, node.node_tree, (*parents, node), (*ancestors, tree))
     for effect in effects(scene, mode):
         yield from visit(effect, effect.node_group, (), ())
 
 
 def instance_for_node(scene, node, mode='ALL'):
+    from . import native_preview
+    node = native_preview.control(node)
     found = [(effect, parents) for effect, candidate, parents in node_instances(scene, mode=mode)
              if candidate == node]
     if len(found) > 1:
@@ -76,7 +83,7 @@ def _links(socket):
 
 def upstream(scene, inputs=None, *, effect=None, parents=(), mode='PREVIEW'):
     """Yield dependencies before consumers, crossing group and native effect inputs."""
-    from . import compositor, film_node
+    from . import compositor, film_node, native_preview
     enabled = effects(scene, mode)
     if inputs is None:
         if not enabled:
@@ -92,6 +99,7 @@ def upstream(scene, inputs=None, *, effect=None, parents=(), mode='PREVIEW'):
                 yield from visit(link.from_socket, current, path)
 
     def visit(output, current, path):
+        output = native_preview.control_socket(output)
         token = (current.as_pointer() if current else 0, output.as_pointer(),
                  tuple(group.as_pointer() for group in path))
         if token in seen:
@@ -137,6 +145,7 @@ def upstream(scene, inputs=None, *, effect=None, parents=(), mode='PREVIEW'):
 
 def source_socket(scene, socket, *, effect, parents=(), mode='PREVIEW', require_type=None):
     """Resolve the preceding processing output through transparent group boundaries."""
+    from . import native_preview
     seen = set()
 
     def from_input(value, current, path):
@@ -146,6 +155,7 @@ def source_socket(scene, socket, *, effect, parents=(), mode='PREVIEW', require_
         return resolve(links[0].from_socket, current, path) if links else (None, None, ())
 
     def resolve(output, current, path):
+        output = native_preview.control_socket(output)
         if require_type and output.type != require_type:
             return None, None, ()
         token = (current.as_pointer() if current else 0, output.as_pointer(), tuple(n.as_pointer() for n in path))
@@ -206,10 +216,10 @@ def constant_input(scene, socket, *, effect, parents=(), mode='PREVIEW'):
 
 
 def _freeze(value):
+    if value is None or isinstance(value, (float, int, str)):
+        return value
     if isinstance(value, bpy.types.ID):
         return value.bl_rna.identifier, value.name_full, value.session_uid
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
     try:
         return tuple(_freeze(item) for item in value)
     except TypeError:
@@ -218,38 +228,70 @@ def _freeze(value):
 
 def stack_signature(scene, mode='PREVIEW'):
     """A read-only snapshot for edited thumbnails, including completed film pixels."""
-    from . import film_preview
+    from . import film_preview, native_preview
     state = [scene.session_uid, scene.frame_current_final, scene.render.resolution_x,
              scene.render.resolution_y, scene.render.resolution_percentage,
              bpy.data.colorspace.working_space, film_preview._values(scene.view_settings),
              film_preview._values(scene.display_settings)]
-    for effect in effects(scene, mode):
+    active = effects(scene, mode)
+    for effect in active:
         state.append((effect.name, effect.node_group.session_uid,
                       tuple((item.identifier, _freeze(effect_input(effect, item.identifier)))
                             for item in effect.node_group.interface.items_tree
                             if item.item_type == 'SOCKET' and item.in_out == 'INPUT')))
     seen = set()
+    # The standard six effects contain over 100 Math nodes. Discover each
+    # RNA type once per traversal, but read every instance and socket anew.
+    field_cache = {}
+    files = {}
+    decoration = frozenset(film_preview._DECORATION)
+    image_skip = decoration | {'layer', 'view'}
+    missing = object()
 
     def visit(tree):
         if tree in seen:
             return
         seen.add(tree)
-        state.append((tree.session_uid, tuple((link.from_node.name, link.from_socket.identifier,
-                      link.to_node.name, link.to_socket.identifier, link.is_muted, link.is_valid) for link in tree.links)))
+        # A verified native group mirrors the same card and all its inputs.
+        # Keep the logical output edge. Any hand-edited group is signed in full.
+        proxy = card = None
+        if len(tree.nodes) == 4:
+            for group in tree.nodes:
+                if group.bl_idname == 'CompositorNodeGroup':
+                    control = native_preview.control(group)
+                    if control != group:
+                        proxy, card = group, control
+                        break
+        links = []
+        for link in tree.links:
+            if proxy and link.to_node == proxy:
+                continue
+            source = card if proxy and link.from_node == proxy else link.from_node
+            links.append((source.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier,
+                          link.is_muted, link.is_valid))
+        state.append((tree.session_uid, tuple(links)))
         for node in tree.nodes:
-            skip = film_preview._DECORATION | {'layer', 'view'} if node.bl_idname == 'CompositorNodeImage' else film_preview._DECORATION
-            state.append((node.name, node.bl_idname, film_preview._values(node, skip)))
-            state.extend((s.identifier, _freeze(s.default_value)) for s in (*node.inputs, *node.outputs)
-                         if hasattr(s, 'default_value'))
+            if proxy and node == proxy:
+                continue
+            kind = node.bl_idname
+            skip = image_skip if kind == 'CompositorNodeImage' else decoration
+            state.append((node.name, kind, film_preview._values(node, skip, field_cache=field_cache)))
+            for socket in (*node.inputs, *node.outputs):
+                value = getattr(socket, 'default_value', missing)
+                if value is not missing:
+                    state.append((socket.identifier, _freeze(value)))
             image = getattr(node, 'image', None)
             if image:
-                path = Path(bpy.path.abspath(image.filepath, library=image.library)) if image.filepath else None
-                try:
-                    stat = path.stat() if path else None
-                except OSError:
-                    stat = None
-                state.append((image.session_uid, image.get('photo_editor_decode_cache'), image.is_dirty,
-                              (stat.st_mtime_ns, stat.st_size) if stat else None))
+                # Reader and both Developer branches often reference one EXR.
+                # Share only its file metadata, never the Image's live state.
+                path = bpy.path.abspath(image.filepath, library=image.library) if image.filepath else None
+                if path and path not in files:
+                    try:
+                        stat = Path(path).stat()
+                        files[path] = stat.st_mtime_ns, stat.st_size
+                    except OSError:
+                        files[path] = None
+                state.append((image.session_uid, image.get('photo_editor_decode_cache'), image.is_dirty, files.get(path)))
             mapping = getattr(node, 'mapping', None)
             if mapping and hasattr(mapping, 'curves'):
                 state.append(tuple(tuple((tuple(p.location), p.handle_type) for p in c.points) for c in mapping.curves))
@@ -259,6 +301,7 @@ def stack_signature(scene, mode='PREVIEW'):
             child = getattr(node, 'node_tree', None)
             if child:
                 visit(child)
-    for effect in effects(scene, mode):
+    for effect in active:
         visit(effect.node_group)
+    del visit  # Release the recursive closure and its RNA references immediately.
     return tuple(state)

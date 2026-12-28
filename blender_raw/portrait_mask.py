@@ -14,6 +14,9 @@ else:  # Direct RAW preview in Blender's standalone Python worker.
 
 
 _MODELS = Path(__file__).with_name('vendor') / 'portrait'
+_DETECTOR = 'face_detection_yunet_2026may.onnx'
+_LANDMARK = 'face_mesh.onnx'
+_SEGMENTER = 'selfie.onnx'
 _MAX_SIDE = 2048
 
 
@@ -31,11 +34,36 @@ def _session(name):
     return ort.InferenceSession(str(_MODELS / name), sess_options=options, providers=['CPUExecutionProvider'])
 
 
+def prepare_sessions():
+    """Start cold CPU model setup in a serial export worker. Join before inference."""
+    from threading import Thread
+    models = (_DETECTOR, _LANDMARK, _SEGMENTER)
+    if _session.cache_info().currsize == len(models):
+        return None
+
+    def initialize():
+        # No Blender calls, image buffers or inference on the setup thread.
+        try:
+            for name in models:
+                _session(name)
+        except Exception:
+            # Failures are not cached. The ordinary call in _analyze will retry
+            # on the main thread and report the actual error if it persists.
+            return
+
+    thread = Thread(target=initialize, name='Retouch model setup')
+    try:
+        thread.start()
+    except RuntimeError:
+        return None
+    return thread
+
+
 def _segment(rgb):
     image = portrait_faces.resize(rgb, 256, 256)[None] * 2 - 1
     # The converted model includes softmax. Keep body skin and face skin
     # separate from background, hair, clothing and accessories.
-    probs = _session('selfie.onnx').run(None, {'image': image})[0]
+    probs = _session(_SEGMENTER).run(None, {'image': image})[0]
     return probs[0, :, :, 2:4]
 
 
@@ -101,8 +129,7 @@ def _neck_patch(body, crop, chin, span):
 
 def _analyze(rgb):
     height, width = rgb.shape[:2]
-    faces = list(portrait_faces.detect_faces(rgb, _session('face_detection_yunet_2026may.onnx'),
-                                             _session('face_mesh.onnx')))
+    faces = list(portrait_faces.detect_faces(rgb, _session(_DETECTOR), _session(_LANDMARK)))
     oval, protected, orbital = portrait_faces.masks(height, width, faces)
     body, face = portrait_faces.resize(_segment(rgb), height, width).transpose(2, 0, 1)
     skin = body + face
@@ -152,6 +179,24 @@ def masks(rgb):
     return face, combined, orbital, len(people)
 
 
+def _mask_roi(face, combined, orbital, width, height):
+    """Destination support of all three masks when enlarging with a triangle."""
+    occupied = np.logical_or(face, combined)
+    np.logical_or(occupied, orbital, out=occupied)
+    if not occupied.any():
+        return None
+
+    def bounds(axis, length):
+        indices = np.flatnonzero(axis)
+        # The enlargement filter reaches one source pixel. Include one more
+        # on both sides for pixel centres and round the mapped edges outwards.
+        left = max(0, int(indices[0]) - 2)
+        right = min(len(axis), int(indices[-1]) + 3)
+        return left * length // len(axis), (right * length + len(axis) - 1) // len(axis)
+
+    return oiio.ROI(*bounds(occupied.any(axis=0), width), *bounds(occupied.any(axis=1), height))
+
+
 def process(source, output, *, raw_exposure=0., omit_empty=False):
     """Build all masks. Exports may request False in place of an all-zero file."""
     buf = oiio.ImageBuf(str(source))
@@ -193,8 +238,11 @@ def process(source, output, *, raw_exposure=0., omit_empty=False):
     data = np.stack((face, combined, orbital), axis=-1)
     result = oiio.ImageBuf(data)
     if scale < 1:
-        target = oiio.ImageBuf(oiio.ImageSpec(width, height, 3, oiio.HALF))
-        if not oiio.ImageBufAlgo.resize(target, result, filtername='triangle'):
+        # Keep both full image windows and the original sampling phase. Only
+        # the write region changes. Pixels outside it are exactly zero.
+        roi = _mask_roi(face, combined, orbital, width, height)
+        target = oiio.ImageBuf(oiio.ImageSpec(width, height, 3, oiio.HALF), True)
+        if roi is not None and not oiio.ImageBufAlgo.resize(target, result, filtername='triangle', roi=roi):
             raise RuntimeError(target.geterror())
         result = target
     result.specmod().attribute('retouch:faces', len(people))

@@ -76,8 +76,11 @@ def stamp(scene, photo, *, stack=None):
         size = render.resolution_x, render.resolution_y
         if stack is None:
             stack = scene_pipeline.stack_signature(scene)
-        return (stack, photo.uid, photo.process_version, photo.decode_key, _file(catalog.linked_file(photo)),
-                _image(photo.image, size), _image(developed, size), _image(scan, size, allow_unloaded=returning),
+        source = _file(catalog.linked_file(photo))
+        reader_image = _image(photo.image, size)
+        developed_image = reader_image if developed == photo.image else _image(developed, size)
+        return (stack, photo.uid, photo.process_version, photo.decode_key, source,
+                reader_image, developed_image, _image(scan, size, allow_unloaded=returning),
                 signature, exposure, points, render.compositor_device, render.compositor_precision,
                 render.pixel_aspect_x, render.pixel_aspect_y)
     except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):

@@ -12,7 +12,7 @@ from gpu_extras.presets import draw_texture_2d
 import numpy as np
 
 from . import (compositor, crop_node, film_bake, film_display, film_node, film_session,
-               film_tile, levels_node, native_effects, preview_guard, retouch_node, scene_pipeline,
+               film_tile, levels_node, native_effects, native_preview, preview_guard, retouch_node, scene_pipeline,
                viewer_background)
 
 
@@ -47,8 +47,8 @@ def _stack(scene):
         root = effect.node_group
         node = native_effects.effect_node(effect)
         if (not node or node.mute or not getattr(node, 'node_tree', None)
-                or root.animation_data or node.node_tree.animation_data or len(root.nodes) != 3
-                or not _linked(scene_pipeline.output_socket(root), node.outputs.get('Image'))):
+                or root.animation_data or node.node_tree.animation_data or not native_preview.simple(node)
+                or not _linked(scene_pipeline.output_socket(root), native_preview.output(node).outputs.get('Image'))):
             return
         if nodes:
             source = next((n for n in root.nodes if n.type == 'GROUP_INPUT'), None)

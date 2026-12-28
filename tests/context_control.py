@@ -4,13 +4,16 @@
 blender --factory-startup --offline-mode --enable-event-simulate \
     --python-exit-code 1 --python tests/context_control.py -- /tmp/custom.ok
 Repeat with a fresh marker and --native after it. The only graph difference is
-the type of each pass-through group.
+the type of each pass-through group. Use --sibling instead to keep the custom
+card connected to the same input as a native group running its shared tree.
 Add --overlap to either variant for repeated main-thread operator polls
 during composition. Capture stderr separately from the marker and count
 warnings even if Blender exits normally.
 """
 from _thread import get_ident
+from array import array
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -20,7 +23,9 @@ import traceback
 import bpy
 
 args = sys.argv[sys.argv.index('--') + 1:]
-assert set(args[1:]) <= {'--native', '--overlap'}
+assert set(args[1:]) <= {'--native', '--overlap', '--sibling'}
+assert not ('--native' in args and '--sibling' in args)
+sibling = '--sibling' in args
 overlap = '--overlap' in args
 marker = Path(args[0])
 assert not marker.exists() and not bpy.app.background
@@ -29,7 +34,7 @@ assert not any('raw_photo_editor' in name for name in sys.modules)
 assert not bpy.app.handlers.composite_pre
 main = get_ident()
 counts = Counter()
-node_type = 'CompositorNodeGroup' if '--native' in args else 'ContextProbeGroup'
+node_type = 'CompositorNodeGroup' if sibling or '--native' in args else 'ContextProbeGroup'
 
 
 class ContextProbeGroup(bpy.types.CompositorNodeCustomGroup):
@@ -100,6 +105,10 @@ def test():
     image.image.generated_type = 'COLOR_GRID'
     source = image.outputs['Image']
     for _ in range(128):
+        if sibling:
+            control = tree.nodes.new('ContextProbeGroup')
+            control.node_tree = inner
+            tree.links.new(source, control.inputs[0])
         node = tree.nodes.new(node_type)
         node.node_tree = inner
         tree.links.new(source, node.inputs[0])
@@ -140,6 +149,11 @@ def test():
         if turn == 0:
             print('CONTEXT_CONTROL first', node_type, dict(counts), flush=True)
     assert bool(counts['worker_polls']) == (node_type == 'ContextProbeGroup'), counts
+    if sibling:
+        assert counts['main_polls'] >= 128
+    rgba = array('f', [0.]) * len(viewer.pixels)
+    viewer.pixels.foreach_get(rgba)
+    assert min(rgba) < max(rgba)
     assert counts['header_draws'] > 0, counts
     if overlap:
         assert counts['operator_polls'] > 0
@@ -147,7 +161,8 @@ def test():
     bpy.app.handlers.composite_post.remove(completed)
     bpy.types.IMAGE_HT_header.remove(draw)
     del bpy.types.Scene.context_probe
-    result = dict(counts, worker_polls=counts['worker_polls'], node_type=node_type,
+    result = dict(counts, worker_polls=counts['worker_polls'], node_type=node_type, sibling=sibling,
+                  viewer_sha256=hashlib.sha256(rgba).hexdigest(),
                   blender=bpy.app.version_string, build=bpy.app.build_hash.decode())
     print('PASS CONTEXT_CONTROL', json.dumps(result), flush=True)
     marker.write_text(json.dumps(result), encoding='utf8')

@@ -64,6 +64,10 @@ def draft_check(folder, source, scene, film):
 
 
 def scheduler_check(scene, film, exposure):
+    for width, height, seconds in [(1920, 1280, 300.), (6048, 4032, 762.048), (9504, 6336, 1200.)]:
+        canvas = SimpleNamespace(render=SimpleNamespace(resolution_x=width, resolution_y=height))
+        assert preview._render_timeout(canvas, False) == seconds
+        assert preview._render_timeout(canvas, True) == 300.
     key = preview._key(film)
     active = {key: (scene, film, ())}
     preview._seen[key] = preview._signature(film, scene)[0]

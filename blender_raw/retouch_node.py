@@ -250,8 +250,9 @@ def _build(tree):
 
 def empty_mask_switch(node):
     """Find the stock bypass only where a zero detection guarantees identity."""
+    from . import native_preview
     tree = node.node_tree
-    if (not tree or tree.users != 1 or not tree.is_editable or tree.animation_data
+    if (not tree or not native_preview.private(node) or not tree.is_editable or tree.animation_data
             or node.id_data.animation_data or node.mask_edits or node.selection not in {'AUTO', 'FACE'}
             or node.outputs['Skin Mask'].is_linked or node.inputs['Mask'].is_linked):
         return None
@@ -296,8 +297,9 @@ def empty_mask_switch(node):
 
 def prepare_render(node, stack):
     """Bypass the zero whitening correction and tint in an isolated export."""
+    from . import native_preview
     tree = node.node_tree
-    if (node.whitening or not tree or tree.users != 1 or not tree.is_editable
+    if (node.whitening or not tree or not native_preview.private(node) or not tree.is_editable
             or tree.animation_data or node.id_data.animation_data):
         return
     nodes = tree.nodes

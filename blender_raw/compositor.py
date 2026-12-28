@@ -1206,10 +1206,12 @@ def open_photo(context, photo, *, await_reader=False):
             if area.type == 'IMAGE_EDITOR' and viewer:
                 if not keep_view or area.spaces.active.image != viewer:
                     area.spaces.active.image = viewer
-                viewer.use_view_as_render = True
-            elif area.type == 'NODE_EDITOR' and area.ui_type == 'CompositorNodeTree':
+                if not viewer.use_view_as_render:
+                    viewer.use_view_as_render = True
+            elif area.type == 'NODE_EDITOR' and area.ui_type == 'CompositorNodeTree' and area.spaces.active.pin:
                 area.spaces.active.pin = False
-            elif area.type == 'PROPERTIES' and area.spaces.active.context == 'COMPOSITOR':
+            elif (area.type == 'PROPERTIES' and area.spaces.active.context == 'COMPOSITOR'
+                  and area.spaces.active.pin_id):
                 area.spaces.active.pin_id = None
             area.tag_redraw()
         gallery.finish_workspace_panels(window)

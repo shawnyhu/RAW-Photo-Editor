@@ -16,7 +16,8 @@ import gpu
 from gpu_extras.presets import draw_texture_2d
 import numpy as np
 
-from . import film_display, focus_stamp, native_effects, preview_guard, preview_view, viewer_background
+from . import (film_display, focus_memory, focus_stamp, native_effects, preview_guard, preview_view,
+               viewer_background)
 
 
 _MAX_BYTES = 64 << 20
@@ -63,8 +64,7 @@ def _display(scene, space):
 
 
 def _bounds(view):
-    # The full Viewer is already in memory for the edited thumbnail. Bound
-    # the additional copy, including edge padding for subpixel rounding.
+    # Bound the retained copy, including edge padding for subpixel rounding.
     w, h = view.size
     x, y = view.center
     left = max(0, floor(x*w - view.width/2) - 8)
@@ -76,6 +76,15 @@ def _bounds(view):
     return left, bottom, right, top
 
 
+def _read_crop(viewer, size, box):
+    # RNA slices allocate and read the entire property on every access.
+    # Read once after settling, then immediately release the staging array.
+    data = np.empty(size[0]*size[1]*4, dtype=np.float32)
+    viewer.pixels.foreach_get(data)
+    x, y, right, top = box
+    return data.reshape(size[1], size[0], 4)[y:top, x:right].copy(order='C')
+
+
 def remember(scene, photo, stack, source, viewer):
     """Copy only the visible, opaque part of a validated linear RGBA frame."""
     from . import adaptive_preview, edited_preview
@@ -83,17 +92,17 @@ def remember(scene, photo, stack, source, viewer):
     uid = scene.session_uid
     if not manager.blender_raw_keep_focus:
         return
-    _entries.pop(uid, None)
     try:
+        size = source.shape[1::-1] if source is not None else tuple(viewer.size)
         if (_overlay or len(manager.windows) != 1 or edited_preview.fitting(scene)
-                or not photo or not photo.image or photo.image.size[:] != source.shape[1::-1]):
+                or not photo or not photo.image or photo.image.size[:] != size):
             return
         viewers = tuple(preview_view._viewers(scene))
         if len(viewers) != 1:
             return
         window, area, region = viewers[0]
         view = preview_view._snapshot(window, area, region)
-        if (area.spaces.active.image != viewer or view.size != source.shape[1::-1] or abs(view.zoom - 1.) > .0001
+        if (area.spaces.active.image != viewer or view.size != size or abs(view.zoom - 1.) > .0001
                 or adaptive_preview.source_edge(photo) != max(view.size)
                 or not _display(scene, area.spaces.active)):
             return
@@ -104,14 +113,29 @@ def remember(scene, photo, stack, source, viewer):
         if not stamp:
             return
         x, y, right, top = box
-        crop = source[y:top, x:right]
+        previous = _entries.pop(uid, None)
+        if source is None:
+            # Revisit the same field of view without a second large readback.
+            if (previous and previous.stamp == stamp and previous.view.key == view.key
+                    and previous.view.size == size and previous.origin == (x, y)
+                    and previous.pixels.shape[:2] == (top-y, right-x)
+                    and (previous.view.width, previous.view.height) == (view.width, view.height)):
+                _entries[uid] = previous
+                return
+            from . import jobs
+            if (preview_guard.busy() or jobs.export_running() or adaptive_preview.running()
+                    or not focus_memory.permits(size)):
+                return
+            crop = _read_crop(viewer, size, box)
+        else:
+            crop = source[y:top, x:right]
         if not np.all(crop[..., 3] == 1.) or not np.isfinite(crop).all():
             return
         while (len(_entries) >= _MAX_PHOTOS
                or sum(c.pixels.nbytes for c in _entries.values()) + crop.nbytes > _MAX_BYTES):
             _entries.popitem(last=False)
         # A contiguous slice can still hold the whole photograph alive.
-        _entries[uid] = _Crop(view, stamp, (x, y), crop.copy(order='C'))
+        _entries[uid] = _Crop(view, stamp, (x, y), crop if source is None else crop.copy(order='C'))
     except (AttributeError, IndexError, KeyError, MemoryError, ReferenceError, RuntimeError, TypeError, ValueError):
         return  # A thumbnail must never depend on successful caching.
 
@@ -163,8 +187,13 @@ def show(context, photo, request):
             _entries.pop(scene.session_uid, None)
             return
         _entries.move_to_end(scene.session_uid)
+        large = item.view.image_width * item.view.image_height > 12_000_000
+        # A busy software compositor can take several seconds even for a
+        # small image. The matching composite, edits or a new selection
+        # retire this overlay immediately. Time is only a last-resort guard.
+        lifetime = 30. if large else 8.
         _overlay = _Overlay(item, request, preview_guard.focus_revision, _controls(scene),
-                            time.monotonic() + (8. if request.interrupted else 2.))
+                            time.monotonic() + lifetime)
         context.area.tag_redraw()
     except (AttributeError, IndexError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError):
         dismiss()
@@ -211,6 +240,30 @@ def _position(context, state):
 
 def active():
     return _overlay is not None and _overlay.texture is not None
+
+
+def handed_off(scene, photo, request):
+    """A warm return already has a crop. Never use this to authorize a draw.
+
+    The only work we may skip is capturing the same thumbnail/crop again.
+    A new visit always revalidates the entire stack and source in show().
+    """
+    state = _overlay
+    if (not state or state.request is not request or request.interrupted or request.decode_key
+            or not state.texture or state.revision != preview_guard.focus_revision
+            or time.monotonic() >= state.expires):
+        return False
+    try:
+        manager = bpy.context.window_manager
+        view = state.crop.view
+        return (len(manager.windows) == 1 and manager.blender_raw_keep_focus
+                and request.matches(manager.windows[0]) and state.controls == _controls(scene)
+                and photo and photo.image and photo.status == 'Ready' and not photo.error
+                and photo.decode_key == state.crop.stamp[3]
+                and (view.image_width * view.image_height > 12_000_000 or 'edited_thumbnail_bytes' in photo)
+                and not bpy.app.is_job_running('RENDER'))
+    except (AttributeError, IndexError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return False
 
 
 def _draw():

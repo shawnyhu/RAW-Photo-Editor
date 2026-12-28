@@ -13,7 +13,8 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
-from . import adjust_effects, catalog, compositor, crop_node, film_node, levels_node, preview_guard, retouch_node
+from . import (adjust_effects, catalog, compositor, crop_node, film_node, levels_node,
+               native_preview, preview_guard, retouch_node)
 
 
 KIND_TAG = "photo_editor_native_effect"
@@ -318,6 +319,8 @@ def _remember_owner(scene, effect):
         else:
             _group_owners.setdefault(tree.session_uid, key)
         for node in tree.nodes:
+            if native_preview.shares_control(node):
+                continue
             if child := getattr(node, 'node_tree', None):
                 visit(child, (*path, node.name), (*ancestors, tree))
     if effect.node_group:
@@ -384,6 +387,7 @@ def _clone_group(source, copies=None, processing=None):
         adjustments._copying_tree.reset(token)
     copies[source] = tree
     tree.use_fake_user = False
+    native_preview.restore_tree(tree)
     if tree.get(KIND_TAG):
         tree[UID_TAG] = uuid.uuid4().hex
     for node in tree.nodes:
@@ -443,6 +447,7 @@ def _create_effect(scene, kind, *, photo=None, group=None):
     effect.node_group = tree
     effect.show_node_group_selector = kind == CUSTOM_TYPE
     scene.compositor_effects.active = effect
+    native_preview.prepare(scene, effect)
     _remember_owner(scene, effect)
     return effect
 
@@ -520,6 +525,7 @@ def duplicate_effect(scene, source):
     target.show_expanded = source.show_expanded
     target.show_node_group_selector = source.show_node_group_selector
     _copy_input_values(source, target)
+    native_preview.prepare(scene, target)
     _remember_owner(scene, target)
     return target
 
@@ -548,6 +554,8 @@ def ensure_independent_effects(scene=None):
             key = (owner.session_uid, effect.as_pointer(), path)
             references.setdefault(tree.session_uid, []).append(key)
             for node in tree.nodes:
+                if native_preview.shares_control(node):
+                    continue
                 child = getattr(node, 'node_tree', None)
                 if child:
                     if node.bl_idname in _processing_types():
@@ -592,6 +600,8 @@ def ensure_independent_effects(scene=None):
             if mutable:
                 _group_owners[tree.session_uid] = key
             for node in tree.nodes:
+                if native_preview.shares_control(node):
+                    continue
                 child = getattr(node, 'node_tree', None)
                 if child:
                     if node.bl_idname in _processing_types():
@@ -976,6 +986,7 @@ def _isolate_handler(*_args):
     if hasattr(graph, 'updates'):
         if any(isinstance(update.id, bpy.types.NodeTree) for update in graph.updates):
             _ownership_dirty = True
+            native_preview.maintain()
     else:
         _ownership_dirty = True  # File load, Undo/Redo or explicit save.
     if _ownership_dirty or _ownership_signature != _root_signature():
@@ -992,6 +1003,7 @@ def _isolate_timer():
         return None
     if not preview_guard.busy():
         _ui_service_refresh()
+        native_preview.maintain()
         if _ownership_dirty or _ownership_signature != _root_signature():
             ensure_independent_effects()
         sync_stack_changes()
@@ -1042,6 +1054,16 @@ _classes = (BR_OT_add_photo_workflow, BR_OT_add_native_effect, BR_OT_duplicate_n
 _handlers = ('depsgraph_update_post', 'undo_post', 'redo_post', 'load_post', 'save_pre')
 
 
+@persistent
+def _restore_preview(*_):
+    native_preview.before_save()
+
+
+@persistent
+def _saved_preview(*_):
+    native_preview.after_save()
+
+
 def register():
     global _registered
     _ui_install()
@@ -1054,6 +1076,9 @@ def register():
         bpy.app.timers.register(_migrate_film_labels)
     for name in _handlers:
         getattr(bpy.app.handlers, name).append(_isolate_handler)
+    bpy.app.handlers.save_pre.append(_restore_preview)
+    bpy.app.handlers.save_post.append(_saved_preview)
+    bpy.app.handlers.save_post_fail.append(_saved_preview)
     _registered = True
     if not bpy.app.background:
         bpy.app.timers.register(_isolate_timer, first_interval=.1, persistent=True)
@@ -1062,6 +1087,12 @@ def register():
 def unregister():
     global _registered
     _registered = False
+    bpy.app.handlers.save_pre.remove(_restore_preview)
+    bpy.app.handlers.save_post.remove(_saved_preview)
+    bpy.app.handlers.save_post_fail.remove(_saved_preview)
+    native_preview.after_save()
+    if native_preview.enabled():
+        native_preview.restore_all()
     _ui_prepare_unregister()
     _structure_signatures.clear()
     _group_owners.clear()

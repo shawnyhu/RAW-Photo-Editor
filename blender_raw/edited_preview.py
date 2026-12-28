@@ -259,6 +259,18 @@ def _post(scene, *_):
         return
     if any(r.interrupted and r.focus and r.scene_id == scene.session_uid for r in _fit_requests.values()):
         return  # Only the compositor request sent after the burst can commit.
+    if len(_fit_requests) == 1 and focus_cache.active():
+        request = next(iter(_fit_requests.values()))
+        photo = catalog.lookup_photo(scene, uid)
+        if (request.scene_id == scene.session_uid and request.uid == uid
+                and focus_cache.handed_off(scene, photo, request)
+                and not jobs.developing(uid) and not preview_view.debug_viewer(scene)):
+            # The native completion still drives the handoff. Do not traverse
+            # the same graph twice or read back the Viewer for a duplicate.
+            request.decode_key = photo.decode_key
+            request.fallback = time.monotonic() + .75
+            _schedule_fit(ready=True)
+            return
     token = _signature(scene)
     if _fit_requests:
         matched = ready = False
@@ -311,10 +323,14 @@ def _commit():
     if not viewer or not viewer.has_data:
         return
     width, height = viewer.size
-    # Bound main-thread memory and latency with unrelated full-size Viewer results.
-    if width < 1 or height < 1 or width * height > 12_000_000:
+    if width < 1 or height < 1:
         return
     photo = catalog.lookup_photo(scene, token[1])
+    if width * height > 12_000_000:
+        # Do not enlarge the Gallery thumbnail budget. The pin has its own
+        # eligibility, memory and duplicate-read checks before touching pixels.
+        focus_cache.remember(scene, photo, token[2], None, viewer)
+        return
     size, pixels = _read_small(viewer, width, height, scene, photo, token[2])
     # An empty Viewer can complete during a photo switch. Keep the last visible
     # thumbnail (or the camera thumbnail) instead of baking transparency to black.

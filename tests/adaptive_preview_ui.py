@@ -23,6 +23,8 @@ Use --pinned-rapid alone to alternate warm arrows without waiting for the
 previous composition, checking active crops and the final native result.
 Use --pinned-sequence to browse five distinct photos and reverse direction
 to check which visible areas were evicted on the way out.
+Use --pinned-large to revisit two 6048 x 4032 frames at 1:1 and check the
+cached pixels against a separate readback of the final native Viewer.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
@@ -49,7 +51,7 @@ marker = Path(args[0])
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
-                         '--pinned-rapid', '--pinned-sequence'}
+                         '--pinned-rapid', '--pinned-sequence', '--pinned-large'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -63,7 +65,8 @@ grain = pan_grain or '--grain-reference' in args
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
 pinned_detail = '--pinned-detail' in args
-pinned_reuse = '--pinned-reuse' in args
+large = '--pinned-large' in args
+pinned_reuse = '--pinned-reuse' in args or large
 pinned_rapid = '--pinned-rapid' in args
 sequence = '--pinned-sequence' in args
 pinned_paint = '--pinned-paint' in args or pinned_reuse or pinned_rapid or sequence
@@ -78,10 +81,24 @@ assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
+if large:
+    WIDTH, HEIGHT = 6048, 4032
+    from bl_ext.user_default.raw_photo_editor import focus_cache, focus_memory
+    large_reads = []
+    read_crop = focus_cache._read_crop
+
+    def track_read(*params):
+        start = monotonic()
+        result = read_crop(*params)
+        large_reads.append(round(monotonic()-start, 4))
+        print('LARGE_READ', params[1], result.shape, result.nbytes, 's', large_reads[-1], flush=True)
+        return result
+
+    focus_cache._read_crop = track_read
 
 
 def chart(path, blue, *, pin=pinned_paint, period=4):
-    width, height = (1920, 1280) if pin else (WIDTH, HEIGHT)
+    width, height = (1920, 1280) if pin and not large else (WIDTH, HEIGHT)
     # A broad colored center survives film, Auto Level and all preview scales.
     rgb = np.empty((height, width, 3), np.uint8)
     rgb[..., 0] = np.linspace(130, 255, width, dtype=np.uint8)
@@ -185,7 +202,8 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     previous = None
     first = None
     aligned = False
-    while monotonic() - start < (100 if pinned_rapid and stage.startswith('pinned 2 ') else 480):
+    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 1200 if large else 480
+    while monotonic() - start < timeout:
         yield
         if pinned_rapid and focus is not None:
             assert bpy.context.window_manager.windows[0].scene == photo.scene, stage
@@ -640,7 +658,7 @@ def check(folder):
             if sequence:
                 yield from check_sequence(window, area, region, point, reference, photos)
                 return
-        for i in range(2 if pinned_rapid else 6 if pinned else 12):
+        for i in range(2 if pinned_rapid else 4 if large else 6 if pinned else 12):
             target = red if i % 2 else blue
             key = 'LEFT_ARROW' if i % 2 else 'RIGHT_ARROW'
             start = monotonic()
@@ -697,7 +715,22 @@ def check(folder):
                 # Always validate the final stripes. Never invent a draw time.
                 x, y = map(round, frame[:2] * (WIDTH, HEIGHT))
                 pixels = area.spaces.active.image.pixels
-                sample = np.array([pixels[4*(j*WIDTH+x-16):4*(j*WIDTH+x+16)][::4] for j in range(y-16, y+16)])
+                if large:
+                    from bl_ext.user_default.raw_photo_editor import focus_cache
+                    entry = focus_cache._entries.get(target.scene.session_uid)
+                    assert entry, (label, 'missing 24 MP crop', focus_memory.available())
+                    # One independent readback in the test only. Slicing
+                    # Image.pixels per row would make 32 copies of the frame.
+                    data = np.empty(WIDTH*HEIGHT*4, dtype=np.float32)
+                    pixels.foreach_get(data)
+                    block = data.reshape(HEIGHT, WIDTH, 4)
+                    sample = block[y-16:y+16, x-16:x+16, 0].copy()
+                    u, v = entry.origin
+                    h, w = entry.pixels.shape[:2]
+                    assert np.array_equal(entry.pixels, block[v:v+h, u:u+w]), label
+                    del block, data
+                else:
+                    sample = np.array([pixels[4*(j*WIDTH+x-16):4*(j*WIDTH+x+16)][::4] for j in range(y-16, y+16)])
                 assert correct_stripes(sample, target == blue), label
                 if not burst:
                     print('PINNED_PAINT', i+1, target.name, 'draw_s',
@@ -729,7 +762,11 @@ def check(folder):
             else:
                 check_fit(frame, region)
             assert catalog.library(bpy.context).photos[catalog.library(bpy.context).active_index] == target
-        count = '1 cold and 9 rapid pinned' if pinned_rapid else '6 pinned' if pinned else '12 alternating'
+        if large:
+            print('LARGE_CROPS float32 identical, readbacks', large_reads, flush=True)
+            assert len(large_reads) == 2
+        count = ('1 cold and 9 rapid pinned' if pinned_rapid else '4 large' if large
+                 else '6 pinned' if pinned else '12 alternating')
         print('PASS', count, 'Viewer keypresses with all six effects', flush=True)
         return
     if rapid_switch:

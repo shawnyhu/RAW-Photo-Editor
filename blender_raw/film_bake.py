@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import bpy
 
-from . import compositor, film_node, retouch_node, scene_pipeline
+from . import compositor, film_node, native_preview, retouch_node, scene_pipeline
 
 
 def group_output(tree):
@@ -35,6 +35,7 @@ def upstream(inputs, parents=(), *, preview=False):
                 yield from visit(link.from_socket, path)
 
     def visit(output, path):
+        output = native_preview.control_socket(output)
         key = (output.as_pointer(), tuple(group.as_pointer() for group in path))
         if key in seen:
             return
@@ -77,7 +78,7 @@ def _paths(tree, target, path=()):
         yield path
         return
     for node in tree.nodes:
-        if node.type == 'GROUP' and node.node_tree:
+        if node.type == 'GROUP' and node.node_tree and not native_preview.is_proxy(node):
             yield from _paths(node.node_tree, target, (*path, node))
 
 
@@ -318,8 +319,9 @@ def standard_workflow(scene):
     for effect in scene_pipeline.effects(scene, 'RENDER'):
         root = effect.node_group
         node = native_effects.effect_node(effect)
-        if (not node or node.mute or len(root.nodes) != 3 or not getattr(node, 'node_tree', None)
-                or {n.type for n in root.nodes if n != node} != {'GROUP_INPUT', 'GROUP_OUTPUT'}):
+        if (not node or node.mute or not native_preview.simple(node) or not getattr(node, 'node_tree', None)
+                or {n.type for n in root.nodes if n != node and not native_preview.is_proxy(n)}
+                != {'GROUP_INPUT', 'GROUP_OUTPUT'}):
             return False
         # Never suppress extra outputs, nested graphs or render-layer dependencies.
         if any(n.bl_idname in {'CompositorNodeGroup', 'CompositorNodeOutputFile', 'CompositorNodeViewer'}
@@ -355,7 +357,7 @@ def _centered(folder):
 def _detach_centered(scene, root, node, stack):
     """A baked, centered film result already owns all upstream image work."""
     tree = node.node_tree
-    if not tree.is_editable or tree.users != 1 or len(tree.nodes) != 6:
+    if not tree.is_editable or not native_preview.private(node) or len(tree.nodes) != 6:
         return
     nodes = tree.nodes
     position = nodes.get('Film Position')
@@ -464,14 +466,16 @@ def _needs_bake(node):
         node.bl_idname == retouch_node.TYPE and node.selection != 'COLOR')
 
 
+def needs_export_mask(node):
+    return (node.bl_idname == retouch_node.TYPE and _needs_bake(node)
+            and (retouch_node.enabled(node) or node.outputs['Skin Mask'].is_linked))
+
+
 def _scene_film_passes(instances):
     passes = {}
     seen = {}
     for effect, node, parents in instances:
-        if not _needs_bake(node):
-            continue
-        if (node.bl_idname == retouch_node.TYPE and not retouch_node.enabled(node)
-                and not node.outputs['Skin Mask'].is_linked):
+        if node.bl_idname not in film_node.FILM_TYPES and not needs_export_mask(node):
             continue
         identity = (effect.as_pointer(), tuple(n.as_pointer() for n in parents))
         if node in seen and seen[node] != identity:

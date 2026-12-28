@@ -8,15 +8,17 @@ from unittest.mock import patch
 
 import numpy as np
 
-from bl_ext.user_default.raw_photo_editor import adaptive_preview, edited_preview, focus_cache as cache
+from bl_ext.user_default.raw_photo_editor import (
+    adaptive_preview, edited_preview, focus_cache as cache, focus_memory, jobs,
+)
 
 
 def check():
-    viewer = object()
+    viewer = Obj(size=(128, 96))
     area = Obj(spaces=Obj(active=Obj(image=viewer)))
     manager = Obj(blender_raw_keep_focus=True, windows=[object()])
     photo = Obj(image=Obj(size=(128, 96)))
-    view = Obj(size=photo.image.size, zoom=1., width=48, height=32, center=(.5, .5))
+    view = Obj(size=photo.image.size, zoom=1., width=48, height=32, center=(.5, .5), key=(1, 2))
     source = np.ones((96, 128, 4), dtype=np.float32)
     box_bytes = 64 * 48 * 16
 
@@ -67,6 +69,40 @@ def check():
         assert cache._entries[1].origin == (0, 72)
         assert cache._entries[1].pixels.shape == (24, 32, 4)
         cache.clear()
+        with (patch.object(cache.preview_guard, 'busy', return_value=False),
+              patch.object(jobs, 'export_running', return_value=False),
+              patch.object(adaptive_preview, 'running', return_value=False),
+              patch.object(focus_memory, 'available', return_value=0) as available,
+              patch.object(cache, '_read_crop', wraps=cache._read_crop) as read):
+            # Use a tiny buffer to exercise the large-Viewer code path.
+            viewer.pixels = Obj(foreach_get=lambda out: np.copyto(out, source.ravel()))
+            scene = Obj(session_uid=1)
+            cache.remember(scene, photo, (), None, viewer)
+            read.assert_not_called()
+            assert not cache._entries
+            available.return_value = 8 << 30
+            for _ in range(3):
+                cache.remember(scene, photo, (), None, viewer)
+            read.assert_called_once()
+            crop = cache._entries[1].pixels
+            assert crop.flags.owndata and np.array_equal(crop, source[72:, :32])
+            view.center = (.5, .5)
+            cache.remember(scene, photo, (), None, viewer)
+            assert read.call_count == 2 and cache._entries[1].origin == (32, 24)
+            with patch.object(cache.focus_stamp, 'stamp', return_value=(2,)):
+                cache.remember(scene, photo, (), None, viewer)
+                assert read.call_count == 3
+            cache.clear()
+            for size in ((6048, 4032), (9504, 6336)):
+                needed = 16*size[0]*size[1]
+                available.return_value = needed + max(512 << 20, needed)
+                assert focus_memory.permits(size)
+                available.return_value -= 1
+                assert not focus_memory.permits(size)
+            available.return_value = 8 << 30
+            assert not focus_memory.permits((12000, 8000))
+            assert not focus_memory.permits((0, 0))
+    print('PASS one large read per crop, independent storage, pressure and staging limits')
     print('PASS pinned cache ownership, eviction, byte limits, alpha, finite pixels and Viewer guards')
 
 

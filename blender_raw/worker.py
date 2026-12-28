@@ -37,7 +37,7 @@ def process_image(req):
         temp.unlink(missing_ok=True)
 
 
-def _render_inputs(package, photo, scene):
+def _render_inputs(package, photo, scene, *, model_setup=None):
     """Resolve full-resolution sources through all enabled native scene effects."""
     pipeline = import_module('.scene_pipeline', package.__name__)
     photos = {photo.uid: photo}
@@ -56,6 +56,12 @@ def _render_inputs(package, photo, scene):
                 developers[node.as_pointer()] = (source, node)
         elif node.bl_idname in package.film_node.FILM_TYPES:
             needs_film = True
+        elif model_setup is not None and package.film_bake.needs_export_mask(node):
+            portrait = import_module('.portrait_mask', package.__name__)
+            thread = portrait.prepare_sessions()
+            if thread is not None:
+                model_setup.callback(thread.join)
+            model_setup = None
     return photos.values(), developers.values(), needs_film
 
 
@@ -96,6 +102,9 @@ def _load_snapshot(req):
     if package is None:
         raise RuntimeError("The RAW Photo Editor extension could not be loaded")
     bpy.ops.wm.open_mainfile(filepath=req["snapshot"], load_ui=False, use_scripts=False)
+    # Library snapshots bypass save_pre. Render a single canonical graph
+    # even if the Mac editor had a transient native execution group attached.
+    import_module('.native_preview', package.__name__).restore_all()
     return package
 
 
@@ -160,7 +169,12 @@ def _export_items(req, package, batch):
             source_scene = package.compositor.ensure_photo_scene(bpy.context, photo)
             with tempfile.TemporaryDirectory(dir=req.get("scratch", log.parent), prefix="pixels-") as scratch, \
                     ExitStack() as buffers:
-                sources, developers, needs_film = _render_inputs(package, photo, source_scene)
+                # Overlap model loading with full-resolution decode in isolated
+                # workers only. Join before rendering, including on decode errors.
+                setup = buffers.enter_context(ExitStack())
+                preload = bpy.app.background and not req.get("low_memory")
+                sources, developers, needs_film = _render_inputs(
+                    package, photo, source_scene, model_setup=setup if preload else None)
                 if not needs_film:
                     # Release the previous photo's GPU buffers before decoding a
                     # full-resolution non-film item on a shared-memory device.
@@ -191,6 +205,7 @@ def _export_items(req, package, batch):
                     source_scene, req["format_override"],
                     temporary_groups=temporary_groups,
                     output_settings=output_scene.render.image_settings if output_scene else None)
+                setup.close()
                 package.compositor.export_photo(bpy.context, photo, str(temp), export_scene,
                                                 low_memory=req.get("low_memory", False))
                 if export_scene.render.image_settings.file_format == "JPEG":
