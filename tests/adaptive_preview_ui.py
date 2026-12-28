@@ -232,6 +232,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     first = None
     aligned = False
     timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 1200 if large else 480
+    next_report = 65
     while monotonic() - start < timeout:
         yield
         if pinned_rapid and focus is not None:
@@ -253,6 +254,12 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
         if not expected or size != displayed:
             stable = None
             continue
+        if large and monotonic() - start > next_report:
+            from bl_ext.user_default.raw_photo_editor import focus_cache
+            print('LARGE_WATCH', stage, round(monotonic()-start, 2), pixel(viewer, size), ready(photo, size),
+                  photo.scene==bpy.context.window.scene, bool(edited_preview._fit_requests),
+                  bool(focus_cache._overlay), preview_guard.busy(), view(region), flush=True)
+            next_report += 25
         if first is None:
             if not matches(photo, pixel(viewer, size)):
                 continue
