@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check paired beta.11+ preview records without Blender or private originals.
 
-Run python tests/preview_records.py 1.5.0-beta.23 [path/to/candidate.zip].
+Run python tests/preview_records.py 1.5.0-beta.24 [path/to/candidate.zip].
 This checks the integrity of the recorded comparison, not the binaries' behavior.
 """
 import csv
@@ -109,10 +109,18 @@ def check_pinned(records, checks):
 
 def check_large(records, checks, candidate, platform):
     rows = [r for r in records if r['platform'] == platform]
-    assert len(rows) == 4 and len({r['job'] for r in rows}) == 1
     retry = candidate == '1.5.0-beta.23' and platform.startswith('macOS-15.')
     case = 'adaptive_preview_ui-large2' if retry else 'adaptive_preview_ui-large'
-    assert {r['test'] for r in rows} == {case}
+    cases = {case}
+    if candidate == '1.5.0-beta.24' and platform.startswith('macOS-15.'):
+        cases.update(case + str(i) for i in range(1, 4))
+    assert {r['test'] for r in rows} == cases
+    for name in sorted(cases):
+        check_large_process([r for r in rows if r['test'] == name], checks, candidate, platform, name)
+
+
+def check_large_process(rows, checks, candidate, platform, case):
+    assert len(rows) == 4 and len({r['job'] for r in rows}) == 1
     assert any(r['job'] == rows[0]['job'] and r['test'] == case
                and r['profile'] == candidate and r['result'] == '0' for r in checks)
     for i, r in enumerate(rows):
@@ -222,8 +230,8 @@ def check_repeat(rows, installers, versions, host_prefix, candidate):
             assert r['context_warning_lines'] == '0'
 
 
-def check_startup(rows, installers, old, new, main, os_version=26):
-    order = [old, new, new, old, new, old, old, new] * (2 if os_version == 26 else 1)
+def check_startup(rows, installers, old, new, main, os_version=26, *, repeat=False):
+    order = [old, new, new, old, new, old, old, new] * (4 if repeat else 2 if os_version == 26 else 1)
     check_repeat(rows, installers, order, f'macOS-{os_version}.', new)
     assert len(rows) == len(order)
     for r in rows:
@@ -232,7 +240,7 @@ def check_startup(rows, installers, old, new, main, os_version=26):
             '4242', '2828', 'fujifilm_eterna_250', 'Production', '95')
         assert r['icc'] == r['memory_result'] == 'true' and r['empty_mask_skipped'] == 'false'
         assert r['scratch_exr'] == r['loaded_after'] == '0'
-        if r['version'] == '1.5.0-beta.23':
+        if r['version'] in {'1.5.0-beta.23', '1.5.0-beta.24'}:
             assert r['metal_mode'] in ('0', '1')
         else:
             assert r['metal_mode'] == '0'
@@ -240,6 +248,15 @@ def check_startup(rows, installers, old, new, main, os_version=26):
     first = [r for r in main if r['platform'] == rows[0]['platform']
              and r['subject'] == 'portrait' and r['index'] == '1']
     assert len(first) == 4
+    if repeat:
+        assert {r['job'] for r in rows}.isdisjoint(r['job'] for r in first)
+        scratch = {int(r['scratch_allocated_bytes']) + int(r['scratch_saved_bytes']) for r in first}
+        assert len(scratch) == 1
+        for r in rows:
+            assert r['context_warning_lines'] == r['loaded_decodes'] == '0'
+            assert (r['metal_mode'] == '1') == (int(r['scratch_saved_bytes']) > 0)
+            assert int(r['scratch_allocated_bytes']) > 0 and int(r['peak_rss_bytes']) > 0
+            assert int(r['scratch_allocated_bytes']) + int(r['scratch_saved_bytes']) in scratch
     for key in ('film_sha256', 'mask_sha256', 'sha256'):
         assert re.fullmatch('[0-9a-f]{64}', rows[0][key]) and len({r[key] for r in rows + first}) == 1
     for version in (old, new):
@@ -247,6 +264,11 @@ def check_startup(rows, installers, old, new, main, os_version=26):
         print('macOS', os_version, version, 'cold portrait', len(samples),
               {k: median(float(r[k]) for r in samples)
                for k in ('seconds', 'retouch_mask', 'film_seconds', 'film_setup_wait_s')})
+        if new == '1.5.0-beta.24':
+            for key in ('seconds', 'film_seconds'):
+                values = [float(r[key]) for r in samples]
+                center = median(values)
+                print(key, 'MAD', median(abs(t - center) for t in values), 'max', max(values))
 
 
 def check_revisits(rows, installers, old, new):
@@ -283,6 +305,8 @@ def check_staging(data, checks, installers, baseline, candidate, platforms):
         expected = (47 if host in macs else 46) if raw else (41 if host in macs else 52)
         if candidate == '1.5.0-beta.23' and host.startswith('macOS-15.'):
             expected += 4  # Separate 24 MP repeat job, including both timeouts.
+        if candidate == '1.5.0-beta.24' and host.startswith('macOS-15.'):
+            expected += 3
         assert len(runs) == expected + len(cold)
         assert len({(r['job'], r['test']) for r in runs}) == len(runs)
         new = [r for r in runs if r['profile'] == candidate]
@@ -348,21 +372,29 @@ def check_deadline_probe(rows, baseline, installers):
 
 
 def check_dng_input(rows, installers, old, new, main):
-    """Compare the same first portrait on a separate Windows software Vulkan host."""
-    check_repeat(rows, installers, [old, new, new, old, new, old, old, new], 'Windows-', new)
+    """Check the traced portrait exports on a separate software Vulkan host."""
+    paired = new == '1.5.0-beta.24'
+    order = [new, old, old, new] if paired else [old, new, new, old, new, old, old, new]
+    check_repeat(rows, installers, order, 'Windows-', new)
     assert len(rows) == 8
-    first = [r for r in main if r['platform'] == rows[0]['platform'] and r['index'] == '1']
-    assert len(first) == 2
+    name = 'order' if paired else 'input'
+    indices = ['1', '2'] if paired else ['1']
+    for process in range(1, len(order) + 1):
+        assert [r.get('index', '1') for r in rows if int(r['process']) == process] == indices
     for r in rows:
-        assert r['test'] == f"jpeg_workflow_render-dng-input-{int(r['process']) - 1}"
+        assert r['test'] == f"jpeg_workflow_render-dng-{name}-{int(r['process']) - 1}"
         assert r['raw_dng'] == r['memory_result'] == 'true' and r['empty_mask_skipped'] == 'false'
         assert r['scratch_exr'] == r['context_warning_lines'] == '0'
         assert 0 < float(r['film_seconds']) < float(r['seconds']) and float(r['film_cpu_seconds']) > 0
-    for k in ('blender', 'width', 'height', 'film', 'grain', 'quality'):
-        assert len({r[k] for r in rows + first}) == 1
-    for k in ('input_sha256', 'settings_sha256', 'film_sha256', 'sha256', 'mask_sha256'):
-        samples = rows if k in ('input_sha256', 'settings_sha256') else rows + first
-        assert re.fullmatch('[0-9a-f]{64}', rows[0][k]) and len({r[k] for r in samples}) == 1
+    for index in indices:
+        traced = [r for r in rows if r.get('index', '1') == index]
+        original = [r for r in main if r['platform'] == rows[0]['platform'] and r['index'] == index]
+        assert len(original) == 2
+        for k in ('blender', 'width', 'height', 'film', 'grain', 'quality'):
+            assert len({r[k] for r in traced + original}) == 1
+        for k in ('input_sha256', 'settings_sha256', 'film_sha256', 'sha256', 'mask_sha256'):
+            samples = traced if k in ('input_sha256', 'settings_sha256') else traced + original
+            assert re.fullmatch('[0-9a-f]{64}', traced[0][k]) and len({r[k] for r in samples}) == 1
     for version in (old, new):
         print('Windows DNG repeat', version,
               {k: median(float(r[k]) for r in rows if r['version'] == version)
@@ -479,7 +511,7 @@ def verify(candidate, archive=None):
 
     checks = read('checks')
     successful = {(r['job'], r['platform'], r['profile']) for r in checks if r['result'] == '0'}
-    raw_timing = candidate == '1.5.0-beta.23'
+    raw_timing = candidate in {'1.5.0-beta.23', '1.5.0-beta.24'}
     stage_timing = raw_timing or candidate == '1.5.0-beta.21'
     large_timing = candidate == '1.5.0-beta.20'
     cache_timing = large_timing or candidate == '1.5.0-beta.19'
@@ -522,7 +554,10 @@ def verify(candidate, archive=None):
         assert hashlib.sha256(Path(archive).read_bytes()).hexdigest() == installers[candidate]
     baseline, = installers.keys() - {candidate}
     recorded_failures = []
-    if raw_timing:
+    if candidate == '1.5.0-beta.24':
+        check_dng_input(read('dng-order'), installers, baseline, candidate, data['dng-six-node'])
+        check_startup(read('portrait-repeat'), installers, baseline, candidate, data['six-node'], repeat=True)
+    if candidate == '1.5.0-beta.23':
         check_deadline_probe(read('handoff'), baseline, installers)
         check_dng_input(read('dng-input'), installers, baseline, candidate, data['dng-six-node'])
         recorded_failures = check_large_retry(read('mac-revisit'), installers, baseline, candidate, checks)
@@ -552,7 +587,7 @@ def verify(candidate, archive=None):
             assert ref == support_map[candidate, 'default', setting]
             assert (ref == support_map[baseline, 'default', setting]) == (setting == 'standard')
     if bounds_only:
-        reference_version = {'1.5.0-beta.23': '1.5.0-beta.21',
+        reference_version = {'1.5.0-beta.24': '1.5.0-beta.21', '1.5.0-beta.23': '1.5.0-beta.21',
                              '1.5.0-beta.21': '1.5.0-beta.20', '1.5.0-beta.20': '1.5.0-beta.19',
                              '1.5.0-beta.19': '1.5.0-beta.18', '1.5.0-beta.18': '1.5.0-beta.17',
                              '1.5.0-beta.17': '1.5.0-beta.16'}.get(candidate, '1.5.0-beta.13')

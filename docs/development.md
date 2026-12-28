@@ -248,7 +248,10 @@ python tests/preview_records.py 1.5.0-beta.19 dist/raw_photo_editor-1.5.0-beta.1
 python tests/preview_records.py 1.5.0-beta.20 dist/raw_photo_editor-1.5.0-beta.20.zip
 python tests/preview_records.py 1.5.0-beta.21 dist/raw_photo_editor-1.5.0-beta.21.zip
 python tests/preview_records.py 1.5.0-beta.23 dist/raw_photo_editor-1.5.0-beta.23.zip
+python tests/preview_records.py 1.5.0-beta.24 dist/raw_photo_editor-1.5.0-beta.24.zip
 ```
+
+beta.23 的记录保留 macOS 15 的三次切图超时。校验历史数据时应区分记录完整性与产品是否通过测试。beta.24 增加同机四次独立的 6048×4032 JPEG 回访，每次在两张照片间切换四次。用 `tests/adaptive_preview_ui.py` 的 `--pinned-large` 模式，分别核对绘制时的条纹、原生 Viewer 的中心颜色、锁定位置和局部浮点像素。若超时，查看 `busy_ticks`、`mismatches`、`last_pixel` 和当前场景。两张图尺寸相同时，单看 Reader 和 Viewer 分辨率无法识别串图。
 
 #### macOS 合成线程与人像导出
 

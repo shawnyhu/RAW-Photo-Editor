@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0-beta.24 — 2026-12-29
+
+- On macOS Sequoia, refresh enabled preview effects when revisiting a cached large image with Keep Focus. Blender could finish switching scenes while the native Viewer still showed the previous photo. If Blender is busy, wait until it releases the graph before asking for an update.
+
 ## 1.5.0-beta.23 — 2026-12-29
 
 - Start a 1:1 Film detail as soon as a linked LibRaw photo finishes developing with the default camera profile, camera white balance and automatic exposure off. Recheck the source, grade and display before keeping the result. Single-channel, tiled and non-rendered views skip the early overlay.
