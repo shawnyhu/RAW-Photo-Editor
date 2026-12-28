@@ -171,6 +171,25 @@ def decodes(directory):
     print('PASS Reader and custom WB staged together, full export request invariant')
 
 
+def dng_cache(directory):
+    import gzip
+    path = directory / 'chart.DNG'
+    path.write_bytes(gzip.decompress((Path(__file__).parent / 'fixtures/highlight-chart.dng.gz').read_bytes()))
+    photo, _ = catalog.add_photo(bpy.context, path)
+    with patch.object(catalog, 'reader_camera_input', return_value='AUTO'):
+        full = catalog.request(photo, 'full')
+        detail = catalog.request(photo, 'preview', preview_limit=0)
+        fit = catalog.request(photo, 'preview', preview_limit=1024)
+    # Reconstruct the pre-fix cache identity independently. Never promote
+    # an old proxy carrying twice the native edge into this Reader.
+    stamp = catalog.file_stamp(Path(full['source'])) + ':wb-metadata-1:highlight-blend-1:camera-input-1'
+    old = catalog._request_key(photo.process_version, 'preview', stamp, fit['settings'])
+    assert fit['key'] != old
+    assert detail['key'] == full['key'] == catalog._request_key(
+        photo.process_version, 'full', stamp, full['settings'])
+    print('PASS stale DNG proxy invalidated with original shared full key')
+
+
 def recall(directory):
     key = (50, 20)
     digest = 'a' * 64
@@ -197,4 +216,5 @@ policy()
 scheduling()
 with TemporaryDirectory() as temp, patch.object(catalog, 'cache_dir', return_value=Path(temp)):
     decodes(Path(temp))
+    dng_cache(Path(temp))
     recall(Path(temp))

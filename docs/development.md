@@ -158,6 +158,35 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/retouch_status_ui.py -- --installed
 ```
 
+beta.11 的图块半径检查和查焦复测使用以下命令。图块半径检查从源码包读取胶片曲线，在修改胶片数据后重新运行。其余窗口用例需要新的标记文件。
+
+```sh
+python tests/film_density_bound.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/viewer_keep_focus_ui.py -- /path/to/focus-pin.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/pinned.txt --pinned
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/early.txt --detail --early-zoom
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/trace.txt --pan-grain --trace-pan
+```
+
+用 `--pinned` 检查两张 1920×1280 图像在六节点下的连续查焦。第一次切到新照片，随后五次在已看过的两张照片之间切换。每次检查原尺寸 Viewer 的目标颜色、解码键和可视区域中心偏差。记录中的 `first` 是原尺寸 Viewer 首次具备目标颜色，`aligned` 还要求视野已经恢复到 1:1 且中心偏差小于一个像素，`settled` 则需处理结束且视野连续稳定。beta.12 双平台计时完成后才增加了 `aligned`，旧记录只检查最终定位。
+
+单独运行 `viewer_keep_focus_ui.py` 检查侧栏、跳过照片、不同尺寸、反射和纵横画幅。用 `--early-zoom` 观察首次适屏时的放大，记录触发时的 Film 状态。用 `--trace-pan` 把解码完成、绑定、发出图块请求、主线程发现文件及其上传显示分开。带探针的时间用来定位等待，不合并到正常速度对照。
+
+若要定位切图等待，在上面的 `-P tests/adaptive_preview_ui.py` 前加 `-P tests/switch_probe.py`，末尾选择 `--pinned` 或 `--browse`。同时保存标准错误流。每次进入 `gallery._activate` 时重新计时。`SWITCH_PROBE` 行给出主线程调用的开始偏移和耗时，单位均为毫秒。嵌套调用会重复计入时间，不能相加。合成结束回调、恢复查焦位置、缩略图读回和屏幕上实际显示的时间应分别查看。
+
+可用自有的大尺寸原片复测实际画幅。第一条命令在后台比较旧、新颗粒边距，临时目录需要能容纳全幅浮点 EXR。第二条命令在窗口核对定点查焦，最后两个参数为已知的实际显影宽、高。请使用横向照片，避免在日志或仓库内提交私人照片。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_tile_raw.py -- /path/to/example.arw /path/to/example.dng
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/focus_zoom_ui.py -- /path/to/new-marker.txt /path/to/example.dng 3840 2160
+```
+
+用以下命令可在普通 Python 环境复核已提交的两平台对照表。安装包路径为可选参数。脚本校验版本与安装包摘要、按键顺序、预览时间先后、焦点漂移、相同平台和输入的胶片浮点、最终 JPEG 解码像素及人像蒙版摘要。它会列出有警告的测试，并在记录存在失败时退出非零。例如 beta.11 会报告 Windows 提前放大的失败。复核记录不能代替重新运行 Blender。
+
+```sh
+python tests/preview_records.py 1.5.0-beta.12 dist/raw_photo_editor-1.5.0-beta.12.zip
+```
+
 #### 与 Capture One 做同机交互对照
 
 [Capture One 与 Lightroom Classic 的公开数据和交互资料](benchmarks/public-preview-evidence.md)区分了预览生成、图库浏览和显影完成。记录插件测试时注明每个起止事件，以及是否等待全部处理完成。

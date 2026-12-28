@@ -19,10 +19,10 @@ Puget 的数据取自表中 **Raw Results (Seconds)** 区域。相同 CPU 在 22
 | 第一次放大 | [Capture One 放大查看](https://support.captureone.com/hc/en-us/articles/360002473237-Viewing-a-magnified-image)支持双击 100%、拖动和再次双击适屏。[Adobe 查看照片](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/view-photos.html)支持以点击处为中心缩放和按住空格临时查看。 | 已有双击定点和 Fit 切换。分别记录首块可辨、整幅可辨和焦点漂移。还需缩短首次全幅解码，临时按住查焦也值得测试。 |
 | 人像查焦 | [Capture One Focus Tool](https://support.captureone.com/hc/en-us/articles/360002477058-Focus-Tool-AI-Snap-to-Eye)在 100% 下提供含锐化的输出质量，支持眼睛或脸部居中。 | 本插件的图块是暂时显示层。皮肤识别按需运行，查焦点当前由用户指定。将来可利用已有且可信的脸部坐标，避免每次切图强制检测。 |
 | 反复浏览 | [Adobe 性能指南](https://helpx.adobe.com/lightroom-classic/desktop/technical-support/performance-guidelines/optimize-performance-lightroom.html)将 Library 的标准或 1:1 预览与 Develop 使用的 Camera Raw 缓存分开说明。[Capture One 缓存说明](https://support.captureone.com/hc/en-us/articles/30111725200413-The-Cache-folder-in-Capture-One)区分缩略图和中等分辨率预览。 | 目前同一查焦会话能复用近期图块。跨照片保留 1:1 结果还需测试内存上限、文件变更和调参后的失效。记录首次、反向返回及连续重复按键三个结果。 |
-| 同组对照 | [Lightroom Classic 比较视图](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html)能联动缩放和焦点。 | 当前主要覆盖单图查看。可进一步测试在同一连拍序列里跨图保持查焦位置，在裁切、旋转或方向改变后仍需校验映射。 |
+| 同组对照 | [Lightroom Classic 比较视图](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html)能联动缩放和焦点。 | beta.11 支持在单个 Viewer 中用图钉保留 1:1 位置，按方向键比较同构图连拍。遇到不兼容的方向或裁切恢复适屏。仍缺少并排联动比较和移动主体跟踪。 |
 
 ## 怎样复测
 
 使用[同机录屏指南](preview-comparison.md)的同一对图卡和同一套事件定义。新图卡右侧竖纹用来识别首次放大与返回，左侧横纹用来识别平移。首次与缓存后各自取样，场景依次覆盖无效果、编辑中和高像素原片。用同款软件自己的完整导出核对画质。记录 GPU、屏幕缩放、预览是否已生成、录屏帧率、最慢一次、未完成次数、崩溃和警告。
 
-本仓库的 [Blender 窗口记录](1.5.0-beta.10-preview.csv)和[按键记录](1.5.0-beta.10-browse.csv)适合比较插件版本。图块读取绘制后的帧缓冲，切图读取 Viewer 内容，输入由脚本触发。与其他应用做横向比较时，三款软件都应采用外部逐帧录屏。Windows 托管机上的软件显示驱动和 Mac 虚拟 Metal 也不能代替实际工作站。
+本仓库的 [Blender 窗口记录](1.5.0-beta.12-preview.csv)和[按键记录](1.5.0-beta.12-browse.csv)适合比较插件版本。图块读取绘制后的帧缓冲，切图读取 Viewer 内容，输入由脚本触发。在按键记录中，`browse` 对应适屏浏览，`pinned` 对应锁定 1:1 查焦。两组的输入尺寸不同。与其他应用做横向比较时，三款软件都应采用外部逐帧录屏。Windows 托管机上的软件显示驱动和 Mac 虚拟 Metal 也不能代替实际工作站。

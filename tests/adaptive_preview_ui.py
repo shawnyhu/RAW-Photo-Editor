@@ -156,10 +156,11 @@ def matches(photo, rgba):
     return a > .9 and (b-r if photo.name == 'blue.jpg' else r-b) > .01
 
 
-def wait_frame(area, region, photo, stage, start, *, full=False):
+def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     stable = None
     previous = None
     first = None
+    aligned = False
     while monotonic() - start < 480:
         yield
         assert not photo.error, photo.error
@@ -200,6 +201,14 @@ def wait_frame(area, region, photo, stage, start, *, full=False):
                     else:
                         assert bpy.ops.image.view_all(fit_view=True) == {'FINISHED'}
                 continue
+        if focus is not None and not aligned and not edited_preview._fit_requests:
+            # A full-size Viewer can precede the pending focus restore. Keep
+            # its first pixel separate from the point the user is inspecting.
+            frame = view(region)
+            drift = max(abs(frame[:2] - focus[:2]) * frame[2:])
+            if abs(frame[2] - WIDTH) < 2 and drift < 1. and matches(photo, pixel(viewer, size)):
+                print(f'{stage} aligned +{monotonic()-start:.3f}s {drift:.4f} px', flush=True)
+                aligned = True
         if early and stage == 'first fit':
             from bl_ext.user_default.raw_photo_editor import adaptive_preview
             if adaptive_preview._visible() == photo:
@@ -221,6 +230,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False):
             # Check a rendered pixel so a stale canvas of the right dimensions cannot pass.
             rgba = pixel(viewer, size)
             assert matches(photo, rgba), (stage, rgba)
+            assert focus is None or aligned, (stage, frame, focus)
             print(f'{stage} settled +{monotonic()-start:.3f}s {size} view {frame} RGBA {rgba}', flush=True)
             return frame
     raise AssertionError((stage, 'preview timed out', previous, photo.status, stable))
@@ -465,7 +475,8 @@ def check(folder):
                 yield
             assert frames == [p.scene.frame_current for p in (red, blue)]
             label = f'{"pinned" if pinned else "browse"} {i+1} {target.name}'
-            frame = yield from wait_frame(area, region, target, label, start, full=pinned)
+            frame = yield from wait_frame(area, region, target, label, start, full=pinned,
+                                          focus=reference if pinned else None)
             if pinned:
                 drift = max(abs(frame[:2]-reference[:2])*frame[2:])
                 print(f'pinned {i+1} error {drift:.4f} px', flush=True)

@@ -3,6 +3,8 @@
 
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 \
     --python-exit-code 1 -P tests/focus_zoom_ui.py -- /path/to/fresh-marker
+Append a local landscape photo and its expected developed width and height
+to exercise the actual decoder instead of the built-in JPEG chart.
 """
 from contextlib import closing
 from pathlib import Path
@@ -18,7 +20,9 @@ import OpenImageIO as oiio
 from bl_ext.user_default.raw_photo_editor import adaptive_preview, catalog, edited_preview, gallery, jobs
 
 
-marker = Path(sys.argv[sys.argv.index('--') + 1])
+args = sys.argv[sys.argv.index('--') + 1:]
+assert len(args) in {1, 4}
+marker = Path(args[0])
 assert not marker.exists() and not bpy.app.background
 
 
@@ -35,11 +39,15 @@ def test(folder):
         assert bpy.ops.blender_raw.new_workspace() == {'FINISHED'}
     while not window.workspace.get('blender_raw_workspace') or gallery._timers:
         yield
-    path = folder / 'test.jpg'
-    size = (1920, 1080)
-    with closing(oiio.ImageOutput.create(str(path))) as writer:
-        assert writer.open(str(path), oiio.ImageSpec(*size, 3, oiio.UINT8))
-        assert writer.write_image(np.full((*size[::-1], 3), 128, np.uint8))
+    if len(args) == 4:
+        path = Path(args[1]).resolve(strict=True)
+        size = int(args[2]), int(args[3])
+    else:
+        path = folder / 'test.jpg'
+        size = (1920, 1080)
+        with closing(oiio.ImageOutput.create(str(path))) as writer:
+            assert writer.open(str(path), oiio.ImageSpec(*size, 3, oiio.UINT8))
+            assert writer.write_image(np.full((*size[::-1], 3), 128, np.uint8))
     assert bpy.ops.blender_raw.import_photos(filepath=str(path)) == {'FINISHED'}
     photo = catalog.library(bpy.context).photos[0]
     photo.scene.render.compositor_device = 'CPU'
@@ -76,6 +84,7 @@ def test(folder):
     assert key.active and key.type == 'LEFTMOUSE' and key.value == 'DOUBLE_CLICK'
     assert not (key.ctrl or key.alt or key.shift or key.oskey or key.any)
     assert max(space.image.size) < max(size)
+    assert adaptive_preview.source_edge(photo) == max(size), (adaptive_preview.source_edge(photo), size)
     center, fit = framing()
     assert abs(center[0]-.5) < .01 and abs(center[1]-.5) < .01
     assert (yield from focus(60, 45)) == {'PASS_THROUGH'}
@@ -105,6 +114,7 @@ def test(folder):
     yield
     center = region.view2d.region_to_view(cx, cy)
     _, width = framing()
+    print(f'FOCUS_VIEW {size} displayed width {width:.3f} px', flush=True)
     error = max(abs(old-new)*n for old, new, n in zip(expected, center, size))
     assert abs(width-size[0]) < 1. and error < 1., (center, expected, width, error)
     assert (yield from focus(cx, cy)) == {'FINISHED'}
