@@ -123,7 +123,9 @@ def interrupted_decode(directory):
     request = dict(output=str(output), mode='preview', settings={})
     process, scratch = Mock(), Mock()
     process.poll.return_value = None
-    with (patch.object(engine, 'bpy', SimpleNamespace(app=SimpleNamespace(background=False))),
+    context = SimpleNamespace(window_manager=SimpleNamespace(blender_raw_keep_focus=False))
+    with (patch.object(engine, 'bpy', SimpleNamespace(app=SimpleNamespace(background=False), context=context)),
+          patch.object(engine.focus_cache, 'clear') as clear_crops,
           patch.object(engine, '_worker', None), patch.object(engine, '_failure', None),
           patch.object(engine, '_intent', None), patch.object(engine, '_swap', None),
           patch.object(engine, '_visible', return_value=b), patch.object(engine, '_modal', return_value=False),
@@ -173,6 +175,7 @@ def interrupted_decode(directory):
         with patch('builtins.print') as report:
             engine.tick(True)
             report.assert_called_once()
+        clear_crops.assert_called_once_with()
         failure.assert_called_once()
         assert engine._failure[0] == engine._intent
 
