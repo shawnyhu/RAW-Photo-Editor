@@ -775,3 +775,39 @@ Windows 两次都另开进程。[额外两次诊断](https://github.com/shawnyhu
 [macOS 26.7.3 与 Blender 5.3.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52228790140/job/161511671008) 按新、旧、新、新加探针顺序运行压力测试。前三个进程未见警告。第四个进程第三次开始预览后，在主线程 `edited_preview._cancel` 记录之后出现 `Python context internal state bug`，共 4732 行。该回调只清除完成标记，日志顺序不能证明是它触发。工作线程探针共记录 168 次 Python 调用，均为六种节点的 `poll`。四轮均正常关闭，各完成 18 次打开和 6 张完整预览，未保存项目。Windows 同样完成一轮，未见警告。测试退出正常并不等于未出现警告。Blender 5.3.1 的计数竞争及上游修复见前文，不能把重复的警告行数当作独立崩溃次数。诊断探针会改变时序，不能据此认定只有探针才能触发。
 
 [同机录屏指南](benchmarks/preview-comparison.md)和[离线工具](../tools/measure_preview.py)统一使用图卡、物理像素位置和视频帧时间，兼容变帧率并检查旧画面。合成视频回归通过。Linux 隔离窗口实录也发现，如果侧栏遮住取样框或条纹只闪现一帧，应保留为未确认。该次录屏没有与输入时钟同步，未作为计时结果。当前机器没有可用的 Capture One 和 Lightroom 同机基准，尚未验证达到两者水平。
+
+### 1.5.0-beta.8 · 从首块实际显示开始计时
+
+beta.7 在写出首块后立即计时。如果主线程忙着上传纹理，用户见到图块时可能已经错过这次机会。[92d858f](https://github.com/shawnyhu/RAW-Photo-Editor/commit/92d858f) 让主线程在第一次画出图块后的定时器回调中删除临时数组作为确认。由后台检查文件状态，绘制回调不做 I/O。为首块最多预留 700 毫秒，之后保留 320 毫秒接收平移。切图、过期、失败均清理临时文件。另在 [preview_view.py](../blender_raw/preview_view.py) 统一了 1:1 按钮和双击动作对缩放舍入误差的容限，避开弹窗、播放和其他模态工具。等待美肤画笔时按左右键不会再传给时间线。
+
+Linux Blender 5.3.0 调试配置中，用相同 3600×2400 图卡，在前台取到文件后又人为等待 330 毫秒。旧调度启动另一个进程，平移用时 16.54 秒。新调度复用已有进程，用时 7.42 秒。返回均为 0.075 秒。两轮整幅稳定反而从 108.02 变到 124.40 秒。这个带延迟的实验只用于验证接收窗口，不能推断实际速度。
+
+[双平台安装测试](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52230482824)使用 SHA-256 `0839b9728221f0f6c83f5f6e3d2abfd1518110102cdaf161aa76fa8dade5f426`，对照仍为 beta.6。[16 轮窗口数据](benchmarks/1.5.0-beta.8-preview.csv)中，每个平台的两版各跑两次颗粒和平移，对换先后顺序，再各跑两次无颗粒查焦和切图。Mac 颗粒平移中位数从 8.34 秒降至 0.74 秒，两次均为共享进程，但首块从 2.42 秒变到 3.44 秒。Windows 平移从 45.88 秒降至 28.38 秒，仍然两次都另开进程。即使解决了首块显示确认，合成期间的调度仍会延迟。这是下一次修改要解决的问题。
+
+[macOS 15.8.3 普通窗口任务](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52230482824/job/161517067793) 在新版第一次 `--pan-grain` 时记录了 2284 行 Python 上下文警告，第一条已在进程日志开头，无法从它确定触发的操作。该次未开启线程探针，后续相同测试未重现。不能将 beta.7 的警告归咎于探针。该次窗口仍完成首次放大、平移、返回和整幅接管，最终中心误差记录为 0.000 像素。核对 [Blender 5.3 发布分支](https://github.com/blender/blender/blob/blender-v5.3-release/source/blender/python/intern/bpy_interface.cc#L135) 时仍为 5.3.1，计数递增在获取 GIL 之前。插件没有静音错误输出，也没有尝试替换 Blender 的锁或回调实现。
+
+Windows 的[完整六节点导出](benchmarks/1.5.0-beta.8-six-node.csv)共 8 张，复核图卡和非空人像蒙版，胶片浮点、JPEG 解码像素和对应蒙版与同机对照相同。[Mac 26 导出与压力任务](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52230482824/job/161517067851) 等待 15 分钟后因没有分配到执行器而取消，无结果。此中间版本没有作为两平台验收包交付。
+
+### 1.5.0-beta.9 · 合成期间继续处理已验证区域的平移
+
+Windows 的 beta.7 诊断指出，主线程在等待 Reader 合成时只取回首块，平移会等到合成空闲才提交。此时首个渲染进程的等待期可能早已结束，整幅任务又尚未到达。[685113a](https://github.com/shawnyhu/RAW-Photo-Editor/commit/685113a) 在 [adaptive_preview.py](../blender_raw/adaptive_preview.py) 的主线程定时器中调用 [viewport_tile.py](../blender_raw/viewport_tile.py) 的 `during_composite`。它只使用上次核对过的配方、输入路径和绘制区域。原生渲染、导出、修订号改变或请求在途时不提交。合成期间不读取节点树，不启动子进程，错过接收时保留最后的视野需求，稍后重新校验。
+
+[film_session.py](../blender_raw/film_session.py) 在原有等待期结束且没有其他请求时，允许空闲渲染器继续接收一块。空闲总时限 15 秒。整幅或其他图块已入队就直接结束额外等待，每 30 毫秒检查一次。没有抢占已运行的整幅扫描。[队列回归](../tests/viewport_queue.py)覆盖 2.5 秒合成、整幅请求提前到来、失去界面、取消、过期和竞争失败。在本地另用 Blender 5.3.0 调试配置及 2400×1600 图卡，人为保持合成忙碌并延迟主线程取回 1.1 秒。记录到 `offer True busy True`，两次查焦都用同一进程，完整接管后中心误差为 0.000 像素。该诊断不计入两平台速度。
+
+[安装与渲染](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52231128450)和[键盘切图](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52231758251)使用同一个 SHA-256 为 `794928c19bce1380bcea9c6e50422d74df9ae6f1382ce173c44ca02a5799255e` 的候选包。每台机器重新安装 beta.6 作本轮基准，不能跨任务拿 beta.7 和 beta.8 的绝对时间比较。预览、导出、硬件和统计口径沿用 beta.7。Mac 颗粒测试在同一台机器先新后旧再先旧后新，Windows 用两台机器对换顺序。每个平台每个版本每种预览各两次。另跑的延迟绑定测试和调度探针不参与速度统计。
+
+[16 轮 1:1 窗口对照](benchmarks/1.5.0-beta.9-preview.csv)中，Mac 颗粒平移中位数从 8.96 秒降至 0.65 秒，Windows 从 57.68 秒降至 6.01 秒。两端新版都两次命中已有进程，Windows 单独的调度探针也在合成期间记录到请求被接受。Mac 带颗粒首块中位数从 2.46 秒增至 3.54 秒。无颗粒切到下一张的首帧也未稳定改善，Mac 从 0.37 秒变成 1.47 秒，Windows 从 2.35 秒变成 3.42 秒。对照样本少，绝对时间受不同虚拟机负载影响。
+
+[方向键复测](benchmarks/1.5.0-beta.9-browse.csv)在两张相同尺寸、中心颜色不同的照片间按键 12 次。两端均未误选或改变时间线。首次和此后 11 次首帧中位数分别为 Mac 0.445 和 0.160 秒、Windows 2.039 和 1.304 秒。该场景从适屏开始反复查看同两张照片，和完成放大、返回适屏再切换未打开的照片有区别。Blender 定时器每次返回 80 毫秒，实际调度可能晚于该时间。
+
+[Windows 反序组](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52231128450/job/161519127448) 在 beta.9 首次无颗粒适屏、Reader 已就绪但 Viewer 尚未出现时开始报告 Python 上下文错误，共 15072 行。该进程完成测试并正常退出。与 Mac 的结果合看，不能把问题归因于单一操作系统、颗粒或查焦平移。所有数据记录警告行数，未将其计作崩溃。
+
+#### Windows 显示驱动对照
+
+[独立测试](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52232147393) 读取到 `D3D12 (Microsoft Basic Render Driver)`。此设备用软件执行图形命令，未被原来的 llvmpipe、softpipe 和 SwiftShader 判断覆盖。固定 Windows 虚拟机、beta.9 安装包、Vulkan 胶片处理、两张图卡和六节点栈，另开四个 Blender 进程，只将 Blender 合成器按 GPU、CPU、CPU、GPU 的顺序设置。
+
+[48 次按键](benchmarks/1.5.0-beta.9-device.csv)中，每个进程除去首次切换后，各模式分别有 22 次观测。GPU 合成时中位数 1.5105 秒，最慢 1.552 秒。CPU 时中位数 0.261 秒，最慢 0.264 秒，等待时间缩短约 83%。该结论只适用于实测的软件显示设备。不能据此建议独显电脑改用 CPU。
+
+#### 六节点导出与 Mac 补测
+
+最初的 macOS 26 任务也因执行器容量不足而没有启动。[macOS 15.8.3 补测](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52232639008/job/161523930836)重新验证了同一份 beta.9 和 beta.6。新、旧、新、新加探针四轮压力测试的上下文警告分别为 2842、6492、0、0 行，每轮完成 18 次打开和 6 次完整预览。旧版和新版均复现，未发生异常退出。两端的 64 种胶片开关颗粒对照一致。[16 张成片](benchmarks/1.5.0-beta.9-six-node.csv)按同系统、同输入核对胶片浮点、输出像素和适用蒙版，均与基准相同。未残留 EXR。首张和后续各只有一张样本，不能据此推断批量导出的长期变化。
