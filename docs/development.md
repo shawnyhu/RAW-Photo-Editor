@@ -172,7 +172,9 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 改用 `--pinned-detail` 可以测锁定 1:1 后首次切图的局部清晰时间。只有第二张图卡有两像素条纹。脚本要求在屏幕绘制后看到该条纹，再检查最终 Viewer 的同一区域。看 `PINNED_DETAIL` 的 `tile_s`，单独记录整幅 Viewer 的 `first` 和 `aligned`。这组图卡与 `--pinned` 略有不同，不能混算。
 
-单独运行 `viewer_keep_focus_ui.py` 检查侧栏、跳过照片、不同尺寸、反射和纵横画幅。用 `--early-zoom` 观察首次适屏时的放大，记录触发时的 Film 状态。用 `--trace-pan` 把解码完成、绑定、发出图块请求、主线程发现文件及其上传显示分开。带探针的时间用来定位等待，不合并到正常速度对照。
+用 `--pinned-paint` 单独验证锁定查焦。红图横纹和蓝图竖纹位于相同位置。脚本只在场景正确、达到 1:1、中心偏差小于一个像素且条纹方向正确时记录 `PINNED_PAINT`。原生 Viewer 和叠加层可能处于不同的帧缓冲中。`unobserved` 表示绘制回调未读到目标条纹，不能解读为图像没有显示。最终仍检查原生 Viewer 的颜色、条纹和焦点。对照应用用[录屏工具](benchmarks/preview-comparison.md)中的 `pin-blue` 和 `pin-red` 事件。
+
+单独运行 `viewer_keep_focus_ui.py` 检查侧栏、跳过照片、不同尺寸、反射和纵横画幅。用 `blender -b --offline-mode --python-exit-code 1 -P tests/focus_handoff.py` 验证仅匹配的合成唤醒查焦，合成繁忙时有重试上限，缺少签名时回退适屏。用 `--early-zoom` 观察首次适屏时的放大，记录触发时的 Film 状态。用 `--trace-pan` 把解码完成、绑定、发出图块请求、主线程发现文件及其上传显示分开。带探针的时间用来定位等待，不合并到正常速度对照。
 
 从 beta.17 的测试脚本开始，`PAN_PAINT` 在目标中心误差小于 3 个原图像素、上传的纹理覆盖取样区、帧缓冲能分辨两像素条纹时计时。`PAN_GRAIN` 仍记录测试定时器恢复后的时间。两者都从执行平移命令后算起，`0` 是平移到新区，`1` 是返回。若整幅合成先到，`source viewer` 表示改用 Viewer 像素检查，无法推断实际屏幕绘制时刻。
 
@@ -202,12 +204,15 @@ blender -b --offline-mode --python-exit-code 1 -P tests/film_mixed_batch.py -- -
 
 用 `blender -b --offline-mode --python-exit-code 1 -P tests/film_window_read.py` 单独复测显影 EXR 的图块读取。默认使用平滑渐变和随机浮点数据。追加 `-- /path/to/file.jpg /path/to/file.arw` 可对比自有原片，显影后的尺寸至少为 2048×1536。每张图取 10 处矩形，每处交错运行已安装的读取逻辑和按 ZIP 块对齐的四种批次，检查浮点位模式一致。计时包含打开和关闭文件，不包含生成测试文件、Film 渲染或图像上传。该实验不修改扩展行为。
 
+若要在同一进程内排除两次启动间系统负载变化的影响，改用 `-- --paired 24 /path/to/file.arw /path/to/file.jpg`。每张图取 24 个位置，每个位置用 beta.17 固定 128 行的读法和已安装实现各读一次。读取顺序按 AB、BA、BA、AB 循环，左右区域交错，要求每个浮点数的位模式相同。次数可改为 4 的正整数倍。不清理系统文件缓存。这个对照只覆盖读取策略，两个完整安装包仍要各自验证。
+
 用以下命令可在普通 Python 环境复核已提交的两平台对照表。安装包路径为可选参数。脚本校验版本与安装包摘要、按键顺序、预览时间先后、焦点漂移、相同平台和输入的胶片浮点、最终 JPEG 解码像素及人像蒙版摘要。它会列出有警告的测试，并在记录存在失败时退出非零。例如 beta.11 会报告 Windows 提前放大的失败。复核记录不能代替重新运行 Blender。
 
 ```sh
 python tests/preview_records.py 1.5.0-beta.13 dist/raw_photo_editor-1.5.0-beta.13.zip
 python tests/preview_records.py 1.5.0-beta.16 dist/raw_photo_editor-1.5.0-beta.16.zip
 python tests/preview_records.py 1.5.0-beta.17 dist/raw_photo_editor-1.5.0-beta.17.zip
+python tests/preview_records.py 1.5.0-beta.18 dist/raw_photo_editor-1.5.0-beta.18.zip
 ```
 
 #### Windows 颗粒与分块接缝

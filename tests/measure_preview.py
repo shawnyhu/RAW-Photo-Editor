@@ -57,6 +57,11 @@ with TemporaryDirectory() as directory:
     assert measure(frames, .16, .33, 'pan')[0] == 'already visible'
     assert measure(frames, .11, .18, 'pan') == ('visible', 10., 20.)
     assert measure(frames, .33, .40, 'back') == ('visible', 10., 20.)
+    assert measure(frames, .04, .20, 'pin-red') == ('visible', 80., 20.)
+    assert measure(frames, .16, .40, 'pin-blue') == ('visible', 180., 20.)
+    assert measure(frames, .16, .33, 'pin-red')[0] == 'already visible'
+    assert measure(frames, .07, .20, 'pin-red')[0] == 'no baseline'
+    assert measure(frames, .16, .36, 'pin-blue')[0] == 'unresolved'
     # Clip starts at a nonzero timestamp. Three frames are missing immediately
     # before blue appears, then a loading overlay briefly hides the same blue.
     vfr = Path(directory) / 'vfr.mkv'

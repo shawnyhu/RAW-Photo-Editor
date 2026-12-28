@@ -25,6 +25,8 @@ def build(charts, target):
     }
     for name in ('red.jpg', 'blue.jpg'):
         files[name] = (charts / name).read_bytes()
+        if (charts / 'pinned').is_dir():
+            files['pinned/' + name] = (charts / 'pinned' / name).read_bytes()
     with ZipFile(target, 'x', compression=ZIP_DEFLATED) as archive:
         for name, data in files.items():
             archive.writestr(name, data)

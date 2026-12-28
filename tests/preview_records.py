@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check paired beta.11+ preview records without Blender or private originals.
 
-Run python tests/preview_records.py 1.5.0-beta.17 [path/to/candidate.zip].
+Run python tests/preview_records.py 1.5.0-beta.18 [path/to/candidate.zip].
 This checks the integrity of the recorded comparison, not the binaries' behavior.
 """
 import csv
@@ -80,7 +80,7 @@ def check_browse(browse, pinned, resize_suite):
 
 def check_pinned(records, checks):
     expected = {(r['job'], r['test'], r['profile']) for r in checks
-                if r['result'] == '0' and 'pinned' in r['test']}
+                if r['result'] == '0' and ('pinned' in r['test'] or r['test'] == 'adaptive_preview_ui-paint')}
     assert expected == {(r['job'], r['test'], r['version']) for r in records}
     for identity in expected:
         rows = [r for r in records if (r['job'], r['test'], r['version']) == identity]
@@ -89,6 +89,45 @@ def check_pinned(records, checks):
             assert r['photo'] == ('blue.jpg' if i % 2 == 0 else 'red.jpg')
             assert 0 < float(r['first_s']) <= float(r['aligned_s']) <= float(r['settled_s'])
             assert 0 <= float(r['center_error_px']) < 1
+            if r['test'] == 'adaptive_preview_ui-paint':
+                assert r['paint_s'] == 'unobserved' or 0 < float(r['paint_s']) <= float(r['settled_s']) + .001
+            else:
+                assert not r.get('paint_s')
+
+
+def check_handoff(data, checks, baseline, candidate, platform):
+    def rows(name):
+        return [r for r in data[name] if r['platform'] == platform]
+
+    # First visit (round 1) builds a Reader. Keep probe runs and the
+    # separate smoke test out of the paired warm comparison.
+    paired = [r for r in rows('pinned') if re.fullmatch(r'adaptive_preview_ui-(old)?pinned[0-3]', r['test'])]
+    assert len(paired) == 24 and len({r['job'] for r in paired}) == 1
+    for i, version in enumerate((baseline, candidate, candidate, baseline)):
+        group = [r for r in paired if r['test'].endswith(str(i))]
+        assert len(group) == 6 and all(r['version'] == version for r in group)
+    for version in (baseline, candidate):
+        warm = [r for r in paired if r['version'] == version and int(r['round']) > 1]
+        print(platform, version, 'cached switches', len(warm),
+              'first_s', median(float(r['first_s']) for r in warm),
+              'aligned_s', median(float(r['aligned_s']) for r in warm))
+        cases = {(r['job'], r['test']) for r in checks if r['platform'] == platform
+                 and r['profile'] == version and r['result'] == '0'}
+        samples = [r for r in rows('switch-trace') if r['version'] == version]
+        assert sorted(int(r['round']) for r in samples) == list(range(2, 7))
+        for r in samples:
+            assert (r['job'], r['test']) in cases and r['test'].endswith('pinned-switch')
+            post_end = float(r['post_start_ms']) + float(r['post_elapsed_ms'])
+            delay = float(r['fit_start_ms']) - post_end
+            assert post_end > 0 and delay >= -.011 and abs(delay - float(r['delay_ms'])) < .011
+        windows = [r for r in rows('window-read') if r['version'] == version]
+        assert len(windows) == 20
+        for size in [(3600, 2400), (7008, 1800)]:
+            group = [r for r in windows if (int(r['width']), int(r['height'])) == size]
+            assert sorted(int(r['round']) for r in group) == list(range(1, 11))
+            for r in group:
+                assert (r['job'], r['test']) in cases and r['test'].startswith('film_window_read-')
+                assert float(r['read_ms']) > 0 and int(r['channels']) == 3
 
 
 def check_pan_trace(records, checks):
@@ -125,7 +164,8 @@ def verify(candidate, archive=None):
 
     checks = read('checks')
     successful = {(r['job'], r['platform'], r['profile']) for r in checks if r['result'] == '0'}
-    pan_timing = candidate == '1.5.0-beta.17'
+    focus_timing = candidate == '1.5.0-beta.18'
+    pan_timing = focus_timing or candidate == '1.5.0-beta.17'
     bounds_only = pan_timing or candidate in {'1.5.0-beta.14', '1.5.0-beta.15', '1.5.0-beta.16'}
     data = {name: read(name) for name in ('preview', 'six-node')}
     if pan_timing:
@@ -133,6 +173,8 @@ def verify(candidate, archive=None):
         check_pan_trace(data['pan-trace'], checks)
         data['pinned'] = read('pinned')
         check_pinned(data['pinned'], checks)
+    if focus_timing:
+        data.update({name: read(name) for name in ('switch-trace', 'window-read')})
     if not bounds_only:
         data.update({name: read(name) for name in ('trace', 'browse')})
     resize_suite = any(r['test'] == 'film_preview_session' for r in checks)
@@ -166,7 +208,8 @@ def verify(candidate, archive=None):
             assert ref == support_map[candidate, 'default', setting]
             assert (ref == support_map[baseline, 'default', setting]) == (setting == 'standard')
     if bounds_only:
-        assert baseline == ('1.5.0-beta.16' if pan_timing else '1.5.0-beta.13')
+        reference_version = '1.5.0-beta.16' if pan_timing else '1.5.0-beta.13'
+        assert baseline == ('1.5.0-beta.17' if focus_timing else reference_version)
         for job in {r['job'] for r in data['preview']}:
             runs = sorted((r for r in data['preview'] if r['job'] == job), key=lambda r: int(r['process']))
             versions = [r['version'] for r in runs]
@@ -181,7 +224,17 @@ def verify(candidate, archive=None):
                                           and r['result'] == '0' for r in checks)
         check_detail(data['detail'], baseline, candidate)
     platforms = {r['platform'] for r in data['preview']}
-    assert sorted(p.split('-')[0] for p in platforms) == ['Windows', 'macOS']
+    if focus_timing:
+        focus_platforms = {r['platform'] for r in data['pinned'] if r['test'].endswith('pinned-switch')}
+        assert sorted(p.split('-')[0] for p in focus_platforms) == ['Windows', 'macOS']
+        for host in sorted(focus_platforms):
+            required = {'focus_handoff', 'viewer_navigation_ui', 'viewer_keep_focus_ui',
+                        'native_install_smoke-headless', 'viewer_keep_focus_ui-probe', 'adaptive_preview_ui-paint'}
+            assert required <= {r['test'] for r in checks if r['platform'] == host
+                                and r['profile'] == candidate and r['result'] == '0'}
+            check_handoff(data, checks, baseline, candidate, host)
+        assert platforms == {r['platform'] for r in data['six-node']} == {r['platform'] for r in data['pan-trace']}
+    assert sorted(p.split('-')[0] for p in platforms) == ['Windows', 'macOS'], 'Incomplete platform coverage'
     for platform in sorted(platforms):
         reference = {}
         for version in (baseline, candidate):
@@ -193,6 +246,8 @@ def verify(candidate, archive=None):
                 if version == candidate:
                     required = {'focus_zoom_ui', 'viewport_queue', 'adaptive_preview_ui-pinned',
                                 'adaptive_preview_ui-rapid', 'adaptive_preview_ui-cache', 'preview_crash_stress-stress'}
+                    if focus_timing:
+                        required.add('native_install_smoke')
                     assert required <= {r['test'] for r in checks if r['platform'] == platform
                                         and r['profile'] == version and r['result'] == '0'}
             cases = [('Production', 'pan_paint_s' if pan_timing else 'pan_new_s')]

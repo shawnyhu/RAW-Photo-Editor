@@ -15,6 +15,8 @@ import sys
 
 WIDTH, HEIGHT = 48, 8
 FRAME = WIDTH * HEIGHT * 3
+TARGETS = {'zoom': 'vertical', 'pan': 'horizontal', 'back': 'vertical', 'red': 'red', 'blue': 'blue',
+           'pin-red': 'horizontal', 'pin-blue': 'vertical'}
 
 
 def samples(video, center, end):
@@ -70,8 +72,7 @@ def classify(pixels):
 
 def measure(frames, start, end, action, *, legacy=False):
     """Report the first of two matching frames after observing a non-target image."""
-    target = dict(zoom='vertical', pan='vertical' if legacy else 'horizontal',
-                  back='vertical', red='red', blue='blue')[action]
+    target = 'vertical' if legacy and action == 'pan' else TARGETS[action]
     first = bisect_left(frames, start, key=lambda frame: frame[0])
     if first == 0:
         return 'no baseline', '', ''
@@ -83,6 +84,8 @@ def measure(frames, start, end, action, *, legacy=False):
     if baseline == target and not (legacy and action in ('pan', 'back')):
         return 'already visible', '', ''
     if target in ('red', 'blue') and baseline not in ('red', 'blue'):
+        return 'no baseline', '', ''
+    if action.startswith('pin-') and baseline not in ('vertical', 'horizontal'):
         return 'no baseline', '', ''
     armed = baseline != target
     candidate = None
@@ -106,14 +109,14 @@ def main():
     cli.add_argument('recording', type=Path)
     cli.add_argument('--center', nargs=2, type=int, required=True, metavar=('X', 'Y'))
     cli.add_argument('--event', nargs=2, action='append', required=True, metavar=('SECONDS', 'ACTION'),
-                     help='Repeat for each zoom, pan, back, red or blue action in time order')
+                     help='Repeat actions in time order. Choices are ' + ', '.join(TARGETS))
     cli.add_argument('--timeout', type=float, default=120.)
     cli.add_argument('--legacy', action='store_true',
                      help='Use only for old recordings with vertical stripes on both sides')
     args = cli.parse_args()
     try:
         events = [(float(t), name) for t, name in args.event]
-        if (any(not math.isfinite(t) or t <= 0 or name not in {'zoom', 'pan', 'back', 'red', 'blue'}
+        if (any(not math.isfinite(t) or t <= 0 or name not in TARGETS
                 for t, name in events) or any(b[0] <= a[0] for a, b in zip(events, events[1:]))
                 or not 0 < args.timeout <= 600):
             raise ValueError('Check actions, increasing positive event times and a timeout up to 600 seconds')
