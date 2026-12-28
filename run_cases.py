@@ -29,6 +29,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
+    if tag=='-reference':env['SPEKTRAFILM_VULKAN_TILE_MODE']='legacy'
     start=time.monotonic()
     with f.open('wb') as log:
         try:
@@ -52,15 +53,30 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
+            if line.startswith(('CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PAN_TRACE','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','GRAIN_SUPPORT','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
-profiles={'1.5.0-beta.14':new}
+profiles={'1.5.0-beta.16':new}
 for version,archive in [('1.5.0-beta.13','release.zip')]:
     previous=str(Path(new).with_name('profile-'+version))
     Path(previous).mkdir(exist_ok=True)
     subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path(archive).resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
     profiles[version]=previous
+if suite=='support':
+    results={}
+    for tag,profile in [('-previous',profiles['1.5.0-beta.13']),('-current',new),('-reference',new)]:
+        run('film_vulkan_support',profile,tag,limit=800)
+        lines=(out/('film_vulkan_support'+tag+'.log')).read_text(errors='replace').splitlines()
+        results[tag]={l.split()[2]:l.split()[3] for l in lines if l.startswith('GRAIN_SUPPORT ')}
+        assert len(results[tag])==2, results
+    assert results['-current']==results['-reference'],results
+    assert results['-previous']['standard']==results['-current']['standard']
+    print('VERIFY_EXTREME',results['-previous']['extreme']!=results['-current']['extreme'])
+    for version,profile in profiles.items():
+        run('film_grain_layout --pixels --hashes results/grain-'+version+'.json',profile,'-'+version)
+    maps=[json.loads((out/('grain-'+label+'.json')).read_text()) for label in profiles]
+    assert maps[0]==maps[1] and len(maps[0])==64
+    print('GRAIN_PARITY',len(maps[0]),'mismatches []',flush=True)
 if suite in ('pan','ui','reverse'):
     ref=profiles['1.5.0-beta.13']
     for i,profile in enumerate([new,ref,ref,new] if suite=='reverse' else [ref,new,new,ref]):
@@ -74,7 +90,7 @@ if suite in ('pan','ui','reverse'):
         run('preview_crash_stress',new,'-stress',ui=True,limit=680)
         run('adaptive_preview_ui',new,'-cache',ui=True,limit=900)
 for suite in (['normal','portrait'] if suite=='ui' else [suite] if suite in ('normal','portrait') else []):
-    candidate,ref='1.5.0-beta.14','1.5.0-beta.13'
+    candidate,ref='1.5.0-beta.16','1.5.0-beta.13'
     order=[candidate,ref] if suite in ('large33','portrait','reverse24') else [ref,candidate]
     if suite=='reverse24':suite='large24'
 

@@ -40,6 +40,7 @@ def build(args):
         run("git", "apply", "--no-index", HERE / "frame-resources.patch")
         run("git", "apply", "--no-index", HERE / "grain-layout.patch")
         run("git", "apply", "--no-index", HERE / "viewport.patch")
+        run("git", "apply", "--no-index", HERE / "grain-support.patch")
         run(sys.executable, HERE / "grain_layout.py")
         shaders = root / "shaders"
         binaries = []

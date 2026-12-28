@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: read
 env:
-  INSTALLER_SHA256: 2d691ce898da6635ba5836bcbe324174d2a553eaaf093eb97adafe4e57a6c46f
+  INSTALLER_SHA256: 953b2c880b935593595e0c869bb8165ce7c6d8726254cbb86a3fdf0f44fe4c31
 jobs:
   recover:
     runs-on: ubuntu-24.04
@@ -29,6 +29,8 @@ jobs:
         include:
           - os: macos-15
             suite: ui
+          - os: windows-2025
+            suite: support
           - os: windows-2025
             suite: pan
           - os: windows-2025

@@ -1,3 +1,9 @@
+2026-12-28 — RAW Photo Editor Vulkan Production grain overlap
+
+Account for the final density blur after film layer and microstructure
+filtering in both tile placement and compute dispatch. Preserve the
+existing 64 pixel overlap when sufficient. Shader and film data unchanged.
+
 2026-12-28 — RAW Photo Editor interactive preview reuse
 
 Keep one native renderer in the serial preview worker across Fit, local
