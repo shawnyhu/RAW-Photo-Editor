@@ -1653,3 +1653,28 @@ MAD 是相对中位数的绝对偏差中位数。Film 和蒙版各自的 MAD 下
 [167 个主测试进程](benchmarks/1.5.0-beta.24-checks.csv)均正常退出，Windows 46 个、macOS 15 共 58 个、macOS 26 共 63 个。另有 4 个 Windows 进程和 32 个 macOS 26 进程进行上述补测。合计 203 个进程，无崩溃和 Python 上下文警告。两个 Mac 的工作线程探针都为零。Windows 探针仍观测到工作线程上的 Python 调用，不能据此声称所有平台均无工作线程回调。
 
 112 次完整导出包括主测试 36 次 JPEG 输入、12 次 DNG 输入、24 次 Mac 独立首张，以及 Windows 8 次和 Mac 32 次补测。各自平台同一输入下，两版 Film 浮点 RGBA、解码后的 JPEG 像素和人像非空蒙版的 SHA-256 均一致。未发现残留的临时 EXR。远端用可重建的测试图和项目人像素材生成输入，没有上传个人原片。本次结论仅涵盖这些输入、参数与测试硬件，不代表所有相机、独显、实体 Mac 或与 Capture One 的直接对比。
+
+## 2026-12-29 · 1.5.0 正式版 · 安装包与渲染验收
+
+从 `7150d6e`（beta.24）转为正式版。构建提交 [`1a742eb`](https://github.com/shawnyhu/RAW-Photo-Editor/commit/1a742eb5dcf1f2f9b2236cb75f4ebea4ee1108d6) 更新了版本号、README、用户指南和变更记录。用 Blender 5.3.0 构建并验证一次安装包。解压比对两个版本全部 175 项，仅 `blender_manifest.toml` 的版本号不同。后续提交只补充本条验收记录。
+
+[验收脚本](https://github.com/shawnyhu/RAW-Photo-Editor/blob/c2d98321bce94d5c339a5921d6ba8e3936a72b5c/run_cases.py) 在每台托管机上校验并离线安装同一份 ZIP。对照包为 beta.24，SHA-256 为 `87c72fc1b44cef118215611e43a364ec4bbdca56792ea3bec19cb18b802a040f`。下表按环境统计实际运行的 Blender 测试进程数。安装步骤和环境检查另计。
+
+| 系统和 Blender | 正式版 | 对照版 | 结果 | 正式版安装包 SHA-256 |
+| --- | ---: | ---: | --- | --- |
+| [Windows Server 2025 x64 · 5.3.0](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110541013) | 36 | 2 | PASS | `37943be2c86f1ac3322422e65521d29a1e526373374eda5b83fa27585f2e355f` |
+| [Windows 复测 · 5.3.0](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52408397867/job/162114225641) | 5 | 0 | PASS | `37943be2c86f1ac3322422e65521d29a1e526373374eda5b83fa27585f2e355f` |
+| [Windows 复测 · 5.3.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52408397867/job/162114225517) | 5 | 0 | PASS | `37943be2c86f1ac3322422e65521d29a1e526373374eda5b83fa27585f2e355f` |
+| [macOS 26.7.3 arm64 · 5.3.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110541035) | 37 | 2 | PASS | `37943be2c86f1ac3322422e65521d29a1e526373374eda5b83fa27585f2e355f` |
+
+主测试覆盖离线安装、RAW 与普通图像、自动曝光、变换、美肤、胶片、色阶、导出清理、新建工作区、1:1 平移、切图缓存、调参、色彩管理、撤销重做和预览压力测试。两版合计完成 16 次六节点对照导出。每个平台在独立配置中对照两版，使用 4242×2828 的 [JPEG 人像](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110540997) 和 [DNG 人像](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110540951)，每种输入每版 2 张。同平台逐张对照，非空人像蒙版、Film 浮点 RGBA 和最终 JPEG 解码像素的 SHA-256 均一致，无临时 EXR 残留。
+
+### Windows 预览期间的上下文警告
+
+[Windows 窗口测试](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110541018) 的 `adaptive_preview_ui-reuse` 进程在首次适配画面时开始记录 `Python context internal state bug`，共 4319 行。6 次切图的 21 次绘制检查都通过，进程正常退出。使用同一安装包在 5.3.0 与 5.3.1 各复测 4 轮，共 48 次切图、179 次绘制检查，均通过且未复现警告。两版宿主的独立探针各观察到 36 次工作线程 Python 调用。此前不加载插件的对照也曾复现类似警告，详见上文的宿主实验。当前无法保证警告不再出现。
+
+### 验收范围与限制
+
+[macOS 15 首轮](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110540967) 因托管机容量不足而取消，未启动 Blender。[补测](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52409706179) 在记录时仍排队，未计入表中。上节 macOS 15 结果来自 beta.24。
+
+macOS 26.7.3 的探针未记录到工作线程 Python 调用，无上下文警告。锁定焦点往返切换两张 6048×4032 照片，四次显示均正确，回访时读取的浮点图块与首次一致。Windows 使用 Mesa 软件 Vulkan，Mac 使用虚拟化 Metal。结果仅适用于本次输入与测试配置。正式版沿用 beta.24 的渲染代码，macOS 26 首张人像耗时仍有波动。发布前核对了 Exiv2、Brotli 和 Python 对应源码的下载与校验值。
