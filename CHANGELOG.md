@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0-beta.5 — 2026-12-28
+
+- The 1:1 overlay measures global levels in strips, discards abandoned tiles and hides stale detail as soon as edits invalidate it. A failed Film scan releases the pending zoom transition.
+
 ## 1.5.0-beta.4 — 2026-12-28
 
 - At 1:1, compatible Film Simulation stacks show full-density detail in the visible area while the full preview finishes. This temporary layer uses the whole photo's exposure and the previous whole-frame levels. Grain, optical effects, active retouching and spatial transforms retain the full-frame path.

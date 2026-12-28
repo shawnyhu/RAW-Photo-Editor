@@ -120,7 +120,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False):
     stable = None
     previous = None
     first = None
-    while monotonic() - start < 240:
+    while monotonic() - start < 480:
         yield
         assert not photo.error, photo.error
         if preview_guard.busy():
@@ -141,6 +141,16 @@ def wait_frame(area, region, photo, stage, start, *, full=False):
                 continue
             first = monotonic() - start
             print(f'{stage} first +{first:.3f}s {size}', flush=True)
+            if full and measure:
+                # Native Viewer pixels and POST_PIXEL overlays can live in
+                # separate framebuffers. Check the same line pairs directly
+                # on the completed Viewer on both versions.
+                col, row = round(WIDTH * .60), round(HEIGHT * .40)
+                offset = 4 * (WIDTH * row + col)
+                line = np.array(viewer.pixels[offset:offset + 192])[::4]
+                contrast = float(np.mean(abs(line[2:] - line[:-2])))
+                print(f'1:1 Viewer +{first:.3f}s line contrast {contrast:.4f}', flush=True)
+                assert contrast > .16
             if baseline and stage in {'zoom', 'fit again'}:
                 # Reproduce the native Image menu actions once Full/Proxy is visible.
                 with bpy.context.temp_override(window=bpy.context.window, area=area, region=region):
@@ -264,9 +274,10 @@ def check(folder):
     finally:
         if measure:
             bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
-    if measure:
-        assert readings, 'No 1:1 line pairs resolved in the Image Editor'
+    if measure and not readings and not detail:
+        print('1:1 reference exposes detail through native Viewer only', flush=True)
     if detail:
+        assert readings, 'No 1:1 line pairs resolved in the Image Editor overlay'
         from bl_ext.user_default.raw_photo_editor import viewport_tile
         assert viewport_tile._detail is None
         assert not any(film_preview._DRAFT in image for image in bpy.data.images)

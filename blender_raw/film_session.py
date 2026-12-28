@@ -32,6 +32,13 @@ def _detail(folder, req, session):
     import film_tile
     import levels_math
 
+    # The parent may have switched photos while the previous detail was in
+    # flight. Bound its scratch space even during a long sequence of switches.
+    for stale in folder.glob('detail-*.npy'):
+        try:
+            stale.unlink(missing_ok=True)
+        except OSError:
+            pass
     plan = req['plan']
     session.draft.prepare(preview=True)
     levels = req['levels']
@@ -42,12 +49,22 @@ def _detail(folder, req, session):
         if not previous:
             raise OSError(oiio.geterror())
         try:
-            pixels = previous.read_image(format=oiio.FLOAT)
-            if pixels is None or pixels.shape[-1] != 4 or not (pixels[..., 3] == 1).all():
+            spec = previous.spec()
+            if tuple(spec.channelnames) != ('R', 'G', 'B', 'A'):
                 return
-            bounds = levels_math.auto_points(float(pixels[..., :3].min()), float(pixels[..., :3].max()))
+            # A wheel zoom can arrive from an 8192 px tier. Keep at most one
+            # 128-row strip while finding the exact whole-frame endpoints.
+            low, high = float('inf'), float('-inf')
+            end = spec.y + spec.height
+            for y in range(spec.y, end, 128):
+                pixels = previous.read_scanlines(0, 0, y, min(end, y + 128), spec.z, 0, 4, oiio.FLOAT)
+                if pixels is None or not (pixels[..., 3] == 1).all():
+                    return
+                low = min(low, float(pixels[..., :3].min()))
+                high = max(high, float(pixels[..., :3].max()))
+                del pixels
+            bounds = levels_math.auto_points(low, high)
             levels = levels_math.even_points(*bounds) if bounds else None
-            del pixels
         finally:
             previous.close()
     staging = folder / 'staging.npy'
@@ -65,7 +82,8 @@ def _detail(folder, req, session):
                     rgb /= levels[-1] - levels[0]
                     np.clip(rgb, 0, 1, out=rgb)
                 else:
-                    rgb[:] = levels_math.map_values(rgb, levels)
+                    for y in range(0, len(rgb), 128):
+                        rgb[y:y+128] = levels_math.map_values(rgb[y:y+128], levels)
                 del rgb
             # Feather only internal boundaries. The photo edges stay opaque.
             for axis, (lo, hi, extent) in enumerate(zip(plan['box'][:2], plan['box'][2:], plan['size'])):

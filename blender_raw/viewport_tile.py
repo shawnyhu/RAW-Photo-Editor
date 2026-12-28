@@ -12,7 +12,7 @@ from gpu_extras.presets import draw_texture_2d
 import numpy as np
 
 from . import (compositor, crop_node, film_bake, film_display, film_node, film_session,
-               film_tile, levels_node, native_effects, retouch_node, scene_pipeline,
+               film_tile, levels_node, native_effects, preview_guard, retouch_node, scene_pipeline,
                viewer_background)
 
 
@@ -96,6 +96,7 @@ class _Detail:
     box: tuple
     path: Path
     started: float
+    revision: int
     pixels: object = None
     texture: object = None
     drawn: bool = False
@@ -105,9 +106,24 @@ _detail = None
 _handle = None
 
 
+def _redraw(detail):
+    for window in bpy.context.window_manager.windows:
+        if window.as_pointer() == detail.view.key[1]:
+            for area in window.screen.areas:
+                if area.as_pointer() == detail.view.key[3]:
+                    area.tag_redraw()
+
+
 def clear():
     global _detail
-    _detail = None
+    detail, _detail = _detail, None
+    if detail:
+        try:
+            detail.path.unlink(missing_ok=True)
+        except OSError:
+            pass  # The worker also reaps stale results before its next tile.
+        if detail.drawn:
+            _redraw(detail)
 
 
 def _request(scene, views):
@@ -136,13 +152,13 @@ def _request(scene, views):
     if missing or not signature[1] or (key, signature[0]) in film_preview._recent_results:
         return
     session = film_preview.warm_session()
-    name = uuid4().hex
+    name = "detail-" + uuid4().hex
     request = dict(plan=plan, name=name, source=bpy.path.abspath(image.filepath, library=image.library), exposure=exposure,
                    levels=levels, previous=bpy.path.abspath(last.filepath, library=last.library))
     film_session.publish(session.folder / 'detail.json', request)
     session.last = time.monotonic()
     _detail = _Detail(key, view, (signature, levels, last.session_uid), size, plan['box'],
-                      session.folder / (name + '.npy'), session.last)
+                      session.folder / (name + '.npy'), session.last, preview_guard.detail_revision)
 
 
 def request(scene, views):
@@ -174,7 +190,8 @@ def poll(scene, views):
         return
     try:
         view = next((v for v in views if v.key == detail.view.key), None)
-        if (not view or view.size != detail.view.size or view.zoom * max(view.size) < .95 * max(detail.size)
+        if (detail.revision != preview_guard.detail_revision
+                or not view or view.size != detail.view.size or view.zoom * max(view.size) < .95 * max(detail.size)
                 or time.monotonic() - detail.started > 300 or not _current(scene)):
             clear()
         else:
@@ -189,6 +206,9 @@ def load():
     # No Blender image data or node trees are read or modified here.
     detail = _detail
     try:
+        if detail and detail.revision != preview_guard.detail_revision:
+            clear()
+            return
         if detail and detail.pixels is None and detail.texture is None and detail.path.is_file():
             x, y, right, top = detail.box
             pixels = np.load(detail.path, allow_pickle=False)
@@ -196,11 +216,7 @@ def load():
             if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
                 raise ValueError('Invalid preview texture')
             detail.pixels = pixels.ravel()
-            for window in bpy.context.window_manager.windows:
-                if window.as_pointer() == detail.view.key[1]:
-                    for area in window.screen.areas:
-                        if area.as_pointer() == detail.view.key[3]:
-                            area.tag_redraw()
+            _redraw(detail)
     except Exception as exc:
         clear()
         print('Photo detail load failed:', exc)
@@ -208,12 +224,13 @@ def load():
 
 def _draw():
     detail = _detail
-    if not detail or (detail.pixels is None and detail.texture is None):
+    if (not detail or detail.revision != preview_guard.detail_revision
+            or (detail.pixels is None and detail.texture is None)):
         return
     ctx = bpy.context
     space = ctx.space_data
     image = space.image
-    if (not image or image.type != 'COMPOSITING' or space.mode != 'VIEW' or space.show_repeat
+    if (not film_display._standard_srgb(ctx.scene) or not image or image.type != 'COMPOSITING' or space.mode != 'VIEW' or space.show_repeat
             or space.display_channels not in {'COLOR', 'COLOR_ALPHA'} or tuple(image.size) != detail.view.size
             or (ctx.scene.session_uid, ctx.window.as_pointer(), ctx.screen.session_uid,
                 ctx.area.as_pointer(), ctx.region.as_pointer(), image.session_uid) != detail.view.key):

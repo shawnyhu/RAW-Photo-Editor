@@ -5,6 +5,14 @@ from bpy.app.handlers import persistent
 
 
 _pending = {}
+detail_revision = 0
+
+
+def invalidate_detail():
+    # RNA updates may run during a composite. Only invalidate the transient
+    # layer here. The main timer will dispose of its texture and scratch file.
+    global detail_revision
+    detail_revision += 1
 
 
 def busy():

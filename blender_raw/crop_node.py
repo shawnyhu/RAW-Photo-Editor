@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
-from . import crop_geometry as geom
+from . import crop_geometry as geom, preview_guard
 
 TYPE = 'BlenderRawCropPerspective'
 DIRECTIONS = (
@@ -192,6 +192,7 @@ def terminal_dimensions(scene, width, height, mode):
 
 
 def edited(node, context):
+    preview_guard.invalidate_detail()
     if _busy or not node.node_tree:
         return
     from . import catalog, compositor, native_effects

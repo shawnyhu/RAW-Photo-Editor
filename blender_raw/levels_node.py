@@ -321,6 +321,7 @@ def _manual_branch(node, curve):
 
 
 def sync(node):
+    preview_guard.invalidate_detail()
     tree = node.node_tree
     if not tree:
         return

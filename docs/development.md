@@ -119,6 +119,29 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 在最后一条命令的标记路径后追加 `--rapid-switch` 可单独检查放大后解码未结束就切图、再返回的情形。与 1.4.2-beta.1 对照时，在旧安装包独立配置中运行最后一条命令，在新的标记路径后追加 `--baseline`。对照脚本自动选取旧版分辨率，计时不包含人工操作。两组使用相同的 3600×2400 JPEG 测试图。分别记录首个尺寸和中心像素匹配的画面、六节点就绪并稳定至少 650 毫秒的画面、焦点偏移和切图结果。两组画布缩放和实际处理量可以不同。另用下节的浮点值与输出像素对照验证导出画质。
 
+#### 图块、切图与 Python 上下文检查
+
+从 1.5.0-beta.4 起，[viewport_tile.py](../blender_raw/viewport_tile.py) 只在标准色彩管理和已验证的直通路径上请求图块。[film_tile.py](../blender_raw/film_tile.py) 用全幅底片宽度还原 DIR 扩散半径，预留边缘，再按 EXR 行方向裁回原始分辨率。[film_session.py](../blender_raw/film_session.py) 复用独立的交互预览会话。读取上一张完整适屏扫描的黑白点时，每次最多读 128 行。临时图块只在对应的 Image Editor 中绘制。检查旧缓存命中、切图、撤销、停用 Film 或改变参数后图块是否及时消失。
+
+[gallery_prefetch.py](../blender_raw/gallery_prefetch.py) 最多预取过滤结果中相邻的一张 8 位 RGB 外链 JPEG，上限 2400 万像素。预取只产生暂存文件。真正选中后仍需核对当前解码键。以下脚本在启用插件的独立配置中运行。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_tile.py -- --installed --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/gallery_prefetch.py -- --installed
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/deferred_viewer_ui.py -- /path/to/resume.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/detail.txt --detail
+```
+
+在 1.5.0-beta.3 配置中，将最后一行的 `--detail` 换成 `--reference` 并更换标记路径。两组都在平移后的焦点附近放置两像素宽的明暗条纹，全幅通过 Viewer 浮点像素检查对比度。图块通过实际绘制后的帧缓冲检查对比度。`1:1 drawn` 是首次可辨条纹的时间，新版必须在旧尺寸 Viewer 上画出图块。原生 Viewer 和 POST_PIXEL 可能分属不同帧缓冲，无法读回旧版屏幕条纹时，单独报告 `1:1 Viewer` 的全幅就绪时间。另记 `zoom settled`、首次切到下一张和回看的耗时。全幅原图的 Reader 解码仍然需要完成，只有后续 Film 和显示能先处理局部。
+
+排查 `Python context internal state bug` 时，用独立进程运行以下脚本。记录退出码、JSON 标记、第一条警告前的日志与警告行数。探针会改变线程时序，重复压力测试时还应去掉 `-P tests/context_probe.py`。应用层不能改变宿主进入 Python 前的加锁顺序。上游修复见 [Blender 9d682848](https://github.com/blender/blender/commit/9d682848c12243d88dfc419f17b1321b3f865050)。
+
+```sh
+blender --factory-startup --offline-mode --enable-event-simulate --python-exit-code 1 -P tests/context_control.py -- /path/to/custom.json
+blender --factory-startup --offline-mode --enable-event-simulate --python-exit-code 1 -P tests/context_control.py -- /path/to/native.json --native
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/context_probe.py -P tests/preview_crash_stress.py -- /path/to/probe.json
+```
+
 ### 完整照片工作流的回归测试
 
 在隔离配置中安装扩展，检查控制台中实际调用的版本。将下列命令的 `blender` 换成本机的可执行文件。Windows 托管机需要先按工作流配置 Vulkan。每轮记录相同输入尺寸、首次导出与后续导出的耗时。大图测试使用带 RGB ICC 的 JPEG。程序只计入工作进程从显影至最终 JPEG 保存和元数据写入的时间。

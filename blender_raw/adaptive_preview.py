@@ -8,7 +8,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, compositor, edited_preview, preview_guard, preview_view, scene_pipeline, viewport_tile
+from . import catalog, compositor, edited_preview, film_node, preview_guard, preview_view, scene_pipeline, viewport_tile
 
 
 # Quantize demand to bound the number of EXRs generated while zooming.
@@ -200,7 +200,11 @@ def _update(now, can_start):
             # A retained Film result may keep the old Viewer dimensions until
             # the next scan. Do not infer new zoom demand from that frame.
             if views and any(v.size == old.size for v in views for old in previous if v.key == old.key):
-                return .2
+                failed = not film_preview.busy() and any(
+                    film_preview.preview_status(node)[0] == 'ERROR'
+                    for _, node, _ in scene_pipeline.node_instances(scene, film_node.FILM_TYPE))
+                if not failed:
+                    return .2
         _swap = None
         viewport_tile.clear()
     if not views or _modal() or jobs.export_running():

@@ -91,14 +91,19 @@ def overlay(folder, source, tile, ev, roi):
     # Deliberately use global endpoints different from this top-left detail.
     previous = folder / 'previous.exr'
     with closing(oiio.ImageOutput.create(str(previous))) as writer:
-        assert writer.open(str(previous), oiio.ImageSpec(2, 1, 4, oiio.FLOAT))
-        assert writer.write_image(np.array([[[.125, .25, .5, 1.], [.375, .875, .5, 1.]]], np.float32))
+        assert writer.open(str(previous), oiio.ImageSpec(2, 257, 4, oiio.FLOAT))
+        data = np.full((257, 2, 4), .5, np.float32)
+        data[..., 3] = 1.
+        data[0, 0, 0], data[-1, 1, 2] = .125, .875
+        assert writer.write_image(data)
+    stale = folder / 'detail-unused.npy'
+    stale.touch()
     request = dict(plan=tile, source=str(source), exposure=ev, previous=str(previous), name='overlay', levels='auto')
     target = folder / 'overlay.npy'
     # The worker imports these as standalone modules, even for an installed package.
     with patch.dict(sys.modules, film_tile=film_tile, levels_math=levels_math):
         film_session._detail(folder, request, Mock())
-    assert not (folder / 'staging.npy').exists()
+    assert not stale.exists() and not (folder / 'staging.npy').exists()
     if np.any(roi[..., 3] != 1.):
         assert not target.exists()
         return

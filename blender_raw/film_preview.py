@@ -158,6 +158,7 @@ def preview_status(node):
 
 def request(node):
     """Called by node buttons/properties. Defer file and RNA writes to the timer."""
+    preview_guard.invalidate_detail()
     if not bpy.app.background and node.instance_uid and node.live_preview and not spektrafilm_engine.backend_error():
         key = _key(node)
         now = time.monotonic()
@@ -168,6 +169,7 @@ def request(node):
 
 
 def live_preview_changed(node):
+    preview_guard.invalidate_detail()
     if not node.instance_uid:
         return
     key = _key(node)

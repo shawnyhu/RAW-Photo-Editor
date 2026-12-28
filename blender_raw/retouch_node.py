@@ -419,6 +419,7 @@ def apply_result(node, image, edited=None):
 
 
 def sync(node, _context=None):
+    preview_guard.invalidate_detail()
     if not node.node_tree:
         return
     nodes = node.node_tree.nodes
