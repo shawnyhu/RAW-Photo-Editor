@@ -27,6 +27,9 @@ _MAX_PHOTOS = 4
 _entries = OrderedDict()
 _fits = OrderedDict()
 _FIT_BYTES = 32 << 20
+# A four-megapixel Viewer already needs 64 MB of temporary float RGBA.
+# Keep the larger, hard readback cutoff separate (also used for macOS).
+_FIT_REUSE_PIXELS = 4_000_000
 _THUMBNAIL_PIXELS = 12_000_000
 _overlay = None
 _handle = None
@@ -45,6 +48,7 @@ class _Crop:
     origin: tuple
     pixels: np.ndarray
     native_keys: tuple = ()
+    thumbnail: str = ''
 
 
 @dataclass
@@ -216,7 +220,7 @@ def _remember_fit(scene, photo, stack, source, viewer):
         edge = adaptive_preview.source_edge(photo)
         height, width = source.shape[:2]
         if (proxy > 2560 or edge <= max(width, height)
-                or edge * round(edge * min(width, height) / max(width, height)) <= _THUMBNAIL_PIXELS):
+                or edge * round(edge * min(width, height) / max(width, height)) <= _FIT_REUSE_PIXELS):
             return
     viewers = tuple(preview_view._viewers(scene))
     if len(viewers) != 1:
@@ -248,15 +252,23 @@ def _remember_fit(scene, photo, stack, source, viewer):
     _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), pixels, keys)
 
 
+def remember_thumbnail(scene, stack, path):
+    """Mark only an actually saved gallery thumbnail from this proxy."""
+    item = _fits.get(scene.session_uid)
+    if item and item.native_keys and item.stamp[0] == stack:
+        item.thumbnail = str(path)
+
+
 def confirm_fit(scene, photo, stack, viewer):
-    """Bind a completed proxy to its native frame after automatic refinement."""
-    from . import adaptive_preview
+    """Promote a validated Fit, reporting whether its gallery thumbnail can stay."""
+    from . import adaptive_preview, film_preview
     item = _fits.get(scene.session_uid)
     if not item or not item.native_keys:
         return
     try:
+        manager = bpy.context.window_manager
         if (_overlay or not photo or adaptive_preview.bound_limit(photo)
-                or bpy.context.window_manager.blender_raw_keep_focus):
+                or manager.blender_raw_keep_focus or len(manager.windows) != 1):
             return
         (window, area, region), = preview_view._viewers(scene)
         if area.spaces.active.image != viewer or not _display(scene, area.spaces.active):
@@ -267,15 +279,22 @@ def confirm_fit(scene, photo, stack, viewer):
                 or item.stamp[0][2:4] != item.view.size or stack[2:4] != view.size
                 or not preview_view._same_aspect(item.view.size, view.size)):
             return
+        saved = bool(item.thumbnail and photo.get('edited_thumbnail_path') == item.thumbnail
+                     and 'edited_thumbnail_bytes' in photo)
         stamp = focus_stamp.stamp(scene, photo, stack=stack)
-        if not stamp:  # Reader can settle before the new Film scan is bound.
-            return
+        if not stamp:
+            # A native Reader can precede the corresponding Film scan.
+            # Keep the last finished thumbnail, never promote this mixed
+            # frame. Binding the new scan triggers its own composite_post.
+            return (saved and item.native_keys[0] == photo.decode_key and len(scene.compositor_effects) == 6
+                    and film_preview._worker_phase(native_effects.effect_node(scene.compositor_effects[4])) is not None)
         if not focus_stamp.same_refinement(item.stamp, stamp, item.native_keys):
             _fits.pop(scene.session_uid, None)
             return
         # Future visits require the full stamp, including the original-size
         # scan, decode key and file identities, just like an ordinary Fit.
         _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), item.pixels)
+        return saved
     except (AttributeError, IndexError, KeyError, MemoryError, OSError, ReferenceError, RuntimeError,
             TypeError, ValueError):
         return

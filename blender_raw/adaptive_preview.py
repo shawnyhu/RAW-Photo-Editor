@@ -181,6 +181,7 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
         # The first Film pass can overlap a native read. Never replace the
         # visible canvas or start a second calibration behind that pass.
         _idle_canvas.prepared = photo.uid, photo.decode_key
+        _idle_canvas.prepared_view = views
         req = requests[0][1]
         if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req):
             _worker = _start_decode(photo.uid, req, now)
@@ -305,13 +306,16 @@ def _update(now, can_start):
             if viewport_tile.staged() and (_modal() or viewport_tile.wait_for_paint(now)):
                 return viewport_tile.next_poll(.024)
     if _swap:
-        viewport_tile.poll(scene, views)
         scene_id, key, previous = _swap
         if (scene_id == scene.session_uid and key == photo.decode_key
                 and not edited_preview.fitting(scene)):
-            if _modal():
+            modal = _modal()
+            if not modal or viewport_tile.active():
+                viewport_tile.poll(scene, views)
+            if modal:
                 return viewport_tile.next_poll(.06)
             if preview_view.restore_views(scene, previous):
+                viewport_tile.clear()
                 focus_cache.await_redraw(views)
                 _swap = None
                 return .09
@@ -322,7 +326,7 @@ def _update(now, can_start):
                     film_preview.preview_status(node)[0] == 'ERROR'
                     for _, node, _ in scene_pipeline.node_instances(scene, film_node.FILM_TYPE))
                 if not failed:
-                    return viewport_tile.next_poll(.06) if viewport_tile.active() else .2
+                    return viewport_tile.next_poll(.06 if viewport_tile.active() else .2)
         _swap = None
         viewport_tile.clear()
     if not views or _modal() or jobs.export_running():
@@ -432,7 +436,16 @@ def request_actual_pixels(photo):
     # A second click back to Fit therefore cannot force a full decode.
     if bound_limit(photo):
         _intent = (photo.scene.session_uid, photo.uid, photo.decode_key, 0)
+        # A wheel zoom may have started decoding an intermediate tier.
+        # Never queue the explicit 1:1 request behind that obsolete read.
+        # _poll still owns cleanup, and a full decode can finish normally.
+        if (_worker and _worker.intent and _worker.intent[:3] == _intent[:3]
+                and _worker.intent[3]):
+            _worker.cancel()
         _due = time.monotonic()
+        jobs._wake_scheduler()
+    elif _swap and _swap[:2] == (photo.scene.session_uid, photo.decode_key):
+        # The Reader is native but the Viewer can still be showing Fit.
         jobs._wake_scheduler()
 
 

@@ -128,6 +128,7 @@ class _Detail:
     staged: tuple = ()
     first_paint: float = 0.
     pan_paint: float = 0.
+    late_files: tuple = ()
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
 
     def invalidated(self):
@@ -136,6 +137,7 @@ class _Detail:
 
 
 _detail = None
+_at_fit = None
 _handle = None
 _retired = []
 
@@ -159,6 +161,8 @@ def next_poll(normal):
     """Use the normal scheduler, briefly waking sooner for interactive pans."""
     detail = _detail
     if not detail:
+        if _at_fit and _at_fit.due:
+            return min(normal, .024)
         return normal
     now = time.monotonic()
     if detail.pending:
@@ -218,7 +222,8 @@ def _retire(worker):
 
 
 def clear():
-    global _detail
+    global _detail, _at_fit
+    _at_fit = None
     detail, _detail = _detail, None
     if not detail:
         return
@@ -454,7 +459,7 @@ def wait_for_paint(now):
 
 
 def _request(scene, views, early=None):
-    global _detail
+    global _detail, _at_fit
     from . import film_preview
     stack = _stack(scene)
     if not stack:
@@ -474,16 +479,25 @@ def _request(scene, views, early=None):
     if view is None:
         return
     scale = view.zoom * max(view.size) / max(size)
-    if (scale < .96 or max(view.size) >= max(size) or view.size != tuple(last.size)
+    if (scale <= 0. or max(view.size) >= max(size) or view.size != tuple(last.size)
             or tuple(image.size) != (scene.render.resolution_x, scene.render.resolution_y)):
         return
-    recipe = dict(film_node.recipe(film), frame=scene.frame_current_final)
-    span = (view.width / scale, view.height / scale)
-    plan = film_tile.plan(recipe, size, view.center, span)
-    if not plan:
-        return
-    signature, missing = film_preview._signature(film, scene)
     key = film_preview._key(film)
+    recipe = dict(film_node.recipe(film), frame=scene.frame_current_final)
+    if scale < .96:
+        # Keep just the immutable inputs for a possible zoom *after*
+        # automatic full refinement starts. No extra worker at Fit.
+        previous = film_preview._seen.get(key)
+        if (early or staged() or len(views) != 1 or size[0] * size[1] > 24_000_000
+                or not previous or not previous[1] or last.is_dirty
+                or film.get(film_preview._stamp_key(film)) != previous[0] + ':' + last['photo_editor_decode_cache']):
+            return
+    else:
+        span = (view.width / scale, view.height / scale)
+        plan = film_tile.plan(recipe, size, view.center, span)
+        if not plan:
+            return
+    signature, missing = film_preview._signature(film, scene)
     if missing or not signature[1] or (not early and (key, signature[0]) in film_preview._recent_results):
         return
     if early and film.get(film_preview._stamp_key(film)) != signature[0] + ':' + last['photo_editor_decode_cache']:
@@ -497,6 +511,11 @@ def _request(scene, views, early=None):
             bounds = levels_math.auto_points(measured.low, measured.high)
             inputs['levels'] = levels_math.even_points(*bounds) if bounds else None
     stamp = (signature, levels, last.session_uid)
+    if scale < .96:
+        files = tuple(_file_id(Path(inputs[name])) for name in ('source', 'previous'))
+        _at_fit = _Detail(key, view, stamp, size, recipe, inputs, time.monotonic(),
+                          preview_guard.detail_revision, late_files=files)
+        return
     if staged():
         # Only the Reader identity is expected to change. Recheck the real
         # bound path and all rendering inputs before retaining any textures.
@@ -536,29 +555,76 @@ def request(scene, views):
             clear()  # Unusable or cached full frame. Never keep the old layer.
 
 
-def _current(scene):
+def _current(scene, detail=None):
     from . import film_preview
+    if detail is None:
+        detail = _detail
     stack = _stack(scene)
     if not stack:
         return False
     film, image, exposure, levels = stack
     last = film_preview._result_image(film)
     signature, missing = film_preview._signature(film, scene)
-    if staged():
-        uid, source, identity, exr = _detail.staged
+    if detail.staged:
+        uid, source, identity, exr = detail.staged
         if (uid != image.session_uid or _file_id(source) != identity
-                or _file_id(Path(_detail.inputs['source'])) != exr):
+                or _file_id(Path(detail.inputs['source'])) != exr):
             return False
-    return (not missing and last and exposure == _detail.inputs['exposure'] and film_preview._key(film) == _detail.key
-            and (signature, levels, last.session_uid) == _detail.signature
-            and tuple(image.size) == (_detail.view.size if staged() else _detail.size))
+    if detail.late_files and (not last or last.is_dirty or last.packed_file
+            or detail.late_files != tuple(_file_id(Path(detail.inputs[name])) for name in ('source', 'previous'))):
+        return False
+    return (not missing and last and exposure == detail.inputs['exposure'] and film_preview._key(film) == detail.key
+            and (signature, levels, last.session_uid) == detail.signature
+            and tuple(image.size) == (detail.view.size if detail.staged else detail.size))
+
+
+def _zoom_during_scan(scene, views, now):
+    """Give a late zoom one bounded pan worker, leaving the full scan in place."""
+    global _detail, _at_fit
+    from . import film_preview, focus_memory, jobs
+    detail = _at_fit
+    if (detail.invalidated() or len(views) != 1 or views[0].key != detail.view.key
+            or views[0].size != detail.view.size or not views[0].detail_visible
+            or jobs.export_running() or now - detail.started > 300):
+        _at_fit = None
+        return
+    view = views[0]
+    scale = view.zoom * max(view.size) / max(detail.size)
+    if scale < .96 or not view.zoom_drawn:
+        detail.due = 0.
+        return
+    # A quick switch or double click should never launch another renderer.
+    if not detail.due:
+        detail.due = now + .1
+    if now < detail.due or _retired:
+        return
+    _at_fit = None
+    job = film_preview._job
+    if (not job or job.key != detail.key or not job.interactive or job.draft or job.cancelled
+            or job.signature != detail.signature[0] or job.done.is_file()
+            or job.process.poll() is not None or film_preview._mask_job or film_preview._pending):
+        return
+    span = view.width / scale, view.height / scale
+    plan = film_tile.plan(detail.recipe, detail.size, view.center, span)
+    if not plan or not _can_pan(plan):
+        return
+    left, bottom, right, top = plan['padded']
+    if (focus_memory.available() < (768 << 20) + (right-left) * (top-bottom) * 256
+            or not _current(scene, detail) or job.done.is_file()):
+        return
+    detail.started, detail.due, detail.view, detail.span = now, 0., view, span
+    detail.worker = jobs._start(dict(mode='film_session'))
+    _detail = detail
+    _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
 
 
 def poll(scene, views):
     detail = _detail
-    if not detail:
-        return
     try:
+        if not detail:
+            if _at_fit:
+                _zoom_during_scan(scene, views, time.monotonic())
+            return
         view = next((v for v in views if v.key == detail.view.key), None)
         if (detail.invalidated()
                 or not view or not view.detail_visible or view.size != detail.view.size

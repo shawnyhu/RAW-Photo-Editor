@@ -348,8 +348,9 @@ def _commit():
         return
     photo = catalog.lookup_photo(scene, token[1])
     _settled = token
+    if width * height > focus_cache._FIT_REUSE_PIXELS and focus_cache.confirm_fit(scene, photo, token[2], viewer):
+        return
     if width * height > focus_cache._THUMBNAIL_PIXELS:
-        focus_cache.confirm_fit(scene, photo, token[2], viewer)
         # A full frame can complete before the Viewer restores zoom/pan.
         # Only the idle scheduler may read it, after a matching redraw.
         return
@@ -392,6 +393,7 @@ def _commit():
                 for area in win.screen.areas:
                     if area.type == 'NODE_EDITOR':
                         area.tag_redraw()
+        focus_cache.remember_thumbnail(scene, token[2], target)
     finally:
         if thumb_scene != scene:
             bpy.data.scenes.remove(thumb_scene)

@@ -15,6 +15,8 @@ Add --trace-pan to --pan-grain to diagnose worker scheduling separately from tim
 Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
 LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
+Use --zoom-in-flight to measure the first visible 1:1 detail when the automatic
+full scan is already rendering. It accepts either a verified detail tile or the native Viewer.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -71,7 +73,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
-                         '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film', '--cancel-export'}
+                         '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--zoom-in-flight', '--during-film', '--cancel-export'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -85,7 +87,8 @@ omit_grain = '--omit-grain' in args
 omit_film = '--omit-film' in args
 assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
 edit_look = '--edit-look' in args
-during_film = '--during-film' in args
+zoom_in_flight = '--zoom-in-flight' in args
+during_film = '--during-film' in args or zoom_in_flight
 cancel_export = '--cancel-export' in args
 auto_look = ('--auto-look' in args or six_stages or edit_look or during_film
              or '--large-fit' in args or cancel_export)
@@ -502,7 +505,7 @@ def observe_detail(start, area, readings, target=None):
         return
     if target and max(abs(frame[:2] - target) * (WIDTH, HEIGHT)) >= 3:
         return
-    if detail or pinned_detail:
+    if detail or pinned_detail or (zoom_in_flight and tuple(area.spaces.active.image.size) != (WIDTH, HEIGHT)):
         from bl_ext.user_default.raw_photo_editor import viewport_tile
         tile = viewport_tile._detail
         if not tile or not tile.drawn:
@@ -814,6 +817,22 @@ def navigate_during_film(window, area, region, red, blue, look):
     yield
     frame = view(region)
     assert abs(frame[2]-WIDTH) < 2 and np.max(abs(frame[:2]-.5)) > .01, frame
+    response = monotonic() - start
+    if zoom_in_flight:
+        from bl_ext.user_default.raw_photo_editor import viewport_tile
+        paints = []
+        target = tuple(frame[:2])
+        probe = bpy.types.SpaceImageEditor.draw_handler_add(
+            observe_detail, (start, area, paints, target), 'WINDOW', 'POST_PIXEL')
+        area.tag_redraw()
+        try:
+            while not paints:
+                yield
+                assert monotonic() - start < 240, (film.status, view(region), target)
+            source = 'viewer' if tuple(area.spaces.active.image.size) == (WIDTH, HEIGHT) else 'tile'
+            print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={source}', flush=True)
+        finally:
+            bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
     switched = monotonic()
     pending = not job.done.exists() and film_preview._job is job
     look.clear()
@@ -824,10 +843,12 @@ def navigate_during_film(window, area, region, red, blue, look):
         assert monotonic() - switched < 6, 'Photo navigation timed out'
         yield
     elapsed = monotonic() - switched
-    print('RESPONSIVE', f'zoom_pan={switched-start:.3f}', f'scene_switch={elapsed:.3f}',
+    print('RESPONSIVE', f'zoom_pan={response:.3f}', f'scene_switch={elapsed:.3f}',
           f'still_rendering_at_keypress={pending}', flush=True)
     yield from wait_frame(area, region, blue, 'switch in flight', switched, look=look)
     assert window.scene == blue.scene and look['fit'] > 0
+    if zoom_in_flight:
+        assert not viewport_tile.active(), 'Old detail survived navigation'
     print('PASS 1:1, pan and switch during native Film', flush=True)
 
 
@@ -980,7 +1001,7 @@ def check_automatic(window, area, region, red, blue, select):
                 record = json.loads(job.done.read_text(encoding='utf-8'))
                 if 'timings' in record:
                     print('PERF_PASS', look['label'], 'draft' if job.draft else 'scan',
-                          json.dumps(dict(size=record['size'], **record['timings'])), flush=True)
+                          json.dumps(dict(size=record['size'], created=record['created'], reused=record['reused'], **record['timings'])), flush=True)
             return complete(job, active)
 
         patches.enter_context(patch.object(film_preview.film_session, 'publish', measure))
@@ -1005,6 +1026,8 @@ def check_automatic(window, area, region, red, blue, select):
     def start_job(req, *args, **kwargs):
         if req.get('mode') == 'preview' and req['key'] in native.values():
             launches.append(req['key'])
+            if auto_look:
+                print('PERF_READER', look['label'], 'decode', round(monotonic()-look['start'], 4), flush=True)
         return launch(req, *args, **kwargs)
 
     def waiting():
@@ -1091,6 +1114,17 @@ def check_automatic(window, area, region, red, blue, select):
             mode = 'omit-film' if omit_film else 'omit-grain' if omit_grain else 'all'
             print('STAGE_RESULT', mode, red.name, f'fit={look["fit"]:.3f}', f'native={look["native"]:.3f}',
                   flush=True)
+            if not reuse_export and not omit_film:
+                from hashlib import sha256
+                film = native_effects.effect_node(red.scene.compositor_effects[4])
+                scan = film_preview._result_image(film)
+                for label, item in (('film', scan), ('viewer', space.image)):
+                    assert tuple(item.size) == (WIDTH, HEIGHT), tuple(item.size)
+                    pixels = np.empty(WIDTH * HEIGHT * 4, np.float32)
+                    item.pixels.foreach_get(pixels)
+                    assert np.isfinite(pixels).all()
+                    print('PERF_FRAME', label, sha256(pixels).hexdigest(), flush=True)
+                    del pixels
             print('PASS six-card Fit and native resolution', mode, flush=True)
             return
         start = monotonic()

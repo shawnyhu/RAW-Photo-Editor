@@ -187,11 +187,18 @@ def read(entries, pixels, recipe, engine):
             return
         with closing(reader):
             spec = reader.spec()
+            from . import film_backend
             if (spec.deep or spec.depth != 1 or spec.format != oiio.FLOAT
-                    or (spec.height, spec.width, spec.nchannels) != pixels.shape
-                    or tuple(spec.channelnames) != ('R', 'G', 'B', 'A')):
+                    or (spec.height, spec.width) != pixels.shape[:2]):
                 return
-            result = reader.read_image(format=oiio.FLOAT)
+            channels = tuple(spec.channelnames)
+            if channels == ('R', 'G', 'B', 'A'):
+                result = reader.read_image(format=oiio.FLOAT)
+            elif (channels == ('R', 'G', 'B') and not spec.tile_width
+                  and spec.get_int_attribute(film_backend._OPAQUE_SCAN, 0) == 1):
+                result = film_backend._read_rgb(reader, spec)
+            else:
+                return
         if result is not None and result.shape == pixels.shape and film_session.file_stamp(path) == stamp:
             return result
     except _MISS:

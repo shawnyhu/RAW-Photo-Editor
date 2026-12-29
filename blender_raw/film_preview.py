@@ -59,6 +59,11 @@ _mask_job = None
 # A second decoder holds full-size portrait buffers next to the Film renderer.
 # Keep large images and custom graphs on the single-worker path.
 _PARALLEL_PIXELS = 12_000_000
+# The child has its own 60 s orphan timeout. Keep a margin for scheduling,
+# never send keepalives, and retain only the existing serial renderer.
+_WARM_SECONDS = 45.
+_SWITCH_GRACE = 3.
+_WARM_HEADROOM = 1 << 30
 _session = None
 _edits = {}
 _changes = {}
@@ -425,21 +430,40 @@ def resolution_changed(scene):
         bpy.app.timers.register(_tick, first_interval=0., persistent=True)
 
 
+def _session_headroom(scene):
+    from . import focus_memory
+    pixels = scene.render.resolution_x * scene.render.resolution_y
+    return focus_memory.available() >= max(_WARM_HEADROOM, (768 << 20) + pixels * 72)
+
+
+def _prewarm(scene):
+    """Hint device setup only. Do not submit a frame or bind an image."""
+    if bpy.app.background or _session or _job or jobs.export_running() or preview_guard.busy():
+        return
+    try:
+        if (not scene or scene.animation_data or bpy.app.is_job_running('RENDER')
+                or not any(w.scene == scene and w.workspace.get('blender_raw_workspace')
+                           for w in bpy.context.window_manager.windows)
+                or not _session_headroom(scene) or spektrafilm_engine.backend_error()):
+            return
+        (warm_session().folder / 'prepare-detail').touch()
+    except (AttributeError, RuntimeError, OSError, ValueError, ReferenceError):
+        pass  # The ordinary scan can initialize its own session on demand.
+
+
 def prepare_reader(photo):
     """Overlap renderer startup with the selected photo's first decode."""
     if bpy.app.background or _session or _job or jobs.export_running() or preview_guard.busy():
         return
     try:
         scene = photo.scene
-        if (not scene or photo.image or not any(w.scene == scene and w.workspace.get('blender_raw_workspace')
-                                                 for w in bpy.context.window_manager.windows)):
+        if not scene or photo.image:
             return
         from . import native_effects
         for effect in scene_pipeline.effects(scene):
             node = native_effects.effect_node(effect)
             if node and node.bl_idname == film_node.FILM_TYPE and not node.mute and node.live_preview:
-                if not spektrafilm_engine.backend_error():
-                    (warm_session().folder / 'prepare-detail').touch()
+                _prewarm(scene)
                 return
     except (AttributeError, RuntimeError, OSError, ValueError, ReferenceError):
         # The ordinary scan will initialize its own session on demand.
@@ -648,7 +672,8 @@ def _show_draft(node, job, size):
     image = bpy.data.images.load(str(Path(job.snapshot_dir.name) / 'result.exr'), check_existing=False)
     try:
         image.colorspace_settings.name = 'Linear Rec.709'
-        image.alpha_mode = 'PREMUL'
+        if image.alpha_mode != 'PREMUL':
+            image.alpha_mode = 'PREMUL'
         image[_DRAFT] = previous.name if previous else ''
         image[_DRAFT + "_uid"] = str(previous.session_uid) if previous else ''
         # Restore the input domain for crop, translation and downstream masks.
@@ -665,6 +690,8 @@ class _LiveWorker:
         self.process, self.scratch = jobs._start(dict(mode='film_session'), blender=True)
         self.folder = Path(self.scratch.name)
         self.captured = None
+        self.rendered = False
+        self.heavy = False
         self.last = time.monotonic()
 
     def close(self):
@@ -692,14 +719,37 @@ def _snapshot(scene, node, folder):
     return dict(package=__package__, snapshot=snapshot, scene=scene.name, tree=node.id_data.name, node=node.name)
 
 
+def _idle_limit(session):
+    # A snapshot can own an entire upstream scene. Don't prolong that lifetime.
+    return 25. if session.heavy else _WARM_SECONDS
+
+
 def warm_session():
     global _session
-    if _session and (_session.process.poll() is not None or time.monotonic() - _session.last > 25):
+    if _session and (_session.process.poll() is not None or time.monotonic() - _session.last > _idle_limit(_session)):
         _session.close()
         _session = None
     if _session is None:
         _session = _LiveWorker()
     return _session
+
+
+def _release_idle(active, now):
+    """An idle renderer can bridge brief gaps in the active photo stack."""
+    if _session.process.poll() is not None or (jobs.export_running() and not _pending):
+        return True
+    from . import focus_memory, viewport_tile
+    elapsed = now - _session.last
+    if elapsed > _idle_limit(_session):
+        return True
+    if viewport_tile.awaiting_first():
+        return False
+    if not _pending and focus_memory.available() < _WARM_HEADROOM:
+        return True
+    if not any(node.bl_idname == film_node.FILM_TYPE and node.live_preview and not node.mute
+               for _, node, _ in active.values()):
+        return elapsed > _SWITCH_GRACE or _session.heavy
+    return False
 
 
 def _render_timeout(scene, draft):
@@ -728,6 +778,8 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         if photo and photo.image and photo.image.get('photo_editor_preview_limit') == 0:
             request['native_scan'] = photo.uid
     film_session.publish(_session.folder / 'next.json', request)
+    if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
+        _session.heavy = True
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
                       interactive=True, draft=draft, input_token=token, timeout=_render_timeout(scene, draft))
@@ -802,7 +854,8 @@ def _bind_result(node, key, dest):
     else:
         _restore_draft(node)
         previous = _result_image(node)
-        image.alpha_mode = "PREMUL"
+        if image.alpha_mode != "PREMUL":
+            image.alpha_mode = "PREMUL"
         image['spektrafilm_neutral_exposure'] = True
         film_node.apply_result(node, image)
     if previous and previous != image and previous.get("photo_editor_decode_cache") and not previous.users and not previous.library:
@@ -876,6 +929,8 @@ def _complete(job, active):
         if 'error' in record:
             raise RuntimeError(record['error'])
         image = _finish(job, node)
+        if job.interactive:
+            _session.rendered = True
         if pending:
             _pending.pop(job.key, None)
             _quick.discard(job.key)
@@ -983,6 +1038,13 @@ def _poll_job(job, active, now):
     if not job.cancelled:
         # Coalesce edits while retaining a warm worker. A deleted, muted or
         # paused node still stops its child immediately.
+        if job.key not in _seen and job.interactive and job.done.is_file():
+            # Publication won the race with a switch. The worker is idle.
+            # Forget its unconsumed snapshot, never bind the old image.
+            _session.captured = None
+            _session.last = now
+            job.cleanup()
+            return
         if job.key not in _seen or (not job.interactive and (
                 job.signature != _seen.get(job.key) or job.key in _pending)):
             job.cancel()
@@ -1001,6 +1063,16 @@ def _poll_job(job, active, now):
     if job.process.poll() is None and (job.cancelled or not (job.interactive and job.done.is_file())):
         return job
     try:
+        # A previously healthy child may disappear between dispatch and
+        # publication. Retry once in a cold session. Never loop on a crash,
+        # retry an explicit error/timeout or resurrect a cancelled recipe.
+        if (job.interactive and not job.cancelled and not job.draft and not job.done.is_file()
+                and getattr(_session, 'rendered', False) is True and now - _session.last <= job.timeout
+                and job.key in active and job.key not in _pending and job.signature == _seen.get(job.key)
+                and job.signature[1] and not jobs.export_running()):
+            if _session_headroom(active[job.key][0]):
+                _pending[job.key] = now
+                return
         _complete(job, active)
     except Exception as exc:
         if job.key in active:
@@ -1140,6 +1212,13 @@ def _tick():
                         if now - _changes.get(key, -1) < .35:
                             _dragging.add(key)
                         _changes[key] = now
+                # Already-decoded images and newly inserted Film cards skip the
+                # Reader warm-up. Use the existing debounce interval, only on
+                # a real cache miss in the selected static photo.
+                if (changed and not portrait and not parents and signature[1]
+                        and key not in _quick and _pending.get(key, now) > now
+                        and scene.get('blenderraw_photo_id')):
+                    _prewarm(scene)
             _seen[key] = signature
             redraw |= changed
 
@@ -1156,9 +1235,7 @@ def _tick():
         # Film may finish or pause first. Preserve the valid mask in flight
         # for the brush, without admitting any other concurrent work.
         _job, _mask_job = _mask_job, None
-    if _session and not (_job and _job.interactive) and (
-            now - _session.last > 25 or _session.process.poll() is not None or not active or
-            (jobs.export_running() and not _pending)):
+    if _session and not (_job and _job.interactive) and _release_idle(active, now):
         _session.close()
         _session = None
     if _job is None and not bpy.app.is_job_running("RENDER"):

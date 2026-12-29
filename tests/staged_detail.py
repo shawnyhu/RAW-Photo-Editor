@@ -15,7 +15,7 @@ import numpy as np
 import OpenImageIO as oiio
 
 from bl_ext.user_default.raw_photo_editor import (
-    adaptive_preview as adaptive, catalog, film_node, film_preview, jobs,
+    adaptive_preview as adaptive, catalog, film_node, film_preview, focus_memory, jobs,
     preview_guard, preview_view, viewport_tile as tile,
 )
 
@@ -218,6 +218,108 @@ def first_draw(folder):
     print('PASS warm 1:1 waits for the live center, fresh handoff, timeout, Fit and immediate cold decode')
 
 
+def zoom_during_scan(folder):
+    # The Reader was already rebound by automatic refinement. The serial
+    # Film worker is busy and must finish even if a new zoom arrives.
+    for case in ('zoom', 'switch', 'recipe', 'revision', 'pressure', 'done', 'draft',
+                 'input', 'previous', 'replaced', 'export', 'cancel', 'mask', 'stale'):
+        with fixture(folder) as s:
+            scan = film_preview._result_image(s.film)
+            scan.is_dirty = False
+            path = Path(scan.filepath)
+            path.write_bytes(b'fit')
+            scene = s.photo.scene
+            key = film_preview._key(s.film)
+            fit = replace(s.view, zoom=.25)
+            bind(s)
+            tile.clear()
+            # bind() above exercised the normal 1:1 path. Remove its inbox
+            # so any second request reaching that same worker is a failure.
+            s.inbox.unlink(missing_ok=True)
+            job = Mock(key=key, signature=('full', True), interactive=True, draft=False, cancelled=False)
+            job.process.poll.return_value = None
+            job.done.is_file.return_value = False
+            worker = Mock()
+            worker.poll.return_value = None
+            with (patch.dict(film_preview._seen, {key: ('fit', True)}),
+                  patch.object(focus_memory, 'available', return_value=3 << 30) as memory,
+                  patch.object(jobs, 'export_running', return_value=False) as exporting,
+                  patch.object(jobs, '_start') as start):
+                if case == 'stale':
+                    s.film[film_preview._stamp_key(s.film)] = 'unrelated:scan'
+                tile.request(scene, [fit])
+                start.assert_not_called()
+                assert not tile.active() and not s.inbox.exists()
+                if case == 'stale':
+                    assert tile._at_fit is None
+                    continue
+                assert tile._at_fit
+                with patch.object(film_preview, '_job', job), patch.object(film_preview, '_mask_job', None):
+                    tile.poll(scene, [fit])
+                    tile.poll(scene, [s.view])
+                    start.assert_not_called()
+                    assert tile.next_poll(.2) < .05
+                    if case == 'switch':
+                        tile.clear()
+                    elif case == 'recipe':
+                        s.signature = 'new'
+                    elif case == 'revision':
+                        preview_guard.invalidate_focus()
+                    elif case == 'pressure':
+                        memory.return_value = 64 << 20
+                    elif case == 'done':
+                        job.done.is_file.return_value = True
+                    elif case == 'draft':
+                        job.draft = True
+                    elif case == 'input':
+                        replace_file(s.full)
+                    elif case == 'previous':
+                        replace_file(path)
+                    elif case == 'replaced':
+                        job.signature = ('new', True)
+                    elif case == 'export':
+                        exporting.return_value = True
+                    elif case == 'mask':
+                        film_preview._mask_job = Mock()
+                    elif case == 'cancel':
+                        job.cancelled = True
+                    if case == 'zoom':
+                        child = TemporaryDirectory(dir=folder)
+                        start.return_value = worker, child
+                    live = replace(s.view, center=(.65, .35))
+                    with patch.object(tile.time, 'monotonic', return_value=tile.time.monotonic()+.15):
+                        tile.poll(scene, [live])
+                    assert not s.inbox.exists() and tile._at_fit is None
+                    if case == 'zoom':
+                        start.assert_called_once_with(dict(mode='film_session'))
+                        assert tile._detail and tile._detail.pending.process is worker
+                        assert tile._detail.view.center == live.center
+                        assert (Path(child.name) / 'detail.json').is_file()
+                        tile.poll(scene, [fit])
+                        assert not tile.active()
+                        worker.kill.assert_called_once()
+                        worker.poll.return_value = -9
+                        assert tile._reap() is None
+                    else:
+                        start.assert_not_called()
+                    job.process.kill.assert_not_called()
+    print('PASS zoom and pan during automatic refinement, no duplicate full scan, bounded worker and invalidation')
+
+
+def superseded_tier():
+    photo = Obj(uid='p', scene=Obj(session_uid=12), decode_key='fit')
+    for tier in (1600, 0):
+        work = Mock(intent=(12, 'p', 'fit', tier))
+        with (patch.object(adaptive, '_worker', work), patch.object(adaptive, '_intent', None),
+              patch.object(adaptive, 'bound_limit', return_value=1024),
+              patch.object(jobs, '_wake_scheduler') as wake):
+            adaptive.request_actual_pixels(photo)
+            assert adaptive._intent == (12, 'p', 'fit', 0)
+            assert work.cancel.call_count == int(bool(tier))
+            wake.assert_called_once()
+    print('PASS 1:1 supersedes an intermediate decode and preserves native work')
+
+
 def header(s):
     # The Reader still has Fit dimensions. Keep Fit reachable from the
     # header while the requested 1:1 detail is displayed above that image.
@@ -309,6 +411,8 @@ with TemporaryDirectory() as root:
         handoff(state)
     raw_handoff(folder)
     first_draw(folder)
+    zoom_during_scan(folder)
+    superseded_tier()
     display_modes()
     invalidation(folder)
 print('STAGED_DETAIL_PASS')

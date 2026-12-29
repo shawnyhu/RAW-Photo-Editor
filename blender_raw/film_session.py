@@ -22,10 +22,32 @@ def file_stamp(path):
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
-def _checked_digest(path):
+def _new_file_digest(stream, size):
+    # Only the just-closed private output is immutable here. Never mmap an
+    # existing cache entry: eviction or truncation can race its verification.
+    # Read-only pages come from the file cache without another frame buffer.
+    import mmap
+    if __package__:
+        from . import film_reuse
+    else:
+        import film_reuse
+    if film_reuse._pixel_provider():
+        try:
+            with mmap.mmap(stream.fileno(), size, access=mmap.ACCESS_READ) as pages:
+                import numpy as np
+                return film_reuse._pixel_digest(np.frombuffer(pages, dtype='u1'))
+        except (BufferError, MemoryError, OverflowError, OSError, ValueError):
+            stream.seek(0)
+    return file_digest(stream, 'sha256').hexdigest()
+
+
+def _checked_digest(path, *, private=False):
     before = file_stamp(path)
     with path.open('rb') as stream:
-        digest = file_digest(stream, 'sha256').hexdigest()
+        if private and (1 << 20) <= before[2] < 2**32:
+            digest = _new_file_digest(stream, before[2])
+        else:
+            digest = file_digest(stream, 'sha256').hexdigest()
     if before != file_stamp(path):
         raise OSError('Preview changed during verification')
     return digest, before
@@ -33,7 +55,7 @@ def _checked_digest(path):
 
 def verify_result(path, cache, *, scope=None, receipt=None):
     """Do all full-file reads on the rendering process, before signalling done."""
-    digest, stamp = _checked_digest(path)
+    digest, stamp = _checked_digest(path, private=True)
     dest = Path(cache) / (digest + '.exr')
     existing = None
     try:
@@ -175,20 +197,26 @@ def _detail(folder, req, session):
             raise OSError(oiio.geterror())
         try:
             spec = previous.spec()
-            if tuple(spec.channelnames) != ('R', 'G', 'B', 'A'):
+            channels = tuple(spec.channelnames)
+            if channels == ('R', 'G', 'B'):
+                import film_backend
+                if spec.get_int_attribute(film_backend._OPAQUE_SCAN, 0) != 1:
+                    return
+            elif channels != ('R', 'G', 'B', 'A'):
                 return
             # A wheel zoom can arrive from an 8192 px tier. Keep at most one
             # 128-row strip while finding the exact whole-frame endpoints.
             low, high = float('inf'), float('-inf')
             end = spec.y + spec.height
             for y in range(spec.y, end, 128):
-                pixels = previous.read_scanlines(0, 0, y, min(end, y + 128), spec.z, 0, 4, oiio.FLOAT)
-                if pixels is None or not (pixels[..., 3] == 1).all():
+                pixels = previous.read_scanlines(0, 0, y, min(end, y + 128), spec.z, 0, len(channels), oiio.FLOAT)
+                if pixels is None or (len(channels) == 4 and not (pixels[..., 3] == 1).all()):
                     return
                 # This decoded strip is disposable. Duplicating an RGB
                 # value preserves the extrema and allows contiguous
                 # reductions without treating opaque alpha as white.
-                pixels[..., 3] = pixels[..., 0]
+                if len(channels) == 4:
+                    pixels[..., 3] = pixels[..., 0]
                 low = min(low, float(pixels.min()))
                 high = max(high, float(pixels.max()))
                 del pixels
@@ -321,8 +349,13 @@ def serve(folder, load):
                                             draft_cache=draft_cache if req['draft'] else None, timings=timings,
                                             scope=scope, receipt=receipt)
                 if not req['draft'] and req.get('verify_cache'):
+                    if timings is not None:
+                        verifying = time.monotonic()
                     verify_result(work / 'result.exr', req['verify_cache'], scope=scope and scope.get('digest'),
                                   receipt=receipt)
+                    if timings is not None:
+                        timings['verify_s'] = time.monotonic() - verifying
+                        timings['file_bytes'] = (work / 'result.exr').stat().st_size
                 result = dict(size=size, captured=token, created=session.created, reused=session.reused)
                 if timings is not None:
                     result['timings'] = timings

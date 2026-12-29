@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check the preview transport at the Film boundary without GPU timing noise."""
+from contextlib import closing
+import ctypes as ct
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import bpy
+import numpy as np
+import OpenImageIO as oiio
+from bl_ext.user_default.raw_photo_editor import (
+    catalog, film_backend as backend, film_reuse as reuse, film_session as session,
+    spektrafilm_engine as engine,
+)
+
+
+def write(path, rgb):
+    with closing(oiio.ImageOutput.create(str(path))) as writer:
+        assert writer.open(str(path), oiio.ImageSpec(rgb.shape[1], rgb.shape[0], 3, oiio.FLOAT))
+        assert writer.write_image(rgb)
+
+
+def check(folder):
+    source, scan = folder / 'in.exr', folder / 'result.exr'
+    w, h = 2031, 1003  # odd row count and partial strip
+    rgb = np.random.default_rng(34).uniform(-.2, 2.1, (h, w, 3)).astype('f')
+    rgb[0, 0] = (-0., 0., 27.)
+    write(source, rgb)
+    result = np.ones((h, w, 4), dtype='f')
+    result[..., :3] = rgb
+    result[..., :3] *= np.float32(2. ** (-1. / 3.))
+    receipt = dict(uid='transport')
+    stats = {}
+    with (patch.object(backend, 'disk_usage', return_value=SimpleNamespace(free=8 << 30)),
+          patch.object(engine, 'render_rgba', side_effect=lambda pixels, **kw: pixels)):
+        backend.process(source, scan, {}, raw_exposure=-1./3., interactive=True,
+                        receipt=receipt, timings=stats)
+    assert stats['stored_channels'] == 3 and stats['rgb_strip_bytes'] <= 16 << 20
+    assert receipt['pixels'] == sha256(result).hexdigest()
+    with closing(oiio.ImageInput.open(str(scan))) as reader:
+        spec = reader.spec()
+        assert spec.format == oiio.FLOAT and tuple(spec.channelnames) == ('R', 'G', 'B')
+        assert spec.get_int_attribute(backend._OPAQUE_SCAN, 0) == 1
+        actual = backend._read_rgb(reader, spec)
+        assert np.array_equal(actual.view('u4'), result.view('u4'))
+        del actual
+    # Check actual Blender decoding, including implicit 1, row order and HDR.
+    image = bpy.data.images.load(str(scan), check_existing=False)
+    try:
+        pixels = np.empty_like(result)
+        image.pixels.foreach_get(pixels.ravel())
+        assert np.array_equal(pixels[::-1].view('u4'), result.view('u4'))
+        del pixels
+    finally:
+        bpy.data.images.remove(image)
+    key, stamp = session._checked_digest(scan)
+    def check_mapping(address, size):
+        assert size == stamp[2]
+        return sha256((ct.c_ubyte * size).from_address(address)).digest()
+    with patch.object(reuse, '_pixel_provider', return_value=check_mapping):
+        assert session._checked_digest(scan, private=True) == (key, stamp)
+        with patch('mmap.mmap', side_effect=OSError('unavailable')):
+            assert session._checked_digest(scan, private=True) == (key, stamp)
+    dest = scan.rename(folder / (key + '.exr'))
+    reuse.remember(receipt, dest)
+    with patch.object(catalog, 'cache_dir', return_value=folder):
+        actual = reuse.read(reuse.offers()['transport'], result, {}, engine)
+        assert np.array_equal(actual.view('u4'), result.view('u4'))
+        # A plain RGB EXR is not a verified opaque Film transport.
+        raw_key = session._checked_digest(source)[0]
+        reuse.remember(receipt, source.rename(folder / (raw_key + '.exr')))
+        assert reuse.read(reuse.offers()['transport'], result, {}, engine) is None
+    reuse.clear()
+    with patch.object(backend, 'disk_usage', return_value=SimpleNamespace(free=10 << 20)):
+        assert not backend._quick_exchange(scan, w, h)
+    # Even under the fast transport policy, fractional coverage stays RGBA.
+    result[10, 25, 3] = .5
+    with (patch.object(backend, '_render_pixels', return_value=(result, (w, h), False)),
+          patch.object(backend, '_quick_exchange', return_value=True)):
+        backend.process(None, scan, {}, interactive=True, receipt={})
+    with closing(oiio.ImageInput.open(str(scan))) as reader:
+        assert reader.spec().nchannels == 4
+        assert np.array_equal(reader.read_image(format=oiio.FLOAT).view('u4'), result.view('u4'))
+    print('PASS checked RGB strips, full Blender RGBA, mapped and fallback digests, marked files and alpha')
+
+
+with TemporaryDirectory() as root:
+    check(Path(root))

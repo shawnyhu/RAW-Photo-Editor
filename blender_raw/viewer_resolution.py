@@ -41,6 +41,7 @@ class IdleCanvas:
         self.check_pressure = 0.
         self.retain = False
         self.prepared = None
+        self.prepared_view = None
         self.released = None
 
     def _hold(self, now):
@@ -75,20 +76,26 @@ class IdleCanvas:
         if self.released == photo.uid:
             return requested, False
         token = edited_preview._settled
+        if interacting or (self.prepared_view and views != self.prepared_view):
+            self.prepared_view = None
         if (interacting or not token or token[0] != scene.as_pointer() or token[1] != photo.uid
                 or token[-1] != photo.decode_key or not any(v.detail_visible for v in views)):
             self.frame = None
             return requested, False
-        # An intervening render invalidates the dwell even when the new
-        # settled signature compares equal, e.g. after a rapid undo/redo.
+        # The first completed Reader can already prepare files in parallel
+        # with Film. Don't repeat its dwell once the same view settles.
+        prepared = self.prepared == (photo.uid, photo.decode_key)
+        joined = prepared and not busy and self.prepared_view == views
         if not self.frame or token is not self.frame[0] or views != self.frame[1]:
             self.frame = token, views
-            self.after = now + _DWELL
-        if now < self.after or (busy and self.prepared == (photo.uid, photo.decode_key)):
+            self.after = now if joined else now + (.12 if busy else _DWELL)
+        if now < self.after or (busy and prepared):
             return requested, False
         if (not _enough_space(photo.image.size, native)
                 or edited_preview._signature(scene) != token
                 or catalog.request(photo, 'preview')['key'] != photo.decode_key):
             self.after = now + _RETRY
             return requested, False
+        if not busy:
+            self.prepared_view = None
         return 0, True

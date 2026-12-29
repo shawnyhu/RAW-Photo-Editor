@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linear Rec.709 exchange with the native film renderer."""
 from pathlib import Path
+from shutil import disk_usage
 from time import monotonic
 
 import numpy as np
@@ -118,6 +119,42 @@ def source_id(source):
     return source, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+_OPAQUE_SCAN = 'PhotoEditor:OpaqueFilm'
+_STRIP_BYTES = 16 << 20
+
+
+def _rgb_rows(width):
+    # Whole ZIP blocks. The optimized path is restricted to ordinary scanlines.
+    return max(16, min(256, (_STRIP_BYTES // (width * 12)) // 16 * 16))
+
+
+def _read_rgb(reader, spec):
+    """Expand a three-channel scanline file directly into the Film input."""
+    pixels = np.empty((spec.height, spec.width, 4), dtype=np.float32)
+    rows = _rgb_rows(spec.width)
+    for y in range(0, spec.height, rows):
+        stop = min(y + rows, spec.height)
+        strip = reader.read_scanlines(0, 0, spec.y+y, spec.y+stop, spec.z, 0, 3, oiio.FLOAT)
+        if strip is None:
+            raise OSError(reader.geterror())
+        pixels[y:stop, :, :3] = strip
+        pixels[y:stop, :, 3] = 1.
+        del strip
+    return pixels
+
+
+def _quick_exchange(path, width, height):
+    # Avoid a second decompression on Blender's UI thread. Keep normal ZIP
+    # for small scans, very large images and constrained cache volumes.
+    area = width * height
+    if not 2_000_000 <= area <= 33_000_000 or width * 12 * 16 > _STRIP_BYTES:
+        return False
+    try:
+        return disk_usage(Path(path).parent).free >= (2 << 30) + area * 96
+    except OSError:
+        return False
+
+
 def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None,
                    receipt=None, reuse=False):
     """Keep exposure, alpha handling and validation identical across Film passes."""
@@ -149,7 +186,13 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         reduced = draft and max(spec.width, spec.height) > 640
         key = (identity, spec.width, spec.height, channels) if identity and reduced else None
         cached = draft_cache.get(key) if key else None
-        if cached is None:
+        if (receipt is not None and not draft and tile is None and len(channels) == 3
+                and not spec.tile_width and spec.width * spec.height >= 2_000_000
+                and spec.width * 12 * 16 <= _STRIP_BYTES):
+            pixels = _read_rgb(reader, spec)
+            if timings is not None:
+                timings['rgb_strip_bytes'] = _rgb_rows(spec.width) * spec.width * 12
+        elif cached is None:
             pixels = reader.read_image(format=oiio.FLOAT) if tile is None else _read_window(reader, spec, tile)
             if pixels is None:
                 raise OSError(reader.geterror())
@@ -189,11 +232,12 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
     rows = 64
     alpha = None
     if len(channels) == 3:
-        rgba = np.empty((*pixels.shape[:2], 4), dtype=np.float32)
-        rgba[..., :3] = pixels
-        rgba[..., 3] = 1
-        pixels = rgba
-        del rgba
+        if pixels.shape[-1] == 3:
+            rgba = np.empty((*pixels.shape[:2], 4), dtype=np.float32)
+            rgba[..., :3] = pixels
+            rgba[..., 3] = 1
+            pixels = rgba
+            del rgba
     elif not all((pixels[y:y + rows, :, 3] == 1).all() for y in range(0, len(pixels), rows)):
         if tile is None and raw_exposure is not None and not np.any(pixels[..., 3]):
             raise ValueError('Decoded RAW film input is fully transparent')
@@ -266,22 +310,33 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         if image is not None:
             return image
 
-    spec = oiio.ImageSpec(width, height, count, oiio.FLOAT)
+    # The native result is still straight float32 with A exactly 1. Only
+    # verified opaque interactive scans may use implicit unit coverage.
+    compact = (interactive and not temporary and not draft and receipt is not None
+               and opaque and count == 4 and _quick_exchange(destination, width, height))
+    spec = oiio.ImageSpec(width, height, 3 if compact else count, oiio.FLOAT)
     spec.attribute("oiio:ColorSpace", "Linear Rec.709")
-    # Keep all float channels. Spend less CPU on lossless compression of the
-    # interactive EXR that the active Viewer is waiting to read back.
-    spec.attribute("compression", "none" if temporary else "zip:1" if interactive else "zip")
+    if compact:
+        spec.attribute(_OPAQUE_SCAN, 1)
+    spec.attribute("compression", "none" if temporary or compact else "zip:1" if interactive else "zip")
     writer = oiio.ImageOutput.create(str(destination))
     if writer is None or not writer.open(str(destination), spec):
         raise OSError(f"Cannot open film output: {writer.geterror() if writer else oiio.geterror()}")
     try:
-        if not writer.write_image(pixels):
+        if compact:
+            rows = _rgb_rows(width)
+            for y in range(0, height, rows):
+                stop = min(y + rows, height)
+                if not writer.write_scanlines(y, stop, 0, np.ascontiguousarray(pixels[y:stop, :, :3])):
+                    raise OSError(writer.geterror())
+        elif not writer.write_image(pixels):
             raise OSError(writer.geterror())
     finally:
         if not writer.close():
             raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
     if timings is not None:
         timings['write_s'] = monotonic()-writing
+        timings['stored_channels'] = spec.nchannels
     if scope is not None and interactive and not draft and opaque and count == 4:
         if __package__:
             from . import film_scope

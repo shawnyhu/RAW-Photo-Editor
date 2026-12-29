@@ -77,6 +77,20 @@ def policy():
         canvas.reset()
         assert choose(28.) == (None, False)
         assert choose(29.) == (0, True)
+        canvas.reset()
+        assert choose(31., busy=True) == (None, False)
+        assert choose(31.15, busy=True) == (0, True)
+        canvas.prepared = photo.uid, photo.decode_key
+        canvas.prepared_view = views
+        resolution.edited_preview._settled = tuple(list(token))
+        assert choose(32., busy=True) == (None, False)
+        resolution.edited_preview._settled = tuple(list(token))
+        assert choose(32.04) == (0, True)
+        assert canvas.prepared_view is None
+        # A camera change still blocks promotion after the worker was ready.
+        canvas.prepared_view = views
+        req.return_value = {'key': 'other'}
+        assert choose(32.06) == (None, False)
         window.workspace.clear()
         photo.image.size = (6000, 4000)
         assert choose(29., 1024) == (1024, False)

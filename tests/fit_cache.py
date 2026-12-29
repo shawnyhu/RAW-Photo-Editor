@@ -94,6 +94,85 @@ def check_refinement():
     print('PASS Fit promotion requires exact source, frame, colors, controls and four EXR swaps')
 
 
+def check_gallery_handoff():
+    """Only an unchanged, saved six-card Fit may stand in for a native thumbnail."""
+    class Photo(dict):
+        decode_key = 'native'
+
+    photo = Photo(edited_thumbnail_path='fit.png', edited_thumbnail_bytes=b'gallery')
+    proxy = Obj(key=(1, 2), size=(1024, 683))
+    view = Obj(key=proxy.key, size=(3600, 2400))
+    viewer = Obj(size=view.size, type='COMPOSITING', has_data=True)
+    area = Obj(spaces=Obj(active=Obj(image=viewer)))
+    scene = Obj(session_uid=11, compositor_effects=[None]*6, as_pointer=lambda: 7,
+                render=Obj(resolution_x=3600, resolution_y=2400))
+    window = Obj(scene=scene)
+    manager = Obj(windows=[window], blender_raw_keep_focus=False)
+    api = Obj(context=Obj(window_manager=manager), app=Obj(is_job_running=lambda _: False),
+              data=Obj(scenes=[scene], images=[viewer]))
+    stack = (1, 2, *proxy.size)
+    token = (7, 'red', (1, 2, *view.size), 'native')
+    crop = cache._Crop(proxy, (stack,), (0, 0), np.ones((1, 1, 4)), ('native', 'developed'))
+    with (patch.object(cache, 'bpy', api), patch.object(edited, 'bpy', api),
+          patch.object(cache, '_fits', {11: crop}),
+          patch.object(cache.preview_view, '_viewers', return_value=[(window, area, None)]),
+          patch.object(cache.preview_view, '_snapshot', return_value=view),
+          patch.object(cache, '_display', return_value=True),
+          patch.object(adaptive, 'bound_limit', return_value=0),
+          patch.object(cache.focus_stamp, 'stamp', return_value=None) as stamp,
+          patch.object(cache.focus_stamp, 'same_refinement', return_value=True) as matches,
+          patch.object(cache.native_effects, 'effect_node', return_value=object()),
+          patch.object(cache.focus_stamp.film_preview, '_worker_phase', return_value='PROCESSING'),
+          patch.object(edited, '_signature', return_value=token) as signature,
+          patch.object(edited, '_settled', None), patch.object(edited, '_finished', token),
+          patch.object(edited.catalog, 'lookup_photo', return_value=photo),
+          patch.object(edited.compositor, 'check_viewer_pixels'),
+          patch.object(edited, '_read_small', return_value=((1, 1), np.zeros(4))) as read):
+        cache.remember_thumbnail(scene, token[2], 'other.png')
+        assert not crop.thumbnail
+        cache.remember_thumbnail(scene, stack, 'fit.png')
+        assert edited._commit() is None and edited._finished is None
+        assert cache._fits[11] is crop and crop.native_keys  # Never promote a mixed frame.
+        read.assert_not_called()
+        signature.return_value = None  # Switch away before Film completes.
+        edited._finished = token
+        assert edited._commit() is None and edited._finished is None
+        read.assert_not_called()
+        signature.return_value = token
+        stamp.return_value = (token[2],)
+        edited._finished = token
+        assert edited._commit() is None and not cache._fits[11].native_keys
+        read.assert_not_called()
+
+        def fallback():
+            cache._fits[11] = crop
+            edited._finished = token
+            assert edited._commit() is None
+            read.assert_called_once()
+            read.reset_mock()
+
+        manager.blender_raw_keep_focus = True
+        fallback()
+        manager.blender_raw_keep_focus = False
+        manager.windows.append(window)
+        fallback()
+        manager.windows.pop()
+        photo['edited_thumbnail_path'] = 'other.png'
+        fallback()
+        photo['edited_thumbnail_path'] = 'fit.png'
+        del photo['edited_thumbnail_bytes']
+        fallback()
+        photo['edited_thumbnail_bytes'] = b'gallery'
+        matches.return_value = False
+        fallback()
+        assert not cache._fits
+        viewer.size = (4320, 2880)  # Hard cutoff remains unconditional.
+        edited._finished = token
+        assert edited._commit() is None
+        read.assert_not_called()
+    print('PASS delayed Film handoff, saved gallery reuse, stale and pinned fallback, hard cutoff')
+
+
 def check_return():
     scene = Mock(session_uid=27, compositor_effects=[None]*6)
     scene.get.return_value = 'red'
@@ -215,4 +294,5 @@ def check_return():
 
 check_pixels()
 check_refinement()
+check_gallery_handoff()
 check_return()

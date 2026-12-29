@@ -109,7 +109,7 @@ def coalescing_check(folder, scene, film, exposure):
                                  signature, interactive=True, draft=mode == 'draft',
                                  input_token=preview._input_key(scene, film))
         job.done.unlink(missing_ok=True)
-        session = SimpleNamespace(last=time.monotonic(), process=process, close=Mock())
+        session = SimpleNamespace(last=time.monotonic(), process=process, close=Mock(), heavy=False)
         with (patch.object(preview, '_active_nodes', return_value=active),
               patch.object(preview, '_session', session),
               patch.object(preview, '_start', return_value=None) as start,
@@ -146,6 +146,86 @@ def coalescing_check(folder, scene, film, exposure):
                 assert show.call_count == int(mode == 'draft')
     preview._stop()
     print('PASS coalesced same scan, A-B-A, stale input, retry, cancellation and draft guards', flush=True)
+
+
+def warm_check(folder, scene, film):
+    """A setup hint can bridge a switch. No stale frame or endless restart."""
+    from bl_ext.user_default.raw_photo_editor import focus_memory, viewport_tile
+
+    key = preview._key(film)
+    active = {key: (scene, film, ())}
+    signature, missing = preview._signature(film, scene)
+    assert not missing and signature[1]
+    window = SimpleNamespace(scene=scene, workspace={'blender_raw_workspace': True})
+    foreground = SimpleNamespace(app=SimpleNamespace(background=False, is_job_running=lambda job: False),
+                                 context=SimpleNamespace(window_manager=SimpleNamespace(windows=[window])))
+    process = Mock()
+    process.poll.return_value = None
+    scratch = SimpleNamespace(name=str(folder), cleanup=Mock())
+    with (patch.object(preview, '_session', None),
+          patch.object(preview.jobs, 'export_running', return_value=False) as exporting,
+          patch.object(preview.jobs, '_start', return_value=(process, scratch)) as launch,
+          patch.object(preview.preview_guard, 'busy', return_value=False),
+          patch.object(focus_memory, 'available', return_value=128 << 20) as memory):
+        with patch.object(preview, 'bpy', foreground):
+            preview._prewarm(scene)
+            assert not launch.called
+            memory.return_value = 8 << 30
+            exporting.return_value = True
+            preview._prewarm(scene)
+            assert not launch.called
+            exporting.return_value = False
+            preview._prewarm(scene)
+            preview._prewarm(scene)
+            assert launch.call_count == 1 and (folder / 'prepare-detail').is_file()
+            assert not (folder / 'next.json').exists()
+        session = preview._session
+        start = session.last
+        assert not preview._release_idle({}, start + 1)
+        assert preview._release_idle({}, start + 4)
+        assert not preview._release_idle(active, start + 30)
+        assert preview._release_idle(active, start + 46)
+        session.heavy = True
+        assert preview._release_idle(active, start + 26)
+        assert preview._release_idle({}, start + 1)
+        session.heavy = False
+        memory.return_value = 128 << 20
+        assert preview._release_idle(active, start + 1)
+        with patch.object(viewport_tile, 'awaiting_first', return_value=True):
+            assert not preview._release_idle(active, start + 1)
+        memory.return_value = 8 << 30
+        exporting.return_value = True
+        assert preview._release_idle(active, start + 1)
+        exporting.return_value = False
+
+        def scan():
+            return preview.PreviewJob(key, process, scratch, TemporaryDirectory(), signature, interactive=True)
+
+        # Completion raced a change of photo. Never show that result or
+        # blindly kill the idle renderer that delivered it.
+        stale = scan()
+        stale.done.write_text('{}', encoding='utf-8')
+        with patch.object(preview, '_finish', side_effect=AssertionError('Published stale frame')):
+            preview._poll_job(stale, {}, start + 1)
+        assert not stale.done.exists() and not process.kill.called
+        assert preview.warm_session() is session and launch.call_count == 1
+
+        process.poll.return_value = 1
+        session.rendered = True
+        preview._seen[key] = signature
+        assert not preview._poll_job(scan(), active, start + 2)
+        assert preview._pending.pop(key) == start + 2
+        assert preview._release_idle(active, start + 2)
+        with patch.object(preview.jobs, '_worker_error', return_value='crashed'):
+            session.rendered = False  # Cold attempts do not auto-retry.
+            preview._poll_job(scan(), active, start + 3)
+            assert key not in preview._pending and film.status == 'crashed'
+            session.rendered = True
+            memory.return_value = 128 << 20
+            preview._poll_job(scan(), active, start + 4)
+            assert key not in preview._pending
+    preview._stop()
+    print('PASS single warm-up, idle limits, memory, completed switch and bounded crash recovery', flush=True)
 
 
 def worker_check(folder, source, scene, film, exposure):
@@ -195,9 +275,19 @@ def worker_check(folder, source, scene, film, exposure):
         assert delta < 1e-5, delta
         print('LIVE_DIFF', film.film, float(delta), flush=True)
 
+    # The worker can take a device hint before any recipe or pixels exist.
+    # The first real scan must still count as the only renderer creation.
+    session = preview.warm_session()
+    hint = session.folder / 'prepare-detail'
+    hint.touch()
+    deadline = time.monotonic() + 90.
+    while hint.exists():
+        assert time.monotonic() < deadline and session.process.poll() is None
+        time.sleep(.02)
+    assert not (session.folder / 'next.json').exists() and not (session.folder / 'input.exr').exists()
     film_node.apply_stock_defaults(film, 'kodak_portra_400')
     assert scan(duplicate=True)['created'] == 1
-    session = preview._session
+    assert preview._session is session and session.rendered
     captured = session.folder / 'input.exr'
     compare(captured)
     with patch.object(preview, '_snapshot', side_effect=AssertionError('Re-captured unchanged input')):
@@ -250,6 +340,7 @@ def run(folder, real):
     draft_check(folder, source, scene, film)
     scheduler_check(scene, film, exposure)
     coalescing_check(folder, scene, film, exposure)
+    warm_check(folder, scene, film)
     if real:
         worker_check(folder, source, scene, film, exposure)
 
