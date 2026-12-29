@@ -226,7 +226,7 @@ def render(scene, film, mask):
 
 # Exercise the same foreground code with timer callbacks driven by this
 # script. Blender's background flag normally disables the interactive worker.
-context = SimpleNamespace(app=SimpleNamespace(background=False, version=bpy.app.version,
+context = SimpleNamespace(app=SimpleNamespace(background=False, version=bpy.app.version, timers=bpy.app.timers,
                                              is_job_running=bpy.app.is_job_running),
                           data=bpy.data, path=bpy.path, context=bpy.context, types=bpy.types)
 with TemporaryDirectory() as folder, patch.object(preview, 'bpy', context):

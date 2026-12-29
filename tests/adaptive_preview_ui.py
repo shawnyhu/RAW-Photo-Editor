@@ -16,6 +16,12 @@ Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
 LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
+Use --auto-look instead to time the first composited six-effect Fit and the
+native result separately, including another warm Down/Up pair.
+Use --six-stages for just the initial Fit and native result. Repeat in fresh
+processes with --six-stages --omit-grain and --six-stages --omit-film to
+isolate grain and Film costs while leaving Auto Level active.
+Use --edit-look to switch stocks while the first full Film pass is in flight.
 Use --auto-takeover to zoom during the idle full decode. This holds one poll
 for deterministic input, so do not use that pass for timings.
 Use --auto-switch to change images while the automatic full read is pending.
@@ -39,7 +45,7 @@ Use -b with a fresh directory instead of a marker and --charts to save the
 same JPEGs for an external comparison. Add --pan-grain for the second target.
 Use --charts --pan-grain --oriented for distinct targets in external recordings.
 """
-from contextlib import closing
+from contextlib import closing, ExitStack
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -61,18 +67,25 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
-                         '--auto-full', '--auto-takeover', '--auto-switch', '--default-stack'}
+                         '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
+                         '--six-stages', '--omit-grain', '--omit-film', '--edit-look'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
 raw_dng = '--raw-dng' in args
 takeover = '--auto-takeover' in args
 auto_switch = '--auto-switch' in args
-automatic = takeover or auto_switch or '--auto-full' in args
+six_stages = '--six-stages' in args
+omit_grain = '--omit-grain' in args
+omit_film = '--omit-film' in args
+assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
+edit_look = '--edit-look' in args
+auto_look = '--auto-look' in args or six_stages or edit_look
+automatic = takeover or auto_switch or auto_look or '--auto-full' in args
 default_stack = '--default-stack' in args
-assert not default_stack or automatic
+assert not default_stack or (automatic and not auto_look)
 if automatic:
-    assert len(set(args[1:]) - {'--raw-dng', '--default-stack'}) == 1
+    assert len(set(args[1:]) - {'--raw-dng', '--default-stack', '--omit-film', '--omit-grain'}) == 1
 elif raw_dng:
     assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
     assert not ('--charts' in args and '--trace-pan' in args)
@@ -104,6 +117,8 @@ assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
+if edit_look:
+    WIDTH, HEIGHT = 2304, 1536
 if large:
     WIDTH, HEIGHT = 6048, 4032
     from bl_ext.user_default.raw_photo_editor import focus_cache, focus_memory
@@ -196,8 +211,14 @@ def workflow(photo):
     if not skip_film:
         if grain:
             film_node.apply_stock_defaults(nodes[4], 'fujifilm_eterna_250')
-            nodes[4].grain = True
+            nodes[4].grain = not omit_grain
         nodes[4].live_preview = True
+        if six_stages:
+            # Bypass only the preview. Pausing Film could retain a previous scan.
+            scene.compositor_effects[4].enable_for_preview = not omit_film
+            assert all(e.enable_for_preview == (i != 4 or not omit_film)
+                       for i, e in enumerate(scene.compositor_effects))
+            assert scene.compositor_effects[4].enable_for_render and nodes[5].auto_level
 
 
 def view(region):
@@ -219,6 +240,8 @@ def ready(photo, size):
     if photo.status != 'Ready' or jobs.developing(photo.uid) or edited_preview._fit_requests:
         return False
     for effect in photo.scene.compositor_effects:
+        if omit_film and not effect.enable_for_preview:
+            continue
         node = native_effects.effect_node(effect)
         if node.bl_idname not in {film_node.FILM_TYPE, retouch_node.TYPE}:
             continue
@@ -243,7 +266,54 @@ def matches(photo, rgba):
     return a > .9 and (b-r if photo.name.endswith('blue.jpg') else r-b) > .01
 
 
-def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, allow_native_fit=False):
+def observe_look(look, region, photo, viewer, size):
+    """Time completed Viewer pixels only. An early Reader or an overlay is not a Film result."""
+    native = size == (WIDTH, HEIGHT)
+    if ('native' if native else 'fit') in look:
+        return
+    scene = photo.scene
+    token = edited_preview._finished or edited_preview._settled
+    if (not token or token[:2] != (scene.as_pointer(), photo.uid) or token[-1] != photo.decode_key
+            or viewer.type != 'COMPOSITING' or bpy.context.window.scene != scene or edited_preview.fitting(scene)):
+        return
+    film = native_effects.effect_node(scene.compositor_effects[4])
+    scan = film_preview._result_image(film)
+    draft = bool(scan and film_preview._DRAFT in scan)
+    if omit_film:
+        assert not scan and not scene.compositor_effects[4].enable_for_preview
+        if not ready(photo, size):
+            return
+    elif not scan or tuple(scan.size) != size:
+        return
+    elif draft:
+        if 'draft' in look:
+            return
+    else:
+        if not ready(photo, size):
+            return
+        (signature, reusable), missing = film_preview._signature(film, scene)
+        if (missing or not reusable or film.get(film_preview._stamp_key(film)) !=
+                signature + ':' + str(scan.get('photo_editor_decode_cache'))):
+            return
+    frame = view(region)
+    fill = max(frame[2] / region.width, frame[3] / region.height)
+    if not (.90 <= fill <= 1.01 and np.allclose(frame[:2], .5, atol=.01)):
+        return
+    if token != edited_preview._signature(scene):
+        return
+    rgba = pixel(viewer, size)
+    if not matches(photo, rgba):
+        return
+    elapsed = monotonic() - look['start']
+    stages = ['draft'] if draft else (['fit', 'native'] if native else ['fit'])
+    for stage in stages:
+        if stage not in look:
+            look[stage] = elapsed
+            print('LOOK_' + stage.upper(), look['label'], photo.name, f'{elapsed:.3f}s', size, rgba, flush=True)
+    return rgba
+
+
+def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, allow_native_fit=False, look=None):
     stable = None
     previous = None
     first = None
@@ -275,6 +345,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
         if (size, displayed) != previous:
             previous = size, displayed
             print(f'{stage} +{monotonic()-start:.3f}s Reader {size} Viewer {displayed}', flush=True)
+        sample = observe_look(look, region, photo, viewer, size) if look and size and size == displayed else None
         expected = size == (WIDTH, HEIGHT) if full else size and 0 < max(size) < WIDTH
         if allow_native_fit and not full and size == (WIDTH, HEIGHT):
             # A warm Viewer can keep its original pixels at the fitted zoom.
@@ -288,7 +359,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
         if first is None:
             # Keep the existing sample for timeout diagnostics. A second
             # Image.pixels slice can copy the entire 24 MP Viewer again.
-            last_pixel = pixel(viewer, size)
+            last_pixel = sample or pixel(viewer, size)
             if not matches(photo, last_pixel):
                 mismatches += 1
                 continue
@@ -666,6 +737,46 @@ def check_sequence(window, area, region, point, reference, photos):
     print('PASS five-photo sequence, reverse direction and eviction', flush=True)
 
 
+def change_look(photo, area, region, look):
+    # Change a stock as soon as the automatic full pass has started. The
+    # reference version may hold the old frame until two scans complete.
+    film = native_effects.effect_node(photo.scene.compositor_effects[4])
+    key = film_preview._key(film)
+    deadline = monotonic() + 90.
+    while True:
+        yield
+        old = film_preview._job
+        if (old and old.key == key and not old.draft and tuple(photo.image.size) == (WIDTH, HEIGHT)
+                and not preview_guard.busy()):
+            break
+        assert monotonic() < deadline, ('Full scan did not start', film.status)
+    look.clear()
+    look.update(label='stock', start=monotonic())
+    film.film = 'kodak_portra_400'
+    assert film.film == film.preset_film == 'kodak_portra_400' and film.grain
+    end = look['start'] + 300
+    while monotonic() < end:
+        yield
+        if preview_guard.busy():
+            continue
+        assert film_preview.preview_status(film)[0] != 'ERROR', film.status
+        viewer = area.spaces.active.image
+        if tuple(viewer.size) != (WIDTH, HEIGHT):
+            continue
+        observe_look(look, region, photo, viewer, (WIDTH, HEIGHT))
+        if 'native' in look:
+            break
+    assert 'native' in look, look
+    if hasattr(film_preview, '_quick'):
+        assert 0. < look.get('draft', 0.) < look['native'], look
+    scan = film_preview._result_image(film)
+    assert film_preview._DRAFT not in scan and scan.get('photo_editor_decode_cache')
+    assert film.film == 'kodak_portra_400' and film.grain
+    print('LOOK_EDIT', 'cancelled', old.cancelled, 'feedback', round(look.get('draft', look['native']), 3),
+          'final', round(look['native'], 3), flush=True)
+    print('PASS changing Film while native detail is in flight', flush=True)
+
+
 def check_automatic(window, area, region, red, blue, select):
     """Check the native Viewer and every full Reader launch, including revisits."""
     from unittest.mock import patch
@@ -680,6 +791,43 @@ def check_automatic(window, area, region, red, blue, select):
     launches = []
     launch, poll = jobs._start, engine._poll
     hold = takeover or auto_switch
+    look = {} if auto_look else None
+
+    def trace_worker_pipelines(patches):
+        import json
+        publish, complete = film_preview.film_session.publish, film_preview._complete
+
+        def measure(path, request):
+            if path.name == 'next.json':
+                request = dict(request, measure=True)
+            return publish(path, request)
+
+        def result(job, active):
+            if job.interactive and not job.cancelled and job.done.is_file():
+                record = json.loads(job.done.read_text(encoding='utf-8'))
+                if 'timings' in record:
+                    print('PERF_PASS', look['label'], 'draft' if job.draft else 'scan',
+                          json.dumps(dict(size=record['size'], **record['timings'])), flush=True)
+            return complete(job, active)
+
+        patches.enter_context(patch.object(film_preview.film_session, 'publish', measure))
+        patches.enter_context(patch.object(film_preview, '_complete', result))
+
+    def instrument(name, node_index):
+        original = getattr(film_preview, name)
+
+        def timed(*args, **kwargs):
+            started = monotonic()
+            result = original(*args, **kwargs)
+            finished = monotonic()
+            if args[node_index].bl_idname == film_node.FILM_TYPE:
+                # _finish includes _bind_result. These intervals are nested.
+                print('PERF_FILM', look['label'], name, 'draft' if kwargs.get('draft') else 'scan',
+                      f'start={started-look["start"]:.4f}', f'end={finished-look["start"]:.4f}',
+                      f'duration={finished-started:.4f}', flush=True)
+            return result
+
+        return patch.object(film_preview, name, timed)
 
     def start_job(req, *args, **kwargs):
         if req.get('mode') == 'preview' and req['key'] in native.values():
@@ -694,7 +842,9 @@ def check_automatic(window, area, region, red, blue, select):
         return False if hold and waiting() else poll(now)
 
     def settled_fit(photo, start, label, initial, *, refitted=False):
-        frame = yield from wait_frame(area, region, photo, label, start, full=True)
+        frame = yield from wait_frame(area, region, photo, label, start, full=True, look=look)
+        if auto_look:
+            assert 0 < look['fit'] <= look['native'], look
         check_fit(frame, region)
         # A fresh Blender view_all on a cached native image uses different
         # fit margins than on a proxy. An in-place upgrade must stay still.
@@ -712,12 +862,26 @@ def check_automatic(window, area, region, red, blue, select):
         assert ready(photo, (WIDTH, HEIGHT))
         print('AUTO_FULL', label, 'native Fit retained', photo.name, flush=True)
 
-    with patch.object(jobs, '_start', start_job), patch.object(engine, '_poll', poll_job):
+    with patch.object(jobs, '_start', start_job), patch.object(engine, '_poll', poll_job), ExitStack() as patches:
+        if auto_look:
+            assert not bpy.context.window_manager.blender_raw_keep_focus
+            look.update(label='first', start=monotonic())
+            trace_worker_pipelines(patches)
+            for name, index in (('_start', 2), ('_finish', 1), ('_bind_result', 0)):
+                patches.enter_context(instrument(name, index))
         start = select(red)
-        initial = yield from wait_frame(area, region, red, 'first fit', start)
+        if auto_look:
+            look['start'] = start
+        initial = yield from wait_frame(area, region, red, 'first fit', start, look=look)
         check_fit(initial, region)
+        if auto_look:
+            assert 'fit' in look and 'native' not in look, look
         if raw_dng:
             check_raw(red, 'fit')
+        if edit_look:
+            yield from change_look(red, area, region, look)
+            assert launches == [native[red.uid]], launches
+            return
         if hold:
             deadline = monotonic() + 90.
             while not waiting():
@@ -740,6 +904,14 @@ def check_automatic(window, area, region, red, blue, select):
         else:
             yield from settled_fit(red, start, 'first automatic', initial)
         assert launches == [native[red.uid]], launches
+        if six_stages:
+            if raw_dng:
+                check_raw(red, 'full')
+            mode = 'omit-film' if omit_film else 'omit-grain' if omit_grain else 'all'
+            print('STAGE_RESULT', mode, red.name, f'fit={look["fit"]:.3f}', f'native={look["native"]:.3f}',
+                  flush=True)
+            print('PASS six-card Fit and native resolution', mode, flush=True)
+            return
         start = monotonic()
         with bpy.context.temp_override(window=window, area=area, region=region):
             assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
@@ -764,8 +936,12 @@ def check_automatic(window, area, region, red, blue, select):
         window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
         yield
         frames = [p.scene.frame_current for p in (red, blue)]
-        for key, target in (('DOWN_ARROW', blue), ('UP_ARROW', red)):
+        steps = (('DOWN_ARROW', blue), ('UP_ARROW', red))
+        for i, (key, target) in enumerate(steps * (2 if auto_look else 1)):
             start = monotonic()
+            if auto_look:
+                look.clear()
+                look.update(label=('fresh' if i == 0 else 'warm') + str(i+1), start=start)
             for value in ('PRESS', 'RELEASE'):
                 window.event_simulate(type=key, value=value, **point)
             while window.scene != target.scene:

@@ -184,13 +184,11 @@ def _try_detail(folder, req, session):
 
 
 def _source_id(req):
-    if not req.get('source'):
-        return None
-    try:
-        info = Path(req['source']).stat()
-    except OSError:
-        return None
-    return req['source'], info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    if __package__:
+        from .film_backend import source_id
+    else:
+        from film_backend import source_id
+    return source_id(req.get('source'))
 
 
 def _serve_details(folder, req, session):
@@ -233,6 +231,7 @@ def serve(folder, load):
     preparation = folder / 'prepare-detail'
     capture = folder / 'input.exr'
     token = None
+    draft_cache = {}
     last = time.monotonic()
     responsive_until = 0.
     with engine.preview_session() as session:
@@ -276,17 +275,23 @@ def serve(folder, load):
                 session.prepare(preview=True)
                 if 'snapshot' in req:
                     token = None
+                    draft_cache.clear()  # Recapture can overwrite the same input.exr.
                     _capture(req, capture, load)
                     token = req['input_token']
                 if 'source' not in req and (not token or req['input_token'] != token):
                     raise RuntimeError('The film input changed during capture')
+                timings = {} if req.get('measure') else None
                 size = film_backend.process(req.get('source', capture), work / 'result.exr', req['recipe'],
                                             raw_exposure=req.get('exposure'), draft=req['draft'],
-                                            temporary=req['draft'], interactive=True)
+                                            temporary=req['draft'], interactive=True,
+                                            draft_cache=draft_cache if req['draft'] else None, timings=timings)
                 result = dict(size=size, captured=token, created=session.created, reused=session.reused)
+                if timings is not None:
+                    result['timings'] = timings
             except Exception as exc:
                 traceback.print_exc()
                 session.reset()
+                draft_cache.clear()
                 token = None
                 result = dict(error=str(exc) or 'Could not render the film preview')
             publish(work / 'done.json', result)

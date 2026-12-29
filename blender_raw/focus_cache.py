@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bridge a pinned arrow-key switch with pixels from an earlier completed Viewer.
+"""Bridge Fit and pinned switches with pixels from an earlier completed Viewer.
 
-Only the UI timer copies a crop. The gallery checks its input files and
+Only the UI timer samples the photo. The gallery checks its input files and
 graph before reuse. Drawing never reads a file, starts a job or binds an
 Image. Native composition remains the authority for every switch.
 """
@@ -25,6 +25,8 @@ from . import (film_display, focus_memory, focus_stamp, native_effects, preview_
 _MAX_BYTES = 64 << 20
 _MAX_PHOTOS = 4
 _entries = OrderedDict()
+_fits = OrderedDict()
+_FIT_BYTES = 32 << 20
 _overlay = None
 _handle = None
 _watch = None
@@ -51,6 +53,7 @@ class _Overlay:
     controls: tuple
     expires: float
     texture: object = None
+    fit: bool = False
 
 
 def dismiss():
@@ -58,12 +61,19 @@ def dismiss():
     _overlay = None
 
 
-@persistent
-def clear(*_):
+def clear_pinned():
     global _watch, _waiting
-    dismiss()
+    if _overlay and not _overlay.fit:
+        dismiss()
     _entries.clear()
     _watch = _waiting = None
+
+
+@persistent
+def clear(*_):
+    dismiss()
+    clear_pinned()
+    _fits.clear()
 
 
 def await_redraw(views):
@@ -155,17 +165,81 @@ def _read_crop(viewer, size, box):
     return data.reshape(size[1], size[0], 4)[y:top, x:right].copy(order='C')
 
 
+def _fit_pixels(source):
+    # Average linear pixels by strips, without another full-size buffer or
+    # retaining the original. Include partial blocks along the last edges.
+    height, width = source.shape[:2]
+    step = ceil(max(width, height) / 1024)
+    if step > 6 or min(width, height) < step * 8:
+        return
+    h, w = ceil(height / step), ceil(width / step)
+    pixels = np.zeros((h, w, 4), dtype=np.float32)
+    for first in range(0, h, 16):
+        rows = source[first*step:(first+16)*step]
+        if not np.all(rows[..., 3] == 1.):
+            return
+        block = pixels[first:first+16]
+        sums = rows[::step].copy()
+        for offset in range(1, step):
+            part = rows[offset::step]
+            sums[:len(part)] += part
+        for offset in range(step):
+            part = sums[:, offset::step]
+            block[:, :part.shape[1]] += part
+    pixels *= 1. / (step * step)
+    if width % step:
+        pixels[:, -1] *= step / (width % step)
+    if height % step:
+        pixels[-1] *= step / (height % step)
+    if np.isfinite(pixels).all():
+        return pixels
+
+
+def _remember_fit(scene, photo, stack, source, viewer):
+    # Reuse the thumbnail readback only. Never force another full-size read.
+    from . import adaptive_preview
+    if (source is None or len(scene.compositor_effects) != 6 or photo.packed
+            or adaptive_preview.bound_limit(photo) or focus_memory.available() < 512 << 20):
+        return
+    viewers = tuple(preview_view._viewers(scene))
+    if len(viewers) != 1:
+        return
+    window, area, region = viewers[0]
+    space = area.spaces.active
+    if (not window.workspace.get('blender_raw_workspace') or space.image != viewer
+            or not _display(scene, space)):
+        return
+    view = preview_view._snapshot(window, area, region)
+    if view.size != source.shape[1::-1]:
+        return
+    stamp = focus_stamp.stamp(scene, photo, stack=stack)
+    if not stamp:
+        return
+    previous = _fits.pop(scene.session_uid, None)
+    if previous and previous.stamp == stamp:
+        pixels = previous.pixels
+    else:
+        pixels = _fit_pixels(source)
+    if pixels is None or pixels.nbytes > _FIT_BYTES:
+        return
+    while (len(_fits) >= _MAX_PHOTOS
+           or sum(c.pixels.nbytes for c in _fits.values()) + pixels.nbytes > _FIT_BYTES):
+        _fits.popitem(last=False)
+    _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), pixels)
+
+
 def remember(scene, photo, stack, source, viewer):
-    """Copy only the visible, opaque part of a validated linear RGBA frame."""
+    """Keep a Fit preview or a pinned crop from the validated linear frame."""
     from . import adaptive_preview, edited_preview
     manager = bpy.context.window_manager
     uid = scene.session_uid
-    if not manager.blender_raw_keep_focus:
-        return
     try:
         size = source.shape[1::-1] if source is not None else tuple(viewer.size)
         if (_overlay or len(manager.windows) != 1 or edited_preview.fitting(scene)
                 or not photo or not photo.image or photo.image.size[:] != size):
+            return
+        if not manager.blender_raw_keep_focus:
+            _remember_fit(scene, photo, stack, source, viewer)
             return
         viewers = tuple(preview_view._viewers(scene))
         if len(viewers) != 1:
@@ -246,6 +320,53 @@ def _refresh_large(scene, request):
         compositor.tag_preview_effects(scene)
 
 
+def show_fit(context, photo):
+    """Bridge a normal return while Blender composites the same canvas again."""
+    global _overlay
+    from . import catalog, edited_preview, jobs
+    if not _fits or bpy.app.background or not context.window:
+        return
+    try:
+        window = context.window
+        request = edited_preview._fit_requests.get(window.as_pointer())
+        scene = window.scene
+        item = _fits.get(scene.session_uid)
+        if (not item or not request or request.focus or request.decode_key or not request.matches(window)
+                or request.uid != photo.uid or context.window_manager.blender_raw_keep_focus
+                or len(context.window_manager.windows) != 1 or not window.workspace.get('blender_raw_workspace')
+                or bpy.app.is_job_running('RENDER') or jobs.export_running() or photo.status != 'Ready'):
+            return
+        viewers = tuple(preview_view._viewers(scene))
+        if len(viewers) != 1:
+            return
+        _, area, region = viewers[0]
+        space = area.spaces.active
+        if not _display(scene, space) or tuple(space.image.size) != item.view.size:
+            return
+        if (item.stamp != focus_stamp.stamp(scene, photo)
+                or catalog.request(photo, 'preview')['key'] != photo.decode_key):
+            _fits.pop(scene.session_uid, None)
+            return
+        # Assigning the shared Viewer can bring back the zoom used at
+        # proxy resolution. Establish this switch's intended Fit now, before
+        # its first draw, only when the old and new canvases already agree.
+        w, h = item.view.size
+        fill = space.zoom_percentage / 100. * max(w / region.width, h / region.height)
+        if not .9 <= fill <= 1.01:
+            if preview_guard.busy() or window.modal_operators:
+                return
+            with context.temp_override(window=window, area=area, region=region):
+                if not bpy.ops.image.view_all.poll() or bpy.ops.image.view_all(fit_view=True) != {'FINISHED'}:
+                    return
+        _fits.move_to_end(scene.session_uid)
+        _overlay = _Overlay(item, request, preview_guard.focus_revision, _controls(scene),
+                            time.monotonic() + 8., fit=True)
+        request.cached_fit = True
+        area.tag_redraw()
+    except (AttributeError, IndexError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        dismiss()
+
+
 def show(context, photo, request):
     global _overlay
     dismiss()
@@ -291,7 +412,8 @@ def reap():
 
 def _position(context, state):
     scene, space = context.scene, context.space_data
-    if (not state.request.matches(context.window) or not context.window_manager.blender_raw_keep_focus
+    pinned = context.window_manager.blender_raw_keep_focus
+    if (not state.request.matches(context.window) or (state.fit and pinned) or (not state.fit and not pinned)
             or len(context.window_manager.windows) != 1 or not _display(scene, space)
             or bpy.app.is_job_running('RENDER') or _controls(scene) != state.controls
             or any(a.type == 'NODE_EDITOR' and a.ui_type == 'CompositorNodeTree'
@@ -300,13 +422,24 @@ def _position(context, state):
     old = state.crop.view
     live = preview_view._snapshot(context.window, context.area, context.region)
     if (old.key != live.key or old.size != live.size or live.width != old.width or live.height != old.height
-            or abs(live.zoom - 1.) > .0001):
+            or (not state.fit and abs(live.zoom - 1.) > .0001)):
         return
     bounds = viewer_background.image_bounds(context.region)
     if not bounds or not all(map(isfinite, bounds)):
         return
     u, v, right, top = bounds
     w, h = old.size
+    if state.fit:
+        # Only cover a centered native Fit. Leave zoom, pan, resize, and
+        # any view too large for the retained texture to Blender.
+        width, height = right-u, top-v
+        th, tw = state.crop.pixels.shape[:2]
+        if (viewer_background.is_viewer(context) and not context.window.modal_operators
+                and .9 <= max(width/live.width, height/live.height) <= 1.01
+                and max(abs(u+right-live.width), abs(v+top-live.height)) <= 4.
+                and max(width/tw, height/th) <= 1.5 and abs(width/w-height/h) < .001):
+            return u, v
+        return
     if max(abs(right-u-w), abs(top-v-h)) > .05:
         return
     dx, dy = preview_view._focus_offset(context, state.request.focus.point, live.center, live.size, 1.)
@@ -331,7 +464,7 @@ def handoff_token(scene, photo, request):
     A new visit always revalidates the entire stack and source in show().
     """
     state = _overlay
-    if (not state or state.request is not request or request.interrupted or request.decode_key
+    if (not state or state.fit or state.request is not request or request.interrupted or request.decode_key
             or not state.texture or state.revision != preview_guard.focus_revision
             or time.monotonic() >= state.expires):
         return False
@@ -375,13 +508,16 @@ def _draw():
         try:
             gpu.state.blend_set('NONE')
             gpu.state.depth_test_set('NONE')
+            if state.fit:
+                _, _, right, top = viewer_background.image_bounds(bpy.context.region)
+                w, h = right-pos[0], top-pos[1]
             draw_texture_2d(state.texture, pos, w, h, is_scene_linear_with_rec709_srgb_target=True)
         finally:
             gpu.state.depth_test_set(depth)
             gpu.state.blend_set(blend)
     except Exception as exc:
         dismiss()
-        print("Pinned photo preview unavailable:", exc)
+        print("Photo preview unavailable:", exc)
 
 
 def register():

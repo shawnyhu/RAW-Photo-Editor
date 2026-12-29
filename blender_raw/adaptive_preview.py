@@ -340,7 +340,7 @@ def tick(can_start):
     if bpy.app.background:
         return .5
     if not bpy.context.window_manager.blender_raw_keep_focus:
-        focus_cache.clear()
+        focus_cache.clear_pinned()
     try:
         return _update(time.monotonic(), can_start)
     except (OSError, RuntimeError, ValueError, ReferenceError, KeyError) as exc:
@@ -494,9 +494,11 @@ def _draw_header(self, context):
             wm = context.window_manager
             row.prop(wm, 'blender_raw_keep_focus', text='', toggle=True,
                      icon='PINNED' if wm.blender_raw_keep_focus else 'UNPINNED')
-        if (viewport_tile.staged() or (_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
-                or (_swap and _swap[0] == scene.session_uid)):
-            row.label(text='Refining', icon='TIME')
+        from . import film_preview
+        status = film_preview.viewer_status(scene)
+        if status or (viewport_tile.staged() or (_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
+                      or (_swap and _swap[0] == scene.session_uid)):
+            row.label(text=status or 'Refining', icon='TIME')
 
 
 _focus_keys = []

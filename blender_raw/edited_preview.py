@@ -31,6 +31,7 @@ class _FitRequest:
     focus: preview_view.BrowseFocus | None = None
     interrupted: bool = False
     refresh_large: bool = False
+    cached_fit: bool = False
 
     def matches(self, window):
         return (window and window.screen.session_uid == self.screen_id
@@ -55,7 +56,7 @@ def fit_on_switch(context, scene, uid, deferred=()):
             key = window.as_pointer()
             previous = _fit_requests.get(key)
             _fit_requests[key] = _FitRequest(window.screen.session_uid, scene.session_uid, uid,
-                                             interrupted=bool(previous and previous.focus))
+                                             interrupted=bool(previous))
     _schedule_fit()
 
 
@@ -174,7 +175,7 @@ def _fit_views():
                     and time.monotonic() < request.fallback):
                 finishing = True
             continue
-        if request.interrupted and request.focus:
+        if request.interrupted and (request.focus or request.cached_fit):
             # A→B→A can deliver an old A completion followed by a B write
             # into the shared Viewer. Drain both before asking for one fresh A.
             if jobs.developing(uid) or bpy.app.is_job_running('RENDER'):
@@ -198,7 +199,7 @@ def _fit_views():
         # completed frame of this Reader before moving the inspection point.
         focus = request.focus if bpy.context.window_manager.blender_raw_keep_focus else None
         if (size != (scene.render.resolution_x, scene.render.resolution_y)
-                or (focus and request.decode_key != photo.decode_key)):
+                or ((focus or request.cached_fit) and request.decode_key != photo.decode_key)):
             focus = None
             # A composite of the initial 1920 x 1080 placeholder can complete
             # before the Reader. Only permit a custom canvas after a settled
@@ -210,7 +211,7 @@ def _fit_views():
                 # A new switch can cancel the previous job and swallow the
                 # next Viewer update. Ask once after the Reader settles.
                 # Only a matching composite_post may restore the pin.
-                if (request.focus and not request.decode_key and not bpy.app.is_job_running("RENDER")
+                if ((request.focus or request.cached_fit) and not request.decode_key and not bpy.app.is_job_running("RENDER")
                         and scene.compositor_effects.active and not preview_view.debug_viewer(scene)):
                     scene.compositor_effects.active = scene.compositor_effects.active
                 # Explicit Viewer nodes opt out of thumbnail capture and never
@@ -269,7 +270,7 @@ def _post(scene, *_):
     uid = scene.get(compositor.PHOTO_TAG)
     if not uid or not any(w.scene == scene for w in bpy.context.window_manager.windows):
         return
-    if any(r.interrupted and r.focus and r.scene_id == scene.session_uid for r in _fit_requests.values()):
+    if any(r.interrupted and (r.focus or r.cached_fit) and r.scene_id == scene.session_uid for r in _fit_requests.values()):
         return  # Only the compositor request sent after the burst can commit.
     if len(_fit_requests) == 1 and focus_cache.active():
         request = next(iter(_fit_requests.values()))

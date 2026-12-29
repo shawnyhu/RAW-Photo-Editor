@@ -90,6 +90,9 @@ class BR_OT_open_photo(bpy.types.Operator):
         try:
             compositor.open_photo(context, photo, await_reader=True)
             jobs.open_preview(photo, pinned=self.pinned)
+            if not self.pinned:
+                from . import focus_cache
+                focus_cache.show_fit(context, photo)
         except Exception as exc:
             photo.status, photo.error = "Develop failed", str(exc)
             self.report({"ERROR"}, str(exc))

@@ -125,7 +125,7 @@ def interrupted_decode(directory):
     process.poll.return_value = None
     context = SimpleNamespace(window_manager=SimpleNamespace(blender_raw_keep_focus=False))
     with (patch.object(engine, 'bpy', SimpleNamespace(app=SimpleNamespace(background=False), context=context)),
-          patch.object(engine.focus_cache, 'clear') as clear_crops,
+          patch.object(engine.focus_cache, 'clear_pinned') as clear_crops,
           patch.object(engine, '_worker', None), patch.object(engine, '_failure', None),
           patch.object(engine, '_intent', None), patch.object(engine, '_swap', None),
           patch.object(engine, '_visible', return_value=b), patch.object(engine, '_modal', return_value=False),

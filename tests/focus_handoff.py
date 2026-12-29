@@ -43,13 +43,20 @@ def check_handoff():
           patch.object(edited.preview_view, 'debug_viewer', return_value=False),
           patch.object(edited.preview_view, 'restore_focus', return_value=True) as restore,
           patch.object(adaptive_preview, 'request_actual_pixels') as refine):
-        for scene_id, uid, focus in [(11, 'red', pin), (10, 'old', pin), (10, 'red', None)]:
+        for scene_id, uid, focus in [(11, 'red', pin), (10, 'old', pin)]:
             requests[1] = edited._FitRequest(20, scene_id, uid, focus=focus)
             edited._post(scene)
-            assert requests[1].decode_key == ('' if focus else 'reader')
+            assert not requests[1].decode_key
         timers.unregister.assert_not_called()
         timers.register.assert_not_called()
 
+        # Matching ordinary Fit completions also wake the UI timer.
+        requests[1] = edited._FitRequest(20, 10, 'red')
+        edited._post(scene)
+        assert requests[1].decode_key == 'reader'
+        timers.unregister.assert_called_once_with(edited._fit_views)
+        timers.register.assert_called_once_with(edited._fit_views, first_interval=0.)
+        timers.reset_mock()
         requests[1] = edited._FitRequest(20, 10, 'red', focus=pin)
         edited._post(scene)
         timers.unregister.assert_called_once_with(edited._fit_views)

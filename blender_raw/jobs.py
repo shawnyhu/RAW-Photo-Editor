@@ -280,6 +280,9 @@ def _start_preview(key):
         else:
             process, scratch = _start(req)
             _active[key] = (process, scratch, req)
+            if key[1] == 'preview':
+                from . import film_preview
+                film_preview.prepare_reader(photo)
             if key[1] != "thumb":
                 redraw()
     except Exception as exc:

@@ -59,6 +59,9 @@ _session = None
 _edits = {}
 _changes = {}
 _dragging = set()
+# At most one small pass for a changed look. It never satisfies the pending
+# full pass, even if a slow compositor has used up the debounce interval.
+_quick = set()
 _DRAFT = "photo_editor_film_draft"
 
 _WAITING_RAW = "Waiting for RAW preview"
@@ -186,6 +189,7 @@ def live_preview_changed(node):
         return
     key = _key(node)
     _dragging.discard(key)
+    _quick.discard(key)
     _edits.pop(key, None)
     _changes.pop(key, None)
     _seen.pop(key, None)
@@ -410,6 +414,64 @@ def resolution_changed(scene):
     if bpy.app.background:
         return
     _resized.add(scene.session_uid)
+    # Reader bindings happen on the UI timer. A live Film shouldn't wait
+    # for the idle poll after the first preview or a resolution change.
+    if not _job and bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
+        bpy.app.timers.register(_tick, first_interval=0., persistent=True)
+
+
+def prepare_reader(photo):
+    """Overlap renderer startup with the selected photo's first decode."""
+    if bpy.app.background or _session or _job or jobs.export_running() or preview_guard.busy():
+        return
+    try:
+        scene = photo.scene
+        if (not scene or photo.image or not any(w.scene == scene and w.workspace.get('blender_raw_workspace')
+                                                 for w in bpy.context.window_manager.windows)):
+            return
+        from . import native_effects
+        for effect in scene_pipeline.effects(scene):
+            node = native_effects.effect_node(effect)
+            if node and node.bl_idname == film_node.FILM_TYPE and not node.mute and node.live_preview:
+                if not spektrafilm_engine.backend_error():
+                    (warm_session().folder / 'prepare-detail').touch()
+                return
+    except (AttributeError, RuntimeError, OSError, ValueError, ReferenceError):
+        # The ordinary scan will initialize its own session on demand.
+        return
+
+
+def _large_look(scene, node):
+    """Only insert a quick look on a large, unzoomed direct photo input."""
+    if (bpy.app.background or scene.render.resolution_x * scene.render.resolution_y < 2_000_000
+            or jobs.export_running()):
+        return False
+    from . import focus_memory, preview_view, viewport_tile
+    # The disposable draft has the original canvas in Blender. On large
+    # pictures don't compete with a full scan for the last available RAM.
+    pixels = scene.render.resolution_x * scene.render.resolution_y
+    if pixels > _PARALLEL_PIXELS and focus_memory.available() < (768 << 20) + pixels * 72:
+        return False
+    views = preview_view.capture_views(scene)
+    return (len(views) == 1 and views[0].detail_visible and views[0].zoom < .96
+            and bool(viewport_tile.direct_input(scene, node)))
+
+
+def viewer_status(scene):
+    """Describe the currently visible pass without probing a device in draw."""
+    if not (_pending or _job):
+        return ''
+    from . import native_effects
+    for effect in scene.compositor_effects:
+        node = native_effects.effect_node(effect)
+        if (node and node.bl_idname == film_node.FILM_TYPE and node.live_preview
+                and not node.mute and _worker_phase(node)):
+            scan = _result_image(node)
+            if scan and _DRAFT in scan:
+                return 'Film draft · Refining'
+            return 'Updating Film' if scan else 'Applying Film'
+    return ''
 
 
 def _active_nodes():
@@ -445,6 +507,7 @@ def discard_scan(node):
             job.cancel()
     _seen.pop(key, None)
     _pending.pop(key, None)
+    _quick.discard(key)
     _restore_draft(node)
     if _result_image(node) or node.bl_idname == retouch_node.TYPE:
         _clear_result(node)
@@ -771,10 +834,10 @@ def _complete(job, active):
         return
     scene, node, _ = active[job.key]
     if job.draft:
-        # Keep accepting newer slider values during a render, but never show
-        # a draft from a different input. The settled pass is still pending.
-        if ('error' not in record and job.key in _pending and
-                _input_key(scene, node) == job.input_token):
+        # An older film stock is visibly wrong after a rapid selection.
+        # Leave the latest request queued, even when its draft is late.
+        if ('error' not in record and job.key in _pending and job.signature == _seen[job.key]
+                and _input_key(scene, node) == job.input_token):
             _show_draft(node, job, record['size'])
     elif job.signature == _seen.get(job.key) and job.key not in _pending:
         if 'error' in record:
@@ -839,6 +902,7 @@ def _parallel_pair(active, now):
 def _launch(key, active, draft=False):
     scene, node, _ = active[key]
     _dragging.discard(key)
+    _quick.discard(key)
     if not draft:
         del _pending[key]
     try:
@@ -878,6 +942,13 @@ def _poll_job(job, active, now):
         # paused node still stops its child immediately.
         if job.key not in _seen or (not job.interactive and (
                 job.signature != _seen.get(job.key) or job.key in _pending)):
+            job.cancel()
+        elif (job.interactive and not job.draft and job.key in _quick
+              and job.signature != _seen[job.key] and not job.done.is_file()):
+            # The isolated renderer cannot accept another recipe until the
+            # native call finishes. Retire only the superseded preview.
+            from . import viewport_tile
+            viewport_tile.clear()
             job.cancel()
         elif (job.interactive and now - _session.last > job.timeout
               and job.process.poll() is None and not job.done.is_file()):
@@ -1008,8 +1079,13 @@ def _tick():
                         node.status = _DEFERRED
                         redraw = True
                     continue
+                scaled = scene.session_uid in resized
+                if changed:
+                    _quick.discard(key)
+                    if (not portrait and not scaled and not parents and signature[1]
+                            and (key in _seen or not cached) and _large_look(scene, node)):
+                        _quick.add(key)
                 if changed and (key in _seen or key not in _pending):
-                    scaled = scene.session_uid in resized
                     _pending[key] = now if scaled or node.status == _DEFERRED else now + 0.35
                     if portrait:
                         node.status = _QUEUED
@@ -1023,6 +1099,7 @@ def _tick():
             redraw |= changed
 
     _dragging.intersection_update(_pending)
+    _quick.intersection_update(_pending)
     previous_job, previous_mask = _job, _mask_job
     if (_mask_job and jobs.export_running() and not _mask_job.cancelled
             and _mask_job.process.poll() is None):
@@ -1042,8 +1119,9 @@ def _tick():
     if _job is None and not bpy.app.is_job_running("RENDER"):
         for key, due in list(_pending.items()):
             scene, node, _ = active[key]
-            draft = due > now
-            if draft and (key not in _dragging or due - now < .08):
+            quick = key in _quick
+            draft = quick or due > now
+            if draft and not quick and (key not in _dragging or due - now < .08):
                 continue
             uid = scene.get("blenderraw_photo_id")
             if uid and jobs.developing(uid):
@@ -1051,7 +1129,7 @@ def _tick():
             if jobs.export_running() and _optional_mask(node):
                 continue
             redraw = True
-            pair = _parallel_pair(active, now)
+            pair = None if draft else _parallel_pair(active, now)
             if pair:
                 _job = _launch(pair[0], active)
                 if _job and _job.interactive:
@@ -1074,6 +1152,7 @@ def _stop(*_args):
     _edits.clear()
     _changes.clear()
     _dragging.clear()
+    _quick.clear()
     _pending.clear()
     _seen.clear()
     _recent_results.clear()

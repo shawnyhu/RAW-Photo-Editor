@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linear Rec.709 exchange with the native film renderer."""
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 import OpenImageIO as oiio
@@ -106,8 +107,21 @@ def _read_window(reader, spec, tile):
     return pixels
 
 
-def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
+def source_id(source):
+    """Identify an immutable EXR while a preview worker uses its samples."""
+    if not source:
+        return None
+    try:
+        info = Path(source).stat()
+    except OSError:
+        return None
+    return source, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None):
     """Keep exposure, alpha handling and validation identical across Film passes."""
+    if timings is not None:
+        started = monotonic()
     recipe = dict(recipe)
     engine = recipe.pop('engine', 'lite')
     if engine != 'lite':
@@ -117,6 +131,9 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
     else:
         import spektrafilm_engine
 
+    # One serial preview worker owns one reduced, pre-exposure input. Never
+    # use it for a detail crop, the settled scan or the export renderer.
+    identity = source_id(source) if draft and tile is None and draft_cache is not None else None
     reader = oiio.ImageInput.open(str(source))
     if reader is None:
         raise OSError(f"Cannot open film input: {oiio.geterror()}")
@@ -128,13 +145,19 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
         channels = tuple(spec.channelnames)
         if channels not in {("R", "G", "B"), ("R", "G", "B", "A")}:
             raise ValueError(f"Expected an RGB or RGBA film input, got {channels}")
-        pixels = reader.read_image(format=oiio.FLOAT) if tile is None else _read_window(reader, spec, tile)
-        if pixels is None:
-            raise OSError(reader.geterror())
+        reduced = draft and max(spec.width, spec.height) > 640
+        key = (identity, spec.width, spec.height, channels) if identity and reduced else None
+        cached = draft_cache.get(key) if key else None
+        if cached is None:
+            pixels = reader.read_image(format=oiio.FLOAT) if tile is None else _read_window(reader, spec, tile)
+            if pixels is None:
+                raise OSError(reader.geterror())
+        else:
+            pixels = cached.copy()  # EV and unpremultiplication modify the working array.
     finally:
         reader.close()
 
-    if draft and max(spec.width, spec.height) > 640:
+    if reduced and cached is None:
         # Downsample associated colors and coverage together before unpremultiplying.
         # The preview worker sends the original domain alongside this temporary file.
         scale = 640 / max(spec.width, spec.height)
@@ -145,6 +168,15 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
             raise RuntimeError(result.geterror())
         pixels = result.get_pixels(oiio.FLOAT)
         del result
+    if key:
+        if source_id(source) != identity:
+            draft_cache.clear()
+            raise OSError('Film input changed while preparing the draft')
+        if cached is None:
+            draft_cache.clear()
+            # At most 640 × 640 × 4 float32 channels, independent of sensor size.
+            draft_cache[key] = pixels.copy()
+    if reduced:
         recipe['_draft'] = True
     domain = spec.width, spec.height
     if raw_exposure:
@@ -172,7 +204,12 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
             rgb[coverage[..., 0] == 0] = 0
             pixels[y:y + rows, :, 3] = 1
         del rgb, coverage
+    if timings is not None:
+        native_start = monotonic()
+        timings.update(input_s=native_start-started, draft_hit=cached is not None)
     pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
+    if timings is not None:
+        timings['renderer_s'] = monotonic()-native_start
     if len(channels) == 3 and raw_exposure is None:
         pixels = pixels[..., :3]
     # Validate each strip while the restored output is still hot in cache.
@@ -190,9 +227,12 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None):
 
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
-            released_pixels=0, interactive=False):
+            released_pixels=0, interactive=False, draft_cache=None, timings=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
-    pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft)
+    pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
+                                            draft_cache=draft_cache, timings=timings)
+    if timings is not None:
+        writing = monotonic()
     height, width, count = pixels.shape
     # A large result may replace one released float decode of at least the
     # same dimensions in pixels. Never extend the allowance beyond 33 MP.
@@ -217,4 +257,6 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
     finally:
         if not writer.close():
             raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
+    if timings is not None:
+        timings['write_s'] = monotonic()-writing
     return domain

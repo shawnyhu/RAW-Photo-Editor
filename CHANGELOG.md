@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.7 — 2026-12-29
+
+- With Live Preview enabled, changing a film stock or exposure can now show a quick Film preview while the full scan develops. The Viewer header identifies the temporary draft. A superseded full scan can give way to the latest edit.
+- Reuse the reduced linear Film input for subsequent draft adjustments. The finished preview and exports still use the complete input and the selected grain settings.
+- The photo Viewer can show the last completed edit when revisiting a compatible six-node photo at Fit. The native image takes over automatically.
+
 ## 1.5.1-beta.6 — 2026-12-29
 
 - The regular photo Viewer now refines a settled photo to native resolution at Fit when resources allow. Zooming to 1:1 can use the same decode. The independent Quick Cull mode has been removed.
