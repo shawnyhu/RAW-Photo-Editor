@@ -19,7 +19,8 @@ Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
 Use --reuse-export for a six-card native scan, verified export and uncached
-32-bit EXR reference, optionally with --raw-dng.
+32-bit EXR reference, optionally with --raw-dng. Use --reuse-edits in its
+place to also change Levels, then change exposure with the old scan held.
 Use --six-stages for just the initial Fit and native result. Repeat in fresh
 processes with --six-stages --omit-grain and --six-stages --omit-film to
 isolate grain and Film costs while leaving Auto Level active.
@@ -70,14 +71,15 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
-                         '--reuse-export', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film', '--cancel-export'}
+                         '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film', '--cancel-export'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
 raw_dng = '--raw-dng' in args
 takeover = '--auto-takeover' in args
 auto_switch = '--auto-switch' in args
-reuse_export = '--reuse-export' in args
+reuse_edits = '--reuse-edits' in args
+reuse_export = '--reuse-export' in args or reuse_edits
 six_stages = '--six-stages' in args or reuse_export
 omit_grain = '--omit-grain' in args
 omit_film = '--omit-film' in args
@@ -882,10 +884,26 @@ def compare_exports(photo):
     settings.file_format, settings.color_mode, settings.color_depth = 'OPEN_EXR', 'RGBA', '32'
     digests = []
     with TemporaryDirectory() as tmp:
-        for reuse in (True, False):
-            folder = Path(tmp) / str(reuse)
+        offers = film_reuse.offers()
+        for index in range(6 if reuse_edits else 2):
+            if index == 2:
+                # A downstream change must survive reuse. Check the updated
+                # pixels against a fresh scan with the same manual endpoints.
+                levels = native_effects.effect_node(photo.scene.compositor_effects[5])
+                levels.auto_level = False
+                levels_node.apply_points(levels, .1, .8)
+                yield
+            if index == 4:
+                # Hold a real scan and deliberately offer the original receipt
+                # even though the current operator would normally invalidate it.
+                effects = photo.scene.compositor_effects
+                native_effects.effect_node(effects[4]).live_preview = False
+                native_effects.set_input_value(effects[1], 'Exposure', 1./3.)
+                yield
+            reuse = index in (0, 2)
+            folder = Path(tmp) / str(index)
             start = monotonic()
-            with patch.object(film_reuse, 'offers', return_value=film_reuse.offers() if reuse else {}):
+            with patch.object(film_reuse, 'offers', return_value=offers if index % 2 == 0 else {}):
                 jobs.start_export(bpy.context, [photo], folder)
             job = jobs._export
             while jobs.export_running():
@@ -903,6 +921,10 @@ def compare_exports(photo):
             del pixels
             print('SCAN_EXPORT', photo.name, reuse, round(elapsed, 4), digests[-1], flush=True)
     assert digests[0] == digests[1], digests
+    if reuse_edits:
+        assert digests[2] == digests[3] and digests[0] != digests[2], digests
+        assert digests[4] == digests[5] and digests[2] != digests[4], digests
+        print('PASS Levels reapplied and held scan rejected after EV change, references exact', flush=True)
     print('PASS full-resolution Film reuse matches fresh RGBA export', flush=True)
 
 
