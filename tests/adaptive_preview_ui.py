@@ -831,6 +831,25 @@ def navigate_during_film(window, area, region, red, blue, look):
             while not paints:
                 yield
                 assert monotonic() - start < 240, (film.status, view(region), target)
+                if paints or preview_guard.busy():
+                    continue
+                # POST_PIXEL can expose only the overlay. As in the grain pan
+                # probe, measure the native Viewer separately at the actual
+                # inspection point when the whole frame wins the race.
+                image = area.spaces.active.image
+                current = view(region)
+                if (not image or image.type != 'COMPOSITING' or tuple(image.size) != (WIDTH, HEIGHT)
+                        or abs(current[2]-WIDTH) >= 2 or max(abs(current[:2]-target) * (WIDTH, HEIGHT)) >= 3
+                        or not ready(red, (WIDTH, HEIGHT))):
+                    continue
+                col, row = np.rint(current[:2] * (WIDTH, HEIGHT)).astype(int)
+                pos = int(4 * (row * WIDTH + col - 24))
+                line = np.array(image.pixels[pos:pos + 192])[::4]
+                contrast = float(np.mean(abs(line[2:] - line[:-2])))
+                if contrast > .16:
+                    paints.append(monotonic() - start)
+                    sources.append('viewer_pixels')
+                    print('1:1 native inspection contrast', contrast, flush=True)
             print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={sources[0]}', flush=True)
         finally:
             bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
