@@ -1678,3 +1678,128 @@ MAD 是相对中位数的绝对偏差中位数。Film 和蒙版各自的 MAD 下
 [macOS 15 首轮](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52407302028/job/162110540967) 因托管机容量不足而取消，未启动 Blender。[补测](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52409706179) 在记录时仍排队，未计入表中。上节 macOS 15 结果来自 beta.24。
 
 macOS 26.7.3 的探针未记录到工作线程 Python 调用，无上下文警告。锁定焦点往返切换两张 6048×4032 照片，四次显示均正确，回访时读取的浮点图块与首次一致。Windows 使用 Mesa 软件 Vulkan，Mac 使用虚拟化 Metal。结果仅适用于本次输入与测试配置。正式版沿用 beta.24 的渲染代码，macOS 26 首张人像耗时仍有波动。发布前核对了 Exiv2、Brotli 和 Python 对应源码的下载与校验值。
+
+## 2026-12-29 · 1.5.0 补测和 1.5.1 人像与预览优化
+
+### 1.5.0 的 macOS 15 验收补录
+
+上次发布时排队的 [macOS 15.8.3 Apple Silicon 作业](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52409706179/job/162118611992)已完成。Blender 5.3.1，正式包 SHA-256 `37943be2c86f1ac3322422e65521d29a1e526373374eda5b83fa27585f2e355f`。正式版 37 个进程、beta.24 对照 2 个进程均通过。JPEG、DNG 人像合计 8 次六节点导出的蒙版、Film RGBA 浮点和最终 JPEG 解码像素均与同机对照相符。两张 6048×4032 照片锁定焦点往返，四次共 176 次绘制检查，回访图块浮点值完全一致。没有上下文警告，窗口探针记录 0 次工作线程 Python 调用。
+
+### Windows 5.3 工作线程与实际用卡
+
+1.5.0 中 Windows 的标准照片卡仍从合成工作线程执行 Python 自定义节点的 `poll`，存在与主线程同时进入宿主上下文计数的机会。上次偶发的 4319 行错误来自同一个测试进程。触发时序不固定，只统计警告行数会漏掉仍存在的回调。
+
+`8cb9335` 在 Windows 版 Blender 5.3 的交互窗口启用原先针对 Mac 的 [原生组预览](../blender_raw/native_preview.py)。原卡保留参数和处理树，由 Blender 原生组接入同一输入并计算预览。导出快照、保存和复制仍按原有规则处理。手工改线、共享、动画和静音等自定义布局有独立保护，不对任意第三方子图作零回调保证。没有屏蔽日志。
+
+[5.3.0 窗口](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224658)与 [5.3.1 窗口](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224681)各自安装 1.5.0 和 beta.1。两个版本的宿主在 `viewer_keep_focus_ui` 中均从 36 次工作线程调用降为 0 次，新版六节点压力测试各 0 次。在不加载探针的缓存复用测试中每个宿主各跑 4 轮，两端合计 48 次切图、171 次绘制检查均通过，未发现上下文警告。另测了平移、快速切图、调参、色彩管理与撤销重做。不能据此认定 Blender 自身的计数问题已修复。
+
+[设备检查](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224711)实际返回 `llvmpipe (LLVM 21.1.8, 256 bits)`。Windows 托管机使用软件 Vulkan。Film 的原生 Vulkan 选择器优先选满足计算要求的独显，`SPEKTRAFILM_VULKAN_DEVICE_INDEX` 可覆盖自动选择。`spektrafilm_engine.backend_info()` 复用原生可用性探测并缓存适配器名称。`film_node.py` 在 Windows 的 Devices 面板分别显示 Film 选择、Blender 显示设备和当前场景的合成设备。预览长边超过 8192 像素或软件显示时，`compositor._fit_compositor_device` 会把使用 GPU 的场景合成器切到 CPU，条件解除后恢复。后台全精度 CPU 合成与 Film 的 Vulkan 计算并存。不能用 Cycles 偏好、软件测试机的耗时或 Blender 的显示卡名称反推个人电脑的 Film 负载。
+
+### Apple Silicon 生产颗粒与内存
+
+[beta.1 构建](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427511728)使用 `metal-grain.patch` 修改 Metal 主机和内核。1.5.0 已跳过不用的计算通道，但每个像素仍预留 12 个浮点位置，相邻线程为同一通道访问相隔 48 字节的数据。现在同一通道连续，按配置分配 3、9 或 12 个 FP32 平面。颗粒生成、横向与纵向模糊、边界采样和密度求和使用同一布局。密度曲线表和 Synthesis 保留原有间距，胶片参数、采样顺序、精度和输出尺寸不变。新版动态库在编译运行时内核前检查布局标记，避免用旧内核访问较小的分配。
+
+`metal_pipelines.py` 只在受保护、同步、直接执行 DIR 的人像路径上，把最后一次访问已完成的临时资源标为可回收。保留颗粒强度与饱和度仍需读取的基底密度，以及源和目标图像。新增设备和命令计时。设备时间戳只覆盖报告的 GPU 时段，主机耗时还可能受队列、内存、虚拟化和调度影响。
+
+[beta.2 构建](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52429287371)用于验证进一步减少 CPU 与 GPU 间等待的收益。仅在触发保护的 800 万到 1600 万像素人像、直接 DIR、Production 颗粒、直接输出且没有印片扩散时合并相邻命令。保留资源最后一次使用和内存回收前的同步边界。更大照片、预览、外部缓冲和普通未受保护的渲染不走此分支。`submits` 记录提交次数。Windows 的 DLL 与着色器在五份安装包里逐字节相同。
+
+[beta.3 构建](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52434670035)沿用 beta.1 的逐段提交。修复了内存统计。DIR 和颗粒使用同一块缓冲区时，分配量是两者的最大值，节省量是两者的最小值。原先按前者大小计入节省量，在关掉子层或使用部分 DIR 分支时偏高。该计数只用于诊断。内存分析用实际申请量 `scratch_allocated_bytes`。原有 `tests/metal_scratch.py` 遗漏两项补丁且只验证 12 通道，现从生成代码取实际平面数、DIR 和颗粒分配表达式，覆盖 3、9、12 通道。3072 组配对配置在校正前有 80 组计数不符，校正后全部一致。同步检查缓冲区别名与生命周期。
+
+| 安装版本 | 插件提交 | 安装包 SHA-256 |
+| --- | --- | --- |
+| 1.5.0 | `7c4bdcc` | `37943be2c86f1ac3322422e65521d29a1e526373374eda5b83fa27585f2e355f` |
+| 1.5.1-beta.1 | `8cb9335` | `03141abf8308c594001e6b3bfd3a4b090e7d51c0eb837d0cfbbc5f0de70db41f` |
+| 1.5.1-beta.2 | `89b3100` | `9b4d5fcee45803c07fed0f8d813cabbe1405be1c5a47c37951c4e80519ad4ad3` |
+| 1.5.1-beta.3 | `8ac3b6d` | `56ac81463f0093c2701b7d0619d10d93a9208ff7f48b253c24de544da0eb158d` |
+| 1.5.1-beta.4 | `deaca77` | `298cc5680a85140e8836a9e8251b5ce5bfb7b845573bd5e0240e7066fc1ff3a5` |
+
+### 完整工作流观测
+
+每个版本用独立的 Blender 配置安装。输入为 4242×2828 生成图卡，JPEG 与 DNG 人像图卡包含仓库的 `tests/fixtures/astronaut.png`，不使用私人样片。使用 `tests/jpeg_workflow_render.py`，Raw Reader、Raw Developer（−0.25 EV）、Retouch、水平翻转、Eterna 250 Production 颗粒、自动色阶全部启用。输出质量 95。人像要求实测蒙版非空。计时含一次导出请求内的显影、合成、胶片、编码和元数据，不含 Blender 启动、样本构造和校验摘要。每行计时只在同一托管机内比较。Windows 前三轮每组两次反向配对，beta.4 每组一次配对，每进程连续导出两张。Mac 连续组每版本一次进程，每组依次导出三张。表中单位是秒，中位数包含第一张。
+
+| 系统与版本 | 输入 | 1.5.0 导出 | 新版导出 | 1.5.0 Film | 新版 Film |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [Windows · beta.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224701) | JPEG 人像 | 128.87 | 131.43 | 121.62 | 124.24 |
+| [Windows · beta.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224795) | DNG 人像 | 122.00 | 126.38 | 115.50 | 119.32 |
+| [Windows · beta.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224818) | JPEG 图卡 | 123.02 | 129.54 | 116.39 | 123.16 |
+| [Windows · beta.2](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52429775258/job/162186227502) | JPEG 人像 | 122.39 | 127.25 | 115.92 | 120.69 |
+| [Windows · beta.2](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52429775258/job/162186227623) | DNG 人像 | 75.25 | 68.23 | 70.02 | 63.77 |
+| [macOS 26 · beta.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52427970022/job/162180224705) | JPEG 人像 | 15.48 | 13.95 | 7.52 | 5.80 |
+| macOS 26 · beta.1 | DNG 人像 | 17.09 | 14.58 | 8.00 | 7.27 |
+| macOS 26 · beta.1 | JPEG 图卡 | 13.26 | 14.68 | 5.85 | 4.35 |
+| [macOS 15 · beta.2](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52429775258/job/162186227519) | JPEG 人像 | 7.09 | 7.03 | 2.35 | 1.75 |
+| macOS 15 · beta.2 | DNG 人像 | 9.36 | 8.49 | 2.71 | 2.16 |
+| macOS 15 · beta.2 | JPEG 图卡 | 11.22 | 12.32 | 3.23 | 3.02 |
+| [macOS 26 · beta.2](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52431863155/job/162200259553) | JPEG 人像 | 9.29 | 7.01 | 4.93 | 2.35 |
+| macOS 26 · beta.2 | DNG 人像 | 10.58 | 8.01 | 5.47 | 3.34 |
+| macOS 26 · beta.2 | JPEG 图卡 | 8.50 | 7.75 | 3.96 | 3.30 |
+| [Windows · beta.3](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084442) | JPEG 人像 | 84.54 | 88.40 | 79.11 | 83.55 |
+| [Windows · beta.3](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084520) | DNG 人像 | 82.54 | 83.01 | 76.95 | 77.81 |
+| [Windows · beta.3](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084431) | JPEG 图卡 | 75.14 | 79.48 | 70.92 | 74.72 |
+| [macOS 26 · beta.3](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084531) | JPEG 人像 | 12.58 | 9.41 | 5.24 | 3.06 |
+| macOS 26 · beta.3 | DNG 人像 | 13.90 | 10.12 | 6.37 | 2.99 |
+| macOS 26 · beta.3 | JPEG 图卡 | 12.14 | 10.49 | 5.44 | 3.70 |
+| [macOS 15 · beta.3](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52438461350/job/162215382761) | JPEG 人像 | 12.83 | 11.36 | 3.51 | 2.35 |
+| macOS 15 · beta.3 | DNG 人像 | 11.76 | 13.08 | 3.22 | 2.67 |
+| macOS 15 · beta.3 | JPEG 图卡 | 10.31 | 11.50 | 2.63 | 2.18 |
+| [Windows · beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578778) | JPEG 人像 | 134.23 | 122.59 | 127.90 | 116.33 |
+| [Windows · beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578850) | DNG 人像 | 86.70 | 84.98 | 81.66 | 79.71 |
+| [Windows · beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578771) | JPEG 图卡 | 82.52 | 84.50 | 77.71 | 79.68 |
+| [macOS 15 · beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578830) | JPEG 人像 | 7.83 | 7.51 | 2.61 | 1.48 |
+| macOS 15 · beta.4 | DNG 人像 | 8.86 | 7.43 | 2.57 | 1.41 |
+| macOS 15 · beta.4 | JPEG 图卡 | 8.76 | 7.72 | 2.74 | 1.90 |
+| [macOS 26 · beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162225799922) | JPEG 人像 | 10.72 | 7.46 | 4.74 | 2.47 |
+| macOS 26 · beta.4 | DNG 人像 | 10.74 | 8.79 | 4.44 | 3.03 |
+| macOS 26 · beta.4 | JPEG 图卡 | 10.60 | 9.43 | 4.49 | 4.16 |
+
+前两个 Windows 人像 JPEG 组中位数都略慢。DNG 一组慢一组快。仅凭每组 4 张且 GPU 为软件实现的结果，不能推断独显的速度。第二轮 [Windows 5.3.0 回调探针](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52429775258/job/162186227630)也是 36 → 0。又做 24 次切图、102 次绘制检查，无警告。
+
+首台 macOS 26 机器的 JPEG 人像 Film 耗时为 9.86、7.23、7.52 → 5.95、5.70、5.80 秒。受保护的单次渲染临时分配从 2,111,368,596 降至 1,823,455,572 字节，少 274.6 MiB。JPEG 图卡从 3,071,078,676 降至 2,783,165,652 字节。累计分配与进程峰值、实际回收量须分别解读。DNG 人像第一张新版用时 18.50 秒，旧版 17.09 秒。新版该次命令同步计时为 8.37 秒，设备时间戳合计 1.85 秒。这一差值包括主机调度等开销，不能直接当成 GPU 执行时间。macOS 15 未触发保护，测试覆盖普通路径。两台 Mac 的图卡 Film 中位数下降，但整次导出中位数上升。
+
+[beta.3 的 5.3.0](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084523) 和 [5.3.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084460) 均再次测得 36 → 0，两个压力探针也都为 0。另有 48 次切换、167 次绘制检查通过。三版累计 120 次切换、440 次绘制检查。beta.3 的 Windows 核心组通过 13 项检查，包含设备选择、原生组还原、完整工作流、内存保护与缓冲清理。
+
+Windows beta.3 的 JPEG 人像、DNG 人像与图卡导出中位数分别上升 4.6%、0.6%、5.8%。JPEG 人像四次中有一次耗时 100.14 秒，其中 Film 占 94.16 秒。三轮 Windows 人像 JPEG 组均未测得稳定提速。没有足够证据将差异归因到某个代码环节。独显上的运行时间和负载仍需硬件测量。
+
+### macOS 26 逐次启动的人像测试
+
+[三版顺序实验](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52431863155/job/162200259553)在同一台 macOS 26.7.3 Apple Silicon 虚拟机上运行。每轮让三个独立的 Blender 进程分别导出同一张全尺寸 JPEG 人像，三版的六种先后顺序各重复两次。共 36 次，全部触发内存保护。每次都从新的 Blender 进程开始，系统级缓存有可能在各进程之间保留。以下均为秒，MAD 是各次耗时与该组中位数之差的绝对值的中位数。
+
+| 版本 | 首张中位数 | MAD | 最慢 | Film 中位数 | Film MAD | Film 最慢 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.5.0 | 9.527 | 0.620 | 16.160 | 4.774 | 0.326 | 6.746 |
+| beta.1 | 8.417 | 0.358 | 9.675 | 3.613 | 0.354 | 4.764 |
+| beta.2 | 8.054 | 0.393 | 9.080 | 3.186 | 0.131 | 3.832 |
+
+相对 1.5.0，两套方案各有 11 轮较快。旧版的最长样本出现在全组首轮，蒙版与捕获也有额外开销。进程峰值中位数约为 3289 MiB，三版接近，不能把 274.6 MiB 临时分配降幅当作常驻内存降幅。没有观测到换出。系统压缩计数有变化，但它也统计其他进程的活动。
+
+beta.2 每帧 7 次提交，在 12 轮中有 8 轮快于 beta.1。Film 内的波动减小，但整次导出中位数的额外收益仅约 0.36 秒，整次 MAD 未降低。已处于保护模式的指令组若因内存不足失败，现有策略没有回退到逐段提交的机会。因此 beta.3 采用 beta.1 的逐段提交，未合入该分组实验。
+
+[beta.3 与 1.5.0 的配对复测](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52435060136/job/162204084531)在另一台 7 GiB macOS 26 测试机上运行。12 对中 10 对新版更快，中位数 10.540 → 9.874 秒，MAD 0.790 → 0.761 秒，最长 14.110 → 12.593 秒。Film 中位数 4.145 → 3.006 秒，Film MAD 0.395 → 0.558 秒。最慢的新版第 7 张同时出现上游捕获用时 3.675 秒和 Film 用时 4.186 秒。设备准备等待最长 0.6 毫秒。没有证据表明继续预热管线就能解决这些波动。每帧临时分配的差值和三版实验一致。
+
+### 2440 万像素的窗口回访
+
+上述任务还单独运行了 `adaptive_preview_ui-large`。第一次切换到蓝图正常，第二次切回红图时 Reader 和 Viewer 均为 6048×4032，日志未出现读取到目标颜色的标记。整个进程在 700 秒时被外层测试终止，遗漏完成标记，原始结果 -2 保留在表内。窗口用例没有开启颗粒，失败与 42 次成功的对照导出分开记录。日志没有出现 Python 上下文警告，也没有崩溃报告。
+
+beta.4 将原有 macOS 15 原生 Viewer 刷新扩展到 macOS 26。只在锁定焦点、切回超过 1200 万像素的同一视域、照片和当前处理栈签名匹配时请求刷新。合成器忙碌时由仍然有效的请求在空闲后处理，只标记启用预览的组。没有新增整张读取。与 beta.3 的两个安装包解压比对，差异限于版本清单和 `focus_cache.py`。
+
+`tests/focus_cache_limits.py` 增加支持平台、未启用保护、恰好 1200 万像素、签名过期和缓存缺失的检查。大图测试每阶段等待上限收紧至 240 秒，定期打印空闲状态下的错误像素计数和正在合成的次数，保留原来的条纹、中心颜色和定位精度要求。
+
+[补充的 macOS 26 对照](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439111189/job/162217590506)按 beta.3、1.5.0、1.5.0、beta.3 顺序启动四个独立进程。16 次切换、476 次绘制检查全部通过，最大焦点偏移 0.0072 像素。每个进程首次读取两个图块，回访浮点像素相同。这组对照未复现首次超时，缺少当次卡住时的像素值，不能断言旧帧就是唯一原因。beta.4 的额外刷新是对这类风险的预防。
+
+### beta.4 安装包复验
+
+[Windows 5.3.0](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578840) 与 [5.3.1](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578744) 的预览探针均为 36 → 0，压力测试回调为 0。48 次切图、172 次绘制检查全部通过，没有记录到上下文警告。Windows 四版合计 168 次切图、612 次绘制检查。[14 项核心检查](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578772)包含新增的回访条件测试。设备为 llvmpipe 软件 Vulkan。12 次六节点对照导出中两种人像中位数下降，图卡上升。每版每类仅两张，仍不足以推断 Windows 独显的性能。
+
+[macOS 15.8.3 的 beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162218578830)在 Blender 5.3.1 中通过 31 个测试进程，包括 18 次完整导出、12 项 Metal 颗粒逐项对照、窗口探针和 4 次大图切换，后者检查 166 次绘制，回访图块的浮点像素一致。人像组启用 Retouch，JPEG 与 DNG 各三对。前三版的同类测试跨机器耗时差异较大，每个结果只与该机配对的正式版比较。
+
+[macOS 26.7.3 的 beta.4](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880/job/162225799922)在 7 GiB Apple Silicon、Apple Paravirtual Metal 和 Blender 5.3.1 上通过 56 个进程。两次大图回访共 8 次切换、349 次绘制检查，中心误差最多 0.0072 像素。每个进程只读回两个选区，回访 FP32 图块与首次完全一致，未见超时。有限轮数不足以排除其他负载或系统上的偶发问题。
+
+12 对独立进程首张 JPEG 人像全部快于同机 1.5.0。导出中位数由 9.024 降至 8.064 秒，最长由 10.700 降至 8.778 秒，整组极差由 2.079 降至 1.752 秒。整体 MAD 由 0.286 升到 0.432 秒。Film 中位数由 3.652 降到 2.387 秒，Film MAD 由 0.152 降到 0.143 秒。临时分配减少 274.6 MiB，进程峰值中位数基本持平。连续三张 JPEG 人像的 MAD 由 0.525 降到 0.055 秒，DNG 人像由 0.544 降到 0.182 秒。最慢首张变快，首张的常见波动仍在。不能声称不同负载下的耗时已经稳定。
+
+[最终同包验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52439411880)共 129 个 Blender 测试进程，beta.4 占 102 个，1.5.0 对照占 27 个。36 对六节点导出覆盖 Windows 6 对、macOS 15 共 9 对、macOS 26 共 21 对。两个 Mac 各自进行 12 项独立颗粒对照。该安装包的所有验证作业通过。整个迭代共记录 415 个测试进程和 286 次导出，包含前述 beta.3 的一次未完成回访进程。所有测试进程均未记录到 Python 上下文警告。
+
+### 结果复查
+
+进程、安装包与上下文检查见[进程数据](benchmarks/1.5.1-beta.4-checks.csv)，同机逐帧结果见[六节点数据](benchmarks/1.5.1-beta.4-renders.csv)，各配方的原生浮点摘要见[颗粒数据](benchmarks/1.5.1-beta.4-grain.csv)。使用 `python3 tests/portrait_records.py dist/raw_photo_editor-1.5.1-beta.4.zip` 离线复核。每行以 GitHub Actions 作业 ID 标识机器，跨作业不做像素相等或绝对速度断言。部分 Apple Silicon 队列因没有空闲测试机而取消，未启动的进程不计入结果。重排作业时 GitHub 会复制其他已完成作业的日志，重复的日志只统计一次。
+
+`tests/metal_grain_parity.py` 使用非整齐尺寸、胶片切换与重复访问，覆盖 Eterna 250、Eterna 500、Portra 400 和 Acros，包含四层、关闭子层、模糊开关、强度与饱和度、Preview 和 Synthesis 路径。对照均保持原生 RGBA 四个浮点通道一致。六节点导出的 Film 浮点数据、JPEG 解码像素及人像蒙版均与同机的 1.5.0 按样片逐张相符，没有中间 EXR 残留。没有通过降低分辨率、精度、颗粒采样或跳过 Retouch 来换取速度。以上结论限于所测设置。

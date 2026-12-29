@@ -253,9 +253,9 @@ python tests/preview_records.py 1.5.0-beta.24 dist/raw_photo_editor-1.5.0-beta.2
 
 beta.23 的记录保留 macOS 15 的三次切图超时。校验历史数据时应区分记录完整性与产品是否通过测试。beta.24 增加同机四次独立的 6048×4032 JPEG 回访，每次在两张照片间切换四次。用 `tests/adaptive_preview_ui.py` 的 `--pinned-large` 模式，分别核对绘制时的条纹、原生 Viewer 的中心颜色、锁定位置和局部浮点像素。若超时，查看 `busy_ticks`、`mismatches`、`last_pixel` 和当前场景。两张图尺寸相同时，单看 Reader 和 Viewer 分辨率无法识别串图。
 
-#### macOS 合成线程与人像导出
+#### Windows 和 macOS 合成线程与人像导出
 
-在 Blender 5.3 的 Mac 图形界面上，`native_preview.py` 让内置组与原控制卡共享处理树，保持相同输入，图形界面仍通过原卡片调整参数。副本、保存和独立渲染快照需要恢复原始链接。自定义结构、动画、静音和手动编辑要分别检查。用 `-P tests/context_probe.py -P tests/viewer_keep_focus_ui.py` 检查标准卡的工作线程 Python 调用次数，同时检查完整日志中的 `Python context internal state bug`。以下检查分别覆盖原生执行组的全浮点输出与保存重开、栈签名失效、遮罩边缘与后台预热。
+在 Blender 5.3 的 Windows 和 Mac 图形界面上，`native_preview.py` 让内置组与原控制卡共享处理树，保持相同输入，图形界面仍通过原卡片调整参数。副本、保存和独立渲染快照需要恢复原始链接。自定义结构、动画、静音和手动编辑要分别检查。用 `-P tests/context_probe.py -P tests/viewer_keep_focus_ui.py` 检查标准卡的工作线程 Python 调用次数，同时检查完整日志中的 `Python context internal state bug`。以下检查分别覆盖原生执行组的全浮点输出与保存重开、栈签名失效、遮罩边缘与后台预热。
 
 ```sh
 blender -b --offline-mode --python-exit-code 1 -P tests/native_preview.py
@@ -267,6 +267,14 @@ blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py 
 最后一项测量独立进程内第一张人像。每次都用全新 Blender 进程和对应版本的独立安装配置，不清空系统的驱动或文件缓存。`film_setup_wait_s` 是调用 Film 前仍需等待设备准备的时间，包含在 `film_seconds` 中。它无法测量后台准备的总成本，也不包含原生渲染调用内部的延迟初始化。常规对照不加 `--trace-setup`。
 
 针对 Windows 软件 Vulkan 的计时差异，去掉上述最后一条命令的 `--portraits --trace-setup`，改用 `--trace-film-input` 单独启动八次。参数顺序为旧、新、新、旧、新、旧、旧、新。脚本在 Film 写入结果前计算输入 RGBA 和参数的 SHA-256，与输出摘要一并核对。计时排除哈希计算，但读取输入会改变缓存状态，故与普通测速分开。`film_cpu_seconds` 为原生调用期间整个进程内各线程的 CPU 时间之和，不能当成用户等待时间或 GPU 时间。
+
+在同一台 Mac 上用两个版本的独立安装配置分别执行 `blender -b --offline-mode --python-exit-code 1 -P tests/metal_grain_parity.py`。逐项比较 `GRAIN_CHECK` 中所有浮点 RGBA 的 SHA-256。更改 `metal-grain.patch`、`metal_pipelines.py` 或 Metal 内核后，须按第三方声明重新构建并验证内核、动态库和对应源码的一致性。生产颗粒按实际 RGB 层数存储，光谱曲线表和 Synthesis 仍为原布局。
+
+在 `--resources` 下，从 1.5.1-beta.1 起，Metal 计时来自同一次成功渲染。记录 `metal_setup_ms`（提交前准备）、`metal_command_ms`（指令耗时，分段时为各次同步计时之和）、`metal_gpu_ms`（设备时间戳，缺失时为 0）。这些值可能重叠，不能直接相加，也不能把两者之差全部归因于等待队列。比较首张耗时时交替版本顺序，逐台机器统计中位数、绝对偏差中位数与最长耗时。用 `scratch_allocated_bytes` 比较累计分配，用 `peak_rss_bytes` 单独评估进程峰值。
+
+Windows 的 `native_install_smoke.py --require-gpu` 输出 `FILM_DEVICE`。面板和测试复用同一次 Vulkan 探测。设备名称反映当前进程的选择，并非独立导出进程的实时负载。用 `blender -b --factory-startup --offline-mode --python-exit-code 1 -P tests/film_devices.py` 从检出目录测试设备显示、缺驱动和软件渲染提示。
+
+1.5.1-beta.3 修复了颗粒平面比 DIR 缓冲区小时复用量偏高的问题。用 `python3 tests/metal_scratch.py` 验证从实际补丁生成的 3、9、12 平面分配和生存期。用 `python3 tests/portrait_records.py dist/raw_photo_editor-1.5.1-beta.4.zip` 核对安装包 SHA-256、Windows 5.3.0 与 5.3.1 工作线程探针、两平台导出记录与同机像素一致性。该脚本验证已提交的 CSV，不启动 Blender。历史超时保留原始进程结果，区别于最终安装包的验收。macOS 15 与 26 的大图回访共用延迟刷新逻辑。在相同视域、相同参数和没有发生撤销的前提下，复用的选区只用于临时显示。切换结束仍要核对原生 Viewer 的像素。
 
 #### Windows 颗粒与分块接缝
 

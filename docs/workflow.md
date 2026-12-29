@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.0**.
+This guide covers **RAW Photo Editor 1.5.1-beta.4**.
 
 ## Originals and adjustments
 
@@ -139,6 +139,10 @@ Right-click a source thumbnail and choose **Copy Adjustments**. Select the desti
 The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers read full-resolution originals independently of preview caches. To preserve transparency, choose a format that supports alpha and select **RGBA**.
 
 When exporting to the originals’ folder, Photo Gallery reserves the filenames of known originals, including unselected photos. For example, if the Gallery contains `chart.dng` and `chart.jpg`, exporting the DNG to JPEG there with **Batch Rename** off uses `chart-2.jpg` if available. **Overwrite Existing Files** still allows replacing other output files.
+
+**On Windows**, open **Film Simulation → Devices** beside **Presets**. Check the first line for the Vulkan adapter selected by Film. The renderer prefers a compatible discrete GPU. A software adapter such as llvmpipe means Film is running on the CPU. Blender can use a different device for its display or compositor. The scene compositor can switch to CPU when the preview’s longest side exceeds 8192 pixels or Blender detects a software display. Film still chooses its own device.
+
+The panel reports device selection. To see activity during a render, check the GPU engine for Blender and its worker in Windows Task Manager. RAW decoding, portrait inference and full-precision background compositing perform CPU work even when Film is accelerated. If the expected GPU is missing, check its Vulkan driver and restart Blender after updating the driver.
 
 **On Apple Silicon**, open Blender normally. Film Simulation checks the image size against the Metal device's recommended memory budget for each frame. Large images can use shared buffers and submit work in smaller batches. Portrait exports with a skin mask and Production grain also take memory already in use into account. If a regular render runs out of GPU memory, the renderer can retry it once with these settings. It keeps the full dimensions, film, grain and precision. This is automatic, including in batches of mixed sizes. You can retire the optional beta launcher. Very large photos can still exceed the device's limits.
 

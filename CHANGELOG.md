@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1-beta.4 — 2026-12-29
+
+- On Windows with Blender 5.3, standard photo effects now use native Blender groups for interactive evaluation. This keeps the compositor worker out of the Python node checks that could generate repeated context warnings.
+- Open **Film Simulation → Devices** on Windows to identify the selected Vulkan adapter, Blender display adapter and scene compositor setting. A warning identifies common software Vulkan drivers.
+- On Apple Silicon, Production grain stores the active layers in contiguous full-precision planes. A protected portrait render can discard temporary Metal resources after their last GPU operation completes.
+- On macOS 26, returning to a cached photo over 12 MP with focus locked at 1:1 now requests a fresh Viewer evaluation after Blender finishes any pending composite. This extends the existing macOS 15 safeguard.
+
 ## 1.5.0 — 2026-12-29
 
 - Start a photo project with **File → New → Raw Photo Editor**. Existing projects can still open the photo workspace from the Window menu.
