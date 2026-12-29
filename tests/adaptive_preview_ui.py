@@ -18,7 +18,9 @@ Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-takeover to zoom during the idle full decode. This holds one poll
 for deterministic input, so do not use that pass for timings.
-Add --raw-dng to either automatic test for a Bayer DNG as the first photo.
+Use --auto-switch to change images while the automatic full read is pending.
+Add --raw-dng to an automatic test for a Bayer DNG as the first photo.
+Add --default-stack to an automatic test to keep just the two default effects.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
 Use --pinned-detail alone to check the first visible crop on the second photo.
@@ -59,15 +61,18 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
-                         '--auto-full', '--auto-takeover'}
+                         '--auto-full', '--auto-takeover', '--auto-switch', '--default-stack'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
 raw_dng = '--raw-dng' in args
 takeover = '--auto-takeover' in args
-automatic = takeover or '--auto-full' in args
+auto_switch = '--auto-switch' in args
+automatic = takeover or auto_switch or '--auto-full' in args
+default_stack = '--default-stack' in args
+assert not default_stack or automatic
 if automatic:
-    assert set(args[1:]) - {'--raw-dng'} == {'--auto-takeover' if takeover else '--auto-full'}
+    assert len(set(args[1:]) - {'--raw-dng', '--default-stack'}) == 1
 elif raw_dng:
     assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
     assert not ('--charts' in args and '--trace-pan' in args)
@@ -174,6 +179,9 @@ def workflow(photo):
     scene = photo.scene
     kinds = [compositor.READER_TYPE, compositor.DEVELOPER_TYPE, retouch_node.TYPE,
              crop_node.TYPE, film_node.FILM_TYPE, levels_node.TYPE]
+    if default_stack:
+        assert [native_effects.effect_node(e).bl_idname for e in scene.compositor_effects] == kinds[:2]
+        return
     with bpy.context.temp_override(scene=scene):
         if skip_film:
             # Avoid benchmarking the software OpenGL emulation on Linux CI.
@@ -671,7 +679,7 @@ def check_automatic(window, area, region, red, blue, select):
     native = {p.uid: catalog.request(p, 'preview', preview_limit=0)['key'] for p in (red, blue)}
     launches = []
     launch, poll = jobs._start, engine._poll
-    hold = takeover
+    hold = takeover or auto_switch
 
     def start_job(req, *args, **kwargs):
         if req.get('mode') == 'preview' and req['key'] in native.values():
@@ -710,12 +718,25 @@ def check_automatic(window, area, region, red, blue, select):
         check_fit(initial, region)
         if raw_dng:
             check_raw(red, 'fit')
-        if takeover:
+        if hold:
             deadline = monotonic() + 90.
             while not waiting():
                 assert monotonic() < deadline, ('No automatic full Reader', launches, red.decode_key)
                 yield
             assert engine.bound_limit(red)
+            if auto_switch:
+                old = engine._worker
+                original_key = red.decode_key
+                start = select(blue)
+                hold = False
+                assert old.cancelled
+                yield from settled_fit(blue, start, 'switch while refining', initial, refitted=True)
+                assert red.decode_key == original_key and not old.destination.exists()
+                assert launches == [native[red.uid], native[blue.uid]], launches
+                yield from settled_fit(red, select(red), 'return after cancellation', initial, refitted=True)
+                assert launches == [native[red.uid], native[blue.uid], native[red.uid]], launches
+                print('PASS cancelled automatic read discarded before returning to original', flush=True)
+                return
         else:
             yield from settled_fit(red, start, 'first automatic', initial)
         assert launches == [native[red.uid]], launches
