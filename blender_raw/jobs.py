@@ -151,9 +151,9 @@ def open_preview(photo, *, pinned=False):
         from . import focus_cache
         if focus_cache.bound_raster(photo):
             return
-    # Only linked raster files can have a staged first frame. Leave the
-    # initial extraction of a packed original on the regular scheduler.
-    warm = (photo.image and photo.decode_key) or (not photo.packed and catalog.is_raster(photo))
+    # A linked RAW can have a matching on-disk EXR even before Blender has
+    # bound its Image. Leave initial unpacking on the regular scheduler.
+    warm = not photo.packed or (photo.image and photo.decode_key)
     if warm and not preview_phase(photo) and not preview_guard.busy():
         try:
             req = catalog.request(photo, "preview")
@@ -168,7 +168,7 @@ def open_preview(photo, *, pinned=False):
 
 
 def _apply_reader(photo, req):
-    from . import film_preview
+    from . import edited_preview, film_preview
     first = not photo.image
     catalog.apply_image(photo, req)
     if (first and photo.scene and not bpy.app.background
@@ -176,6 +176,7 @@ def _apply_reader(photo, req):
         # A new photo has no preceding scan to hold. Start the automatic
         # stages without waiting for a slider interaction to finish.
         film_preview.resolution_changed(photo.scene)
+        edited_preview.reader_ready(photo)
 
 
 def thumbnail_later(photo):
@@ -376,13 +377,23 @@ def _poll_thumbnails(scratch, items, done):
 
 
 def _schedule_previews():
+    """Keep one slot for pending detail of the current photo without dropping older work."""
     from . import adaptive_preview
-    slots = 2 - int(adaptive_preview.running()) - int(gallery_prefetch.running())
+    slots = 2 - int(gallery_prefetch.running())
+    can_thumbnail = _thumbnails and not any(key[1] == 'thumb' for key in _active)
+    if len(_active) >= slots or not (_pending or can_thumbnail):
+        return False
+    lib = catalog.library(bpy.context)
+    active_uid = lib.photos[lib.active_index].uid if 0 <= lib.active_index < len(lib.photos) else None
+    # Reader and Developer changes for the active photo still take precedence.
+    # A running refinement already occupies its reservation.
+    detail = (not bpy.app.background and active_uid is not None
+              and adaptive_preview.wants_decode(active_uid) and not developing(active_uid))
+    if detail or adaptive_preview.running():
+        slots -= 1
     if len(_active) >= slots:
-        return
+        return detail
     if _pending:
-        lib = catalog.library(bpy.context)
-        active_uid = lib.photos[lib.active_index].uid if 0 <= lib.active_index < len(lib.photos) else None
         # A switch promotes both the Reader and its queued Developer recipes.
         # Limit synchronous cache loads as well as concurrent subprocesses.
         now = time.monotonic()
@@ -398,9 +409,10 @@ def _schedule_previews():
                     break
         # Keep the other slot free if the current recipe is still debouncing.
         if _active and any(key in _pending for key in focused):
-            return
-    if _thumbnails and len(_active) < slots and not any(key[1] == "thumb" for key in _active):
+            return detail
+    if can_thumbnail and len(_active) < slots:
         _schedule_thumbnails()
+    return detail
 
 
 def tick():
@@ -439,10 +451,11 @@ def tick():
         finally:
             scratch.cleanup()
         redraw()
-    _schedule_previews()
+    detail = _schedule_previews()
     analyzing = smart_preview.tick()
     from . import adaptive_preview
-    interval = adaptive_preview.tick(not _pending and len(_active) < 2 and not analyzing)
+    available = len(_active) + int(gallery_prefetch.running()) < 2
+    interval = adaptive_preview.tick((detail or not _pending) and available and not analyzing)
     gallery_prefetch.tick(not (_pending or _active or _thumbnails or analyzing or _export))
     if _active or _thumbnails or gallery_prefetch.running():
         return min(.04, interval)

@@ -118,7 +118,7 @@ def test(folder):
         assert edited_preview.browse_focus(bpy.context) is None
         lib.active_index = 0
     key('RIGHT')
-    key('RIGHT')
+    key('DOWN')
     yield
     errors = []
     for i in (2, 1):
@@ -128,7 +128,7 @@ def test(folder):
         errors.append(error)
         if i == 2:
             assert space.image.pixels[0] > .1  # Same dimensions as photo 0, different pixels.
-            key('LEFT')
+            key('UP')
             yield
     # Unpin while an already-warm photo is still waiting for its first frame.
     with context():
@@ -152,7 +152,7 @@ def test(folder):
     yield from ready(2, actual=True)
     photos[3].rating = 0
     photos[4].rating = lib.min_rating = 1
-    key('RIGHT')
+    key('DOWN')
     yield
     yield from ready(4)  # A portrait cannot be compared on these axes.
     print(f'PASS Viewer preserves pinned detail within {max(errors):.3f} px and fits incompatible views', flush=True)

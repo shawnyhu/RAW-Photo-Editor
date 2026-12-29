@@ -243,9 +243,7 @@ def _rectangle(shader, rect, color):
     batch.draw(shader)
 
 
-def _scroll_shape(x, y, width, height, roundness, color, *, shader=None):
-    if shader is None:
-        shader = _solid
+def _scroll_shape(x, y, width, height, roundness, color):
     if min(width, height, color[3]) <= 0:
         return
     radius = min(width, height) * .5 * roundness
@@ -255,10 +253,10 @@ def _scroll_shape(x, y, width, height, roundness, color, *, shader=None):
         for step in range(7):
             angle = (i + step / 6) * pi / 2
             vertices.append((cx + radius * cos(angle), cy + radius * sin(angle)))
-    batch = batch_for_shader(shader, 'TRI_FAN', {"pos": vertices})
-    shader.bind()
-    shader.uniform_float("color", color)
-    batch.draw(shader)
+    batch = batch_for_shader(_solid, 'TRI_FAN', {"pos": vertices})
+    _solid.bind()
+    _solid.uniform_float("color", color)
+    batch.draw(_solid)
 
 
 def _draw_scrollbar(layout, theme):
@@ -294,8 +292,8 @@ def _label(label, x, y, size, color=(.88, .89, .91, 1), width=None):
     blf.draw(0, label)
 
 
-def _texture(photo, *, original_only=False):
-    preview = catalog.thumbnail_preview(photo, original_only=original_only)
+def _texture(photo):
+    preview = catalog.thumbnail_preview(photo)
     if not preview:
         return None
     w, h = preview.image_size
@@ -348,8 +346,6 @@ def _gallery_header(header, context):
     compact = available < 520
     row.operator("blender_raw.import_photos", text="" if compact else "Import", icon='IMPORT')
     row.operator("blender_raw.export_photos", text="" if compact else "Export", icon='EXPORT')
-    if available >= 228 and lib.photos:
-        row.operator("blender_raw.quick_cull", text="Quick Cull" if available >= 300 else "", icon='SEQ_PREVIEW')
     layout.separator_spacer()
     row = layout.row(align=True)
     active = _filters_active(lib)
@@ -734,6 +730,23 @@ def _neighbor(lib, scene, previous):
         return next((entry for entry in entries if (entry[0] - current) * step > 0), None)
 
 
+_VIEWER_ARROWS = {'LEFT_ARROW': True, 'RIGHT_ARROW': False, 'UP_ARROW': True, 'DOWN_ARROW': False}
+
+
+def _viewer_arrow_reserved(context, arrow):
+    # Check the active, merged keymaps so user customizations take effect
+    # without re-enabling the extension. Global frame shortcuts stay outside
+    # this check, since they should only handle arrows outside the Viewer.
+    keymaps = context.window_manager.keyconfigs.user.keymaps
+    for name in ('Image Editor Tool: Sample', 'Image', 'Image Generic'):
+        km = keymaps.get(name)
+        if km and any(k.active and k.type == arrow and k.key_modifier == 'NONE'
+                      and 1 not in (k.ctrl, k.shift, k.alt, k.oskey)
+                      and k.idname != BR_OT_browse_photo.bl_idname for k in km.keymap_items):
+            return True
+    return False
+
+
 class BR_OT_browse_photo(bpy.types.Operator):
     bl_idname = "blender_raw.browse_photo"
     bl_label = "Browse Photos in Viewer"
@@ -756,6 +769,9 @@ class BR_OT_browse_photo(bpy.types.Operator):
         return image.type == 'COMPOSITING' if image else edited_preview.awaiting_viewer(context)
 
     def invoke(self, context, event):
+        if (event.type in _VIEWER_ARROWS and not (event.ctrl or event.shift or event.alt or event.oskey)
+                and _viewer_arrow_reserved(context, event.type)):
+            return {'PASS_THROUGH'}
         # Hold to browse, but don't grow a queue of unopened previews. Manual
         # presses can still skip ahead immediately during a cold Reader load.
         if event.is_repeat and edited_preview.fitting(context.scene):
@@ -1932,9 +1948,9 @@ def register():
         # tool runs first, so no application-wide arrow shortcuts are needed.
         image_keys = config.keymaps.new(name='Image Editor Tool: Sample', space_type='IMAGE_EDITOR',
                                         region_type='WINDOW', tool=True)
-        for key in ('LEFT_ARROW', 'RIGHT_ARROW'):
+        for key, previous in _VIEWER_ARROWS.items():
             item = image_keys.keymap_items.new(BR_OT_browse_photo.bl_idname, key, 'PRESS', repeat=True)
-            item.properties.previous = key == 'LEFT_ARROW'
+            item.properties.previous = previous
             _keymaps.append((image_keys, item))
         # View2D handles the wheel before Node Generic and normally zooms the canvas.
         # The operator's poll confines these bindings to a Gallery WINDOW region.

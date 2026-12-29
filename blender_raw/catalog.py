@@ -585,20 +585,15 @@ def _pack(path):
     return blob
 
 
-def _packed_path(blob):
+def _unpack(blob):
     digest = blob.get("sha256", "")
     if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise ValueError("Invalid embedded file fingerprint")
     ext = blob.get("extension", "")
     if not ext.startswith(".") or not ext.isascii() or not ext[1:].isalnum():
         ext = ".raw"
-    return _cache_file(digest + ext)
-
-
-def _unpack(blob):
-    path = _packed_path(blob)
+    path = _cache_file(digest + ext)
     if not path.exists():
-        digest = blob["sha256"]
         data = blob["payload"]
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("The embedded file failed its integrity check")
@@ -988,13 +983,11 @@ def ensure_developer_full(context, photo, node, scratch=None):
     return apply_developer_image(photo, node, _full_request(photo, scratch, recipe=node))
 
 
-def thumbnail_preview(photo, *, original_only=False):
+def thumbnail_preview(photo):
     if _previews is None:
         return None
     candidates = ((photo.get("edited_thumbnail_path"), "edited_thumbnail_bytes"),
                   (photo.thumbnail_path, "thumbnail_bytes"))
-    if original_only:
-        candidates = candidates[1:]
     for filename, field in candidates:
         if not filename:
             continue

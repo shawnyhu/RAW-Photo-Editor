@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.6 — 2026-12-29
+
+- The regular photo Viewer now refines a settled photo to native resolution at Fit when resources allow. Zooming to 1:1 can use the same decode. The independent Quick Cull mode has been removed.
+- With the Sample tool in the photo Viewer, press **Up** or **Left** for the previous photo and **Down** or **Right** for the next. The Viewer follows the Gallery filters and preserves compatible pinned focus.
+- The active photo has priority over queued work for other photos. Linked RAWs reuse matching cached pixels immediately. As-shot RAW development can share an identical Reader result with verified calibration.
+
 ## 1.5.1-beta.5 — 2026-12-29
 
 - Use **Quick Cull** in the photo workspace to review original previews without opening every photo for development. Rate, pick and advance, or pin a reference and hold the mouse on either photo to inspect both previews at the same point.

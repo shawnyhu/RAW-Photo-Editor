@@ -15,6 +15,10 @@ Add --trace-pan to --pan-grain to diagnose worker scheduling separately from tim
 Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
 LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
+Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
+Use --auto-takeover to zoom during the idle full decode. This holds one poll
+for deterministic input, so do not use that pass for timings.
+Add --raw-dng to either automatic test for a Bayer DNG as the first photo.
 Use --browse alone for repeated six-effect Viewer arrow-key transitions.
 Use --pinned alone for 1:1 transitions and cache reuse with all six effects.
 Use --pinned-detail alone to check the first visible crop on the second photo.
@@ -54,12 +58,17 @@ marker = Path(args[0])
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
-                         '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng'}
+                         '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
+                         '--auto-full', '--auto-takeover'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
 raw_dng = '--raw-dng' in args
-if raw_dng:
+takeover = '--auto-takeover' in args
+automatic = takeover or '--auto-full' in args
+if automatic:
+    assert set(args[1:]) - {'--raw-dng'} == {'--auto-takeover' if takeover else '--auto-full'}
+elif raw_dng:
     assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
     assert not ('--charts' in args and '--trace-pan' in args)
 red_name = 'red.dng' if raw_dng else 'red.jpg'
@@ -69,7 +78,7 @@ hold_full = '--hold-full' in args
 trace = '--trace-pan' in args
 assert not trace or (pan_grain and not hold_full)
 assert not hold_full or pan_grain
-grain = pan_grain or '--grain-reference' in args
+grain = pan_grain or '--grain-reference' in args or automatic
 browse = '--browse' in args
 assert not browse or args[1:] == ['--browse']
 pinned_detail = '--pinned-detail' in args
@@ -121,7 +130,7 @@ def chart(path, blue, *, pin=pinned_paint, period=4):
         y = np.arange(int(height*.52), int(height*.70))
         stripes = np.where((x if blue else y[:, None]) % period < period//2, 25, 230)
         rgb[y[0]:y[-1]+1, x[0]:x[-1]+1] = stripes[..., None]
-    elif (measure and not blue) or (pinned_detail and blue):
+    elif (measure and not blue) or (pinned_detail and blue) or automatic:
         # Two-pixel line pairs around the panned inspection point. The 1:1
         # framebuffer must resolve them before we report a visible detail.
         x = np.arange(int(width*.52), int(width*.68))
@@ -226,7 +235,7 @@ def matches(photo, rgba):
     return a > .9 and (b-r if photo.name.endswith('blue.jpg') else r-b) > .01
 
 
-def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
+def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, allow_native_fit=False):
     stable = None
     previous = None
     first = None
@@ -259,6 +268,12 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
             previous = size, displayed
             print(f'{stage} +{monotonic()-start:.3f}s Reader {size} Viewer {displayed}', flush=True)
         expected = size == (WIDTH, HEIGHT) if full else size and 0 < max(size) < WIDTH
+        if allow_native_fit and not full and size == (WIDTH, HEIGHT):
+            # A warm Viewer can keep its original pixels at the fitted zoom.
+            # Require a completed native bind, never merely the right canvas.
+            from bl_ext.user_default.raw_photo_editor import adaptive_preview
+            expected = (not adaptive_preview.bound_limit(photo)
+                        and photo.decode_key == catalog.request(photo, 'preview', preview_limit=0)['key'])
         if not expected or size != displayed:
             stable = None
             continue
@@ -271,7 +286,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
                 continue
             first = monotonic() - start
             print(f'{stage} first +{first:.3f}s {size}', flush=True)
-            if full and measure:
+            if full and (measure or automatic):
                 # Native Viewer pixels and POST_PIXEL overlays can live in
                 # separate framebuffers. Check the same line pairs directly
                 # on the completed Viewer on both versions.
@@ -314,7 +329,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
         frame = view(region)
         if stable is None or not np.allclose(stable[1], frame, atol=1e-5):
             stable = monotonic(), frame
-        elif monotonic() - stable[0] >= .65:
+        elif monotonic() - stable[0] >= (.08 if automatic and not full else .65):
             assert viewer.type == 'COMPOSITING' and bpy.context.window.scene == photo.scene
             # Check a rendered pixel so a stale canvas of the right dimensions cannot pass.
             rgba = pixel(viewer, size)
@@ -643,6 +658,103 @@ def check_sequence(window, area, region, point, reference, photos):
     print('PASS five-photo sequence, reverse direction and eviction', flush=True)
 
 
+def check_automatic(window, area, region, red, blue, select):
+    """Check the native Viewer and every full Reader launch, including revisits."""
+    from unittest.mock import patch
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview as engine
+
+    space = area.spaces.active
+    space.show_region_ui = space.show_region_toolbar = False
+    while any(r.type in {'UI', 'TOOLS'} and r.width > 2 and r.height > 2 for r in area.regions):
+        yield
+    yield
+    native = {p.uid: catalog.request(p, 'preview', preview_limit=0)['key'] for p in (red, blue)}
+    launches = []
+    launch, poll = jobs._start, engine._poll
+    hold = takeover
+
+    def start_job(req, *args, **kwargs):
+        if req.get('mode') == 'preview' and req['key'] in native.values():
+            launches.append(req['key'])
+        return launch(req, *args, **kwargs)
+
+    def waiting():
+        work = engine._worker
+        return work and work.uid == red.uid and work.destination.stem == native[red.uid] and not work.cancelled
+
+    def poll_job(now):
+        return False if hold and waiting() else poll(now)
+
+    def settled_fit(photo, start, label, initial=None):
+        frame = yield from wait_frame(area, region, photo, label, start, full=True)
+        check_fit(frame, region)
+        if initial is not None:
+            np.testing.assert_allclose(frame[2:], initial[2:], rtol=.002)
+            assert max(abs(frame[:2]-initial[:2])*frame[2:]) < 1., (initial, frame)
+        # Stay untouched beyond the normal 1.8 s zoom-out delay. A hidden
+        # downshift followed by another full bind must fail this test.
+        deadline = monotonic() + 2.6
+        while monotonic() < deadline:
+            assert photo.decode_key == native[photo.uid] and not engine.bound_limit(photo)
+            assert tuple(photo.image.size) == tuple(space.image.size) == (WIDTH, HEIGHT)
+            assert window.scene == photo.scene and not jobs.developing(photo.uid)
+            np.testing.assert_allclose(view(region), frame, atol=.001)
+            yield
+        assert ready(photo, (WIDTH, HEIGHT))
+        print('AUTO_FULL', label, 'native Fit retained', photo.name, flush=True)
+
+    with patch.object(jobs, '_start', start_job), patch.object(engine, '_poll', poll_job):
+        start = select(red)
+        initial = yield from wait_frame(area, region, red, 'first fit', start)
+        check_fit(initial, region)
+        if raw_dng:
+            check_raw(red, 'fit')
+        if takeover:
+            deadline = monotonic() + 90.
+            while not waiting():
+                assert monotonic() < deadline, ('No automatic full Reader', launches, red.decode_key)
+                yield
+            assert engine.bound_limit(red)
+        else:
+            yield from settled_fit(red, start, 'first automatic', initial)
+        assert launches == [native[red.uid]], launches
+        start = monotonic()
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+            assert bpy.ops.image.view_pan(offset=(118, -79)) == {'FINISHED'}
+        yield
+        before = view(region)
+        assert abs(before[2] - WIDTH) < 2 and np.max(abs(before[:2] - .5)) > .01, before
+        hold = False
+        after = yield from wait_frame(area, region, red, 'automatic 1:1', start, full=True)
+        assert abs(after[2] - WIDTH) < 2 and max(abs(after[:2]-before[:2])*after[2:]) < 3., (before, after)
+        assert red.decode_key == native[red.uid] and launches == [native[red.uid]], launches
+        if raw_dng:
+            check_raw(red, 'full')
+        if takeover:
+            print('PASS automatic full Reader takeover at 1:1, one decode and stable focus', flush=True)
+            return
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+        yield
+        check_fit(view(region), region)
+        point = dict(x=region.x + region.width//2, y=region.y + region.height//2)
+        window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
+        yield
+        frames = [p.scene.frame_current for p in (red, blue)]
+        for key, target in (('DOWN_ARROW', blue), ('UP_ARROW', red)):
+            start = monotonic()
+            for value in ('PRESS', 'RELEASE'):
+                window.event_simulate(type=key, value=value, **point)
+            while window.scene != target.scene:
+                assert monotonic() - start < 10, ('Navigation failed', key)
+                yield
+            assert frames == [p.scene.frame_current for p in (red, blue)]
+            yield from settled_fit(target, start, key, initial)
+            assert launches == [native[red.uid], native[blue.uid]], launches
+    print('PASS full-resolution Fit, 1:1 and Down/Up with a single full decode per photo', flush=True)
+
+
 def check(folder):
     assert not bpy.app.background
     bpy.context.preferences.view.show_splash = False
@@ -677,6 +789,10 @@ def check(folder):
         with bpy.context.temp_override(window=window, area=left, region=gallery_region):
             assert bpy.ops.blender_raw.open_photo(uid=photo.uid) == {'FINISHED'}
         return start
+
+    if automatic:
+        yield from check_automatic(window, area, region, red, blue, select)
+        return
 
     initial = yield from wait_frame(area, region, red, 'first fit', select(red))
     check_fit(initial, region)
@@ -780,7 +896,8 @@ def check(folder):
                     probe = bpy.types.SpaceImageEditor.draw_handler_add(
                         observe_detail, (start, area, readings), 'WINDOW', 'POST_PIXEL')
                 frame = yield from wait_frame(area, region, target, label, start, full=pinned,
-                                              focus=reference if pinned else None)
+                                              focus=reference if pinned else None,
+                                              allow_native_fit=browse and i > 0)
             finally:
                 if probe is not None:
                     bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
@@ -934,7 +1051,7 @@ def check(folder):
     else:
         with bpy.context.temp_override(window=window, area=area, region=region):
             assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
-    restored = yield from wait_frame(area, region, red, 'fit again', start)
+    restored = yield from wait_frame(area, region, red, 'fit again', start, allow_native_fit=not baseline)
     check_fit(restored, region)
     if not baseline:
         np.testing.assert_allclose(restored[2:], initial[2:], rtol=.02)
@@ -949,7 +1066,9 @@ def check(folder):
             else:
                 print('PREVIEW_PREFETCH', photo.name, 'none', flush=True)
             del work
-        switched = yield from wait_frame(area, region, photo, 'switch ' + photo.name, select(photo))
+        returning = bool(photo.image) and not baseline
+        switched = yield from wait_frame(area, region, photo, 'switch ' + photo.name, select(photo),
+                                         allow_native_fit=returning)
         check_fit(switched, region)
     if not baseline and not skip_film:
         # A held scan has its own pixel domain. Navigation must continue,

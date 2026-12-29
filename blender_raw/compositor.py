@@ -1145,14 +1145,21 @@ def _refresh_developer(node, photo, preview):
                 _update_grade(node, None)
             node.error = ""
             return
-    # An ordinary image usually needs exactly the Reader's linear pixels.
-    # Honor WB, LUT, resolution and file changes via the complete cache key.
-    # Keep separately packed or recovered EXRs on the regular cache path.
-    if (request and request['settings'].get('camera_input') == 'IMAGE'
+    # As-shot LibRaw and ordinary images can use the Reader's exact pixels.
+    # Keep older RAWs needing a profile lookup and separately packed or
+    # recovered EXRs on the normal Developer path.
+    camera = request['settings'].get('camera_input') if request else None
+    if (camera in {'IMAGE', 'AUTO'}
             and photo.image and photo.image.has_data and photo.decode_key == request['key']
             and photo.image.get('photo_editor_decode_cache') == request['key']
+            and (camera == 'IMAGE' or photo.image.get('photo_editor_profile'))
             and not photo.image.packed_file and not catalog.packed_decode(photo, request, node)
             and catalog.resolved(photo.image.filepath) == Path(request['output']).resolve()):
+        if preview_guard.busy():
+            # A workflow card may also request a refresh outside jobs.tick.
+            from . import jobs
+            jobs.developer_later(photo, node)
+            return
         apply_developer_image(node, photo, photo.image)
         node.error = ""
         return

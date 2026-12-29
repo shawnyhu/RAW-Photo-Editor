@@ -106,9 +106,23 @@ def test(folder):
         assert browse.poll()
     keys = bpy.context.window_manager.keyconfigs.user.keymaps['Image Editor Tool: Sample'].keymap_items
     bindings = [k for k in keys if k.idname == browse.idname_py()]
-    assert sorted(k.type for k in bindings) == ['LEFT_ARROW', 'RIGHT_ARROW']
+    assert sorted(k.type for k in bindings) == ['DOWN_ARROW', 'LEFT_ARROW', 'RIGHT_ARROW', 'UP_ARROW']
+    assert {k.type for k in bindings if k.properties.previous} == {'LEFT_ARROW', 'UP_ARROW'}
     assert all(k.active and k.value == 'PRESS' and k.repeat and not (
         k.ctrl or k.shift or k.alt or k.oskey or k.any) for k in bindings)
+    # A new unmodified Image binding should take precedence immediately.
+    image_keys = bpy.context.window_manager.keyconfigs.user.keymaps['Image'].keymap_items
+    conflict = image_keys.new('image.view_all', 'DOWN_ARROW', 'PRESS')
+    try:
+        assert gallery._viewer_arrow_reserved(bpy.context, 'DOWN_ARROW')
+        assert not gallery._viewer_arrow_reserved(bpy.context, 'UP_ARROW')
+        conflict.shift = True
+        assert not gallery._viewer_arrow_reserved(bpy.context, 'DOWN_ARROW')
+        conflict.shift = False
+        conflict.active = False
+        assert not gallery._viewer_arrow_reserved(bpy.context, 'DOWN_ARROW')
+    finally:
+        image_keys.remove(conflict)
     frames = [p.scene.frame_current for p in photos]
     opened = []
     original = jobs.open_preview
@@ -131,18 +145,18 @@ def test(folder):
     jobs.open_preview = track
     try:
         # Both key presses arrive before the intermediate Reader can finish.
-        press('RIGHT')
+        press('DOWN')
         press('RIGHT')
         yield
         check(4, [2, 4])
         yield from ready(4)
-        press('RIGHT')
+        press('DOWN')
         yield
         check(4, [2, 4])
         # A second window can choose a different active thumbnail while
         # this Viewer still displays the last photo.
         lib.active_index = 0
-        press('LEFT')
+        press('UP')
         yield
         check(2, [2, 4, 2])
         yield from ready(2)
@@ -151,16 +165,17 @@ def test(folder):
         yield
         check(0, [2, 4, 2, 0])
         yield from ready(0)
-        press('LEFT')
+        press('UP')
         yield
         check(0, [2, 4, 2, 0])
         lib.query = 'no matches'
-        press('RIGHT')
+        press('DOWN')
         yield
         check(0, [2, 4, 2, 0])
     finally:
         jobs.open_preview = original
-    print('PASS Viewer arrows respect filters, modal tools, rapid navigation, endpoints and frame numbers', flush=True)
+    print('PASS all four Viewer arrows respect filters, bindings, modal tools, rapid navigation, endpoints and frames',
+          flush=True)
 
 
 scratch = TemporaryDirectory(prefix='viewer-navigation-')

@@ -98,10 +98,17 @@ def _schedule_fit(*, ready=False):
     if bpy.app.timers.is_registered(_fit_views):
         if not ready:
             return
-        # A completed pinned frame should not wait out the 150 ms retry
+        # A completed frame should not wait out the 150 ms retry
         # for a busy compositor. Keep all image operators on the UI timer.
         bpy.app.timers.unregister(_fit_views)
     bpy.app.timers.register(_fit_views, first_interval=0. if ready else .05)
+
+
+def reader_ready(photo):
+    """Attach a deferred Viewer on the next UI tick instead of waiting for the retry."""
+    if any(key in _deferred and request.uid == photo.uid and request.scene_id == photo.scene.session_uid
+           for key, request in _fit_requests.items()):
+        _schedule_fit(ready=True)
 
 
 def _resume(key, window=None):
@@ -278,6 +285,13 @@ def _post(scene, *_):
             _schedule_fit(ready=True)
             return
     token = _signature(scene)
+    if token:
+        from . import adaptive_preview
+        swap = adaptive_preview._swap
+        if swap and swap[:2] == (scene.session_uid, token[-1]):
+            # Restore Fit or the live pan on the next UI tick, not up to
+            # 200 ms later when polling an in-flight Film pass.
+            jobs._wake_scheduler()
     if _fit_requests:
         matched = ready = False
         for request in tuple(_fit_requests.values()):
@@ -287,7 +301,7 @@ def _post(scene, *_):
                     request.decode_key = token[-1]
                     if not request.fallback:
                         request.fallback = time.monotonic() + .75
-                    ready |= request.focus is not None
+                    ready = True
         if matched:
             _schedule_fit(ready=ready)
     if token:

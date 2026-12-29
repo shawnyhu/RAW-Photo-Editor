@@ -10,7 +10,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 from . import (catalog, compositor, edited_preview, film_node, focus_cache, preview_guard, preview_view,
-               scene_pipeline, viewport_tile)
+               scene_pipeline, viewer_resolution, viewport_tile)
 
 
 # Quantize demand to bound the number of EXRs generated while zooming.
@@ -24,6 +24,7 @@ _INTERACTIONS = {
 
 
 _initial = {}
+_idle_canvas = viewer_resolution.IdleCanvas()
 
 
 def selecting(photo):
@@ -31,6 +32,7 @@ def selecting(photo):
     global _swap, _intent, _failure, _fresh
     if bpy.app.background:
         return
+    _idle_canvas.reset()
     if _worker and _worker.uid != photo.uid:
         _worker.cancel()
     viewport_tile.clear()
@@ -96,6 +98,7 @@ class _Decode:
     staging: TemporaryDirectory
     destination: Path
     cancelled: bool = False
+    original: tuple | None = None
 
     def cancel(self):
         # Keep the slot until poll confirms exit. In particular, an A-B-A
@@ -123,11 +126,13 @@ def _start_decode(uid, req, now):
     destination = Path(req['output'])
     staging = TemporaryDirectory(prefix='.refine-', dir=destination.parent)
     try:
+        source = Path(req['source']) if req.get('source') else None
+        original = (source, catalog.file_stamp(source)) if source else None
         process, folder = jobs._start(dict(req, output=str(Path(staging.name) / 'preview.exr')))
     except Exception:
         staging.cleanup()
         raise
-    return _Decode(uid, process, folder, now, _intent, staging, destination)
+    return _Decode(uid, process, folder, now, _intent, staging, destination, original=original)
 
 
 _worker = None
@@ -159,7 +164,7 @@ def _visible():
     return photo
 
 
-def _refine(photo, limit, views, now):
+def _refine(photo, limit, views, now, *, prepare_only=False):
     """Stage every calibration on disk before rebinding any visible node."""
     global _worker, _swap, _fresh
     from . import film_preview, jobs
@@ -170,6 +175,15 @@ def _refine(photo, limit, views, now):
     if not any(n.bl_idname == compositor.READER_TYPE and n.photo_uid == photo.uid for n in branch):
         return False
     requests = [(None, catalog.request(photo, 'preview', preview_limit=limit))]
+    if prepare_only:
+        # The first Film pass can overlap a native read. Never replace the
+        # visible canvas or start a second calibration behind that pass.
+        _idle_canvas.prepared = photo.uid, photo.decode_key
+        req = requests[0][1]
+        if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req):
+            _worker = _start_decode(photo.uid, req, now)
+            jobs.redraw()
+        return True
     for node in branch:
         if (node.bl_idname == compositor.DEVELOPER_TYPE and compositor.uses_camera_adjustments(node)
                 and compositor.developer_source(node) == photo):
@@ -229,6 +243,10 @@ def _poll(now):
                 if work.intent == _intent:
                     raise RuntimeError(jobs._worker_error(work.folder))
             elif not work.destination.is_file():
+                # The native key is also used for exports. Never publish a
+                # decoder result from an original replaced during the read.
+                if work.original and catalog.file_stamp(work.original[0]) != work.original[1]:
+                    return True
                 (Path(work.staging.name) / 'preview.exr').replace(work.destination)
                 _fresh = work.intent, work.destination
     finally:
@@ -286,11 +304,14 @@ def _update(now, can_start):
         _swap = None
         viewport_tile.clear()
     if not views or _modal() or jobs.export_running():
+        _idle_canvas.frame = None
         _intent = None
         return .15
     zoom = max(view.zoom for view in views)
     image_edge = max(photo.image.size)
-    limit = target_limit(image_edge, source_edge(photo), zoom)
+    native = source_edge(photo)
+    limit, automatic = _idle_canvas.choose(photo, views, native, target_limit(image_edge, native, zoom),
+                                          now, film_preview.busy(), film_preview.interacting())
     if limit is None or limit == bound_limit(photo):
         if can_start and not _worker and not film_preview.busy():
             focus_cache.follow(photo, views, now, edited_preview._settled)
@@ -299,10 +320,13 @@ def _update(now, can_start):
     intent = (scene.session_uid, photo.uid, photo.decode_key, limit)
     if _intent != intent:
         _intent = intent
-        _due = now + (.14 if zoom >= .96 else 1.8)
+        _due = now if automatic else now + (.14 if zoom >= .96 else 1.8)
     if _failure and _failure[0] == intent and now < _failure[1]:
         return .25
     if now >= _due and can_start and not film_preview.interacting():
+        if automatic and film_preview.busy():
+            _refine(photo, 0, views, now, prepare_only=True)
+            return .05
         if _refine(photo, limit, views, now) is False:
             _due = now + .5
             return .2
@@ -330,6 +354,7 @@ def tick(can_start):
 @persistent
 def reset(*_args):
     global _swap, _intent, _failure, _fresh
+    _idle_canvas.reset()
     if _worker:
         _worker.cancel()
     viewport_tile.clear()
@@ -352,6 +377,12 @@ def stop(uids=None):
         if work.process.poll() is None:
             jobs._terminate_worker(work.process)
         work.cleanup()
+
+
+def wants_decode(uid):
+    """Reserve a foreground slot when a native or zoom request is due."""
+    return bool(_intent and _intent[1] == uid and time.monotonic() >= _due
+                and not (_failure and _failure[0] == _intent and time.monotonic() < _failure[1]))
 
 
 def running():
@@ -464,7 +495,7 @@ def _draw_header(self, context):
             row.prop(wm, 'blender_raw_keep_focus', text='', toggle=True,
                      icon='PINNED' if wm.blender_raw_keep_focus else 'UNPINNED')
         if (viewport_tile.staged() or (_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))
-                or (_swap and _swap[0] == scene.session_uid and viewport_tile.active())):
+                or (_swap and _swap[0] == scene.session_uid)):
             row.label(text='Refining', icon='TIME')
 
 
