@@ -68,7 +68,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
-                         '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film'}
+                         '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film', '--cancel-export'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -81,7 +81,9 @@ omit_film = '--omit-film' in args
 assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
 edit_look = '--edit-look' in args
 during_film = '--during-film' in args
-auto_look = '--auto-look' in args or six_stages or edit_look or during_film or '--large-fit' in args
+cancel_export = '--cancel-export' in args
+auto_look = ('--auto-look' in args or six_stages or edit_look or during_film
+             or '--large-fit' in args or cancel_export)
 automatic = takeover or auto_switch or auto_look or '--auto-full' in args
 default_stack = '--default-stack' in args
 assert not default_stack or (automatic and not auto_look)
@@ -740,6 +742,37 @@ def check_sequence(window, area, region, point, reference, photos):
     print('PASS five-photo sequence, reverse direction and eviction', flush=True)
 
 
+def interrupt_export(window, red, blue, folder, select):
+    """Use a real six-card render, give the UI several turns, then cancel."""
+    directory = folder / 'exports'
+    select(red)
+    yield
+    jobs.start_export(bpy.context, [red, blue], directory, fmt='JPEG')
+    job = jobs._export
+    deadline = monotonic() + 180.
+    while 'Rendering' not in jobs.export_status():
+        assert jobs.export_running() and monotonic() < deadline, (jobs.export_status(), jobs.export_details())
+        yield
+    start = select(blue)
+    while window.scene != blue.scene:
+        assert monotonic() - start < 6.
+        yield
+    for _ in range(3):
+        yield
+    assert jobs.export_running() and job.process.poll() is None
+    start = monotonic()
+    assert bpy.ops.blender_raw.cancel_export() == {'FINISHED'}
+    returned = monotonic()
+    while jobs.export_running():
+        assert monotonic() - start < 15., jobs.export_status()
+        yield
+    assert 'cancelled' in jobs.export_status() and job.process.poll() is not None, jobs.export_status()
+    assert not Path(job.worker_dir.name).exists()
+    assert window.scene == blue.scene and all(p.suffix.lower() == '.jpg' for p in directory.iterdir())
+    print('PASS export interrupted after navigation', jobs.export_status(),
+          f'operator_ms={(returned-start)*1000:.2f}', f'cleanup_s={monotonic()-start:.3f}', flush=True)
+
+
 def navigate_during_film(window, area, region, red, blue, look):
     point = dict(x=region.x + region.width//2, y=region.y + region.height//2)
     window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
@@ -1035,6 +1068,9 @@ def check(folder):
             assert bpy.ops.blender_raw.open_photo(uid=photo.uid) == {'FINISHED'}
         return start
 
+    if cancel_export:
+        yield from interrupt_export(window, red, blue, folder, select)
+        return
     if automatic:
         yield from check_automatic(window, area, region, red, blue, select)
         return

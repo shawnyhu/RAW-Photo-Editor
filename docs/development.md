@@ -321,6 +321,24 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 归档后用 `python3 tests/film_preview_records.py dist/raw_photo_editor-1.5.1-beta.7.zip` 核对测试包、回访、换胶片以及四组同机人像导出。另在 Windows 用外部 Python 执行 `python tests/film_tile_size_compare.py C:/path/to/blender.exe`，指定已安装候选扩展的隔离配置。这个诊断脚本分别启动全新的 Blender 进程，只对子进程改变 Vulkan 图块宽高。输出依次为扩展版本、图宽、分块、Film 耗时、整图耗时、进程工作集峰值字节数、蒙版、胶片与成片像素摘要。进程工作集不能代表独显显存占用。
 
+#### 渲染期间的交互与画质回归（1.5.1-beta.8）
+
+在独立 Blender 用户目录安装上一版与本轮 ZIP。每次窗口测试使用未创建过的标志文件，退出码为零、标志存在且没有异常栈才算通过。带原生模块的测试必须用同一设备、相同驱动、相同脚本分别运行两份安装包。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/interactive_workers.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/live.txt --during-film
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/cancel.txt --cancel-export
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/fit_large_ui.py -P tests/fit_revisit_ui.py -P tests/adaptive_preview_ui.py -- /path/to/large.txt --large-fit
+blender -b --offline-mode --python-exit-code 1 -P tests/film_stock_frames.py
+```
+
+- `--during-film` 在原尺寸 Film 尚未完成时放大到 1:1 并平移，再发送向下键。分别读 `RESPONSIVE` 的视图变化时间、场景切换时间、按键时任务状态和下一张的 `LOOK_FIT`。每次观察间隔约 80 毫秒。另一路 `HEARTBEAT` 以 20 毫秒为目标记录 Blender 定时器实际调度间隔，含截图核对、图像载入与绘制成本。不可当作帧率或把最长间隔归因于单个渲染节点。
+- `--cancel-export` 在两张照片的六节点导出进入 Rendering 后切到第二张并取消。要求后台进程结束，临时目录释放，切图不回跳。后台单测另模拟进程拒绝退出、重复取消、取消后写完的最后一条进度、预览校验后文件变化。
+- `--large-fit` 使用 4320×2880，检查 12 MP 以上不再为适屏缓存额外读完整张图。两个 `FIT_PROMOTE` 确认已完成的适屏图与原尺寸结果对应。三次 `FIT_PAINT` 必须核对实际屏幕颜色。再用 `LOOK_NATIVE` 检查原生接管。
+- `film_stock_frames.py` 覆盖全部胶片和五组 Eterna 250 设置，按同一平台逐行比较两版的 `FILM_PIXELS`。Windows 测试的两个进程都设置 `SPEKTRAFILM_VULKAN_TILE_MODE=tiled`。测试后清除此环境变量。在 Windows 安装版的同一用户配置下，用外部 Python 依次执行 `python tests/film_dir_compare.py C:/path/to/blender.exe` 和 `python tests/film_pipeline_cache.py C:/path/to/blender.exe`。全幅、自动与低预算的浮点摘要要相同。若缓存只有驱动头，不能据此断言热启动加速。
+- 六节点导出运行 `blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 2304 --repeat 1 --icc --portraits --verify-float --resources --trace-setup --check-cleanup`。再替换为 `--raw-dng`，并把 JPEG 的宽度增至 3600 复测。三组均比较同机新旧版的蒙版、Film 浮点、成片解码像素。跨平台只在各自设备上比较两版，不能混用摘要。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

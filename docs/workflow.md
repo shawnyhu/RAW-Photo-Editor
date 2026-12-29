@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.7**.
+This guide covers **RAW Photo Editor 1.5.1-beta.8**.
 
 ## Originals and adjustments
 
@@ -20,7 +20,9 @@ Select a photo to fit it in the Viewer. With the sampling tool active and the po
 
 The first preview fits the editor. Pause on a photo and the Viewer automatically develops it at the original resolution, keeping your framing. Continue browsing or zoom and pan while **Refining** appears. Going to **1:1** can reuse the same full-size read, even if it is still running. At Fit the entire photo remains visible. Use **1:1** to see individual pixels.
 
-When you return to a photo at Fit, the Viewer can briefly show a reduced copy of the last completed edit while Blender finishes compositing. It checks the linked file, adjustments and display settings before use. This works for up to four recent photos of up to 12 megapixels in a single Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations continue to use the normal Viewer.
+When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
+
+Above 12 megapixels, eligible photos with **As Shot** exposure reuse the earlier Fit after the original-size render has confirmed the same settings. This avoids reading the full canvas again. Fine texture, grain and automatic levels can look different in a small preview. Wait for the native image to judge them at **1:1**. This temporary display never enters an export.
 
 When memory or space for the preview cache is tight, the Viewer can keep a smaller preview and load the extra detail as you zoom. A full Film scan can still take time, especially on large images.
 
@@ -146,9 +148,13 @@ Right-click a source thumbnail and choose **Copy Adjustments**. Select the desti
 
 The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers read full-resolution originals independently of preview caches. To preserve transparency, choose a format that supports alpha and select **RGBA**.
 
+During a background export you can continue editing and switching photos. The export uses the settings captured when you started it. **Cancel Export** requests a stop and returns control to you. While **Cancelling export** is visible, the editor is waiting for the worker to release its files. Completed outputs stay on disk.
+
 When exporting to the originals’ folder, Photo Gallery reserves the filenames of known originals, including unselected photos. For example, if the Gallery contains `chart.dng` and `chart.jpg`, exporting the DNG to JPEG there with **Batch Rename** off uses `chart-2.jpg` if available. **Overwrite Existing Files** still allows replacing other output files.
 
 **On Windows**, open **Film Simulation → Devices** beside **Presets**. Check the first line for the Vulkan adapter selected by Film. The renderer prefers a compatible discrete GPU. A software adapter such as llvmpipe means Film is running on the CPU. Blender can use a different device for its display or compositor. The scene compositor can switch to CPU when the preview’s longest side exceeds 8192 pixels or Blender detects a software display. Film still chooses its own device.
+
+Film selects a Vulkan tile size automatically. When the driver supports it, workers can save up to 16 MiB of pipeline data plus a small header in `%LOCALAPPDATA%\RAW Photo Editor\Vulkan`. This file contains no photo pixels. The renderer can rebuild it after a driver change or if you delete it while the editor is closed.
 
 The panel reports device selection. To see activity during a render, check the GPU engine for Blender and its worker in Windows Task Manager. RAW decoding, portrait inference and full-precision background compositing perform CPU work even when Film is accelerated. If the expected GPU is missing, check its Vulkan driver and restart Blender after updating the driver.
 
