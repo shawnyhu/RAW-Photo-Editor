@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.6**.
+This guide covers **RAW Photo Editor 1.5.1-beta.7**.
 
 ## Originals and adjustments
 
@@ -19,6 +19,8 @@ In Photo Gallery a highlighted filter icon means filters are active. Open **Filt
 Select a photo to fit it in the Viewer. With the sampling tool active and the pointer over the photo, press **↑** or **←** for the previous photo and **↓** or **→** for the next. The arrows follow the Gallery filters and stop at the first and last match. An existing Image Editor shortcut takes precedence.
 
 The first preview fits the editor. Pause on a photo and the Viewer automatically develops it at the original resolution, keeping your framing. Continue browsing or zoom and pan while **Refining** appears. Going to **1:1** can reuse the same full-size read, even if it is still running. At Fit the entire photo remains visible. Use **1:1** to see individual pixels.
+
+When you return to a photo at Fit, the Viewer can briefly show a reduced copy of the last completed edit while Blender finishes compositing. It checks the linked file, adjustments and display settings before use. This works for up to four recent photos of up to 12 megapixels in a single Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations continue to use the normal Viewer.
 
 When memory or space for the preview cache is tight, the Viewer can keep a smaller preview and load the extra detail as you zoom. A full Film scan can still take time, especially on large images.
 
@@ -98,7 +100,9 @@ Press **Enter** to apply or **Esc** to discard the current drag session. Each ap
 
 **Film Simulation** uses the bundled Spektrafilm engine. Choose a film and print stock, adjust the look, then open **Presets → Save Current as Preset** and give it a name. On any Film Simulation node, click the name in **Presets** to apply the look. The pencil renames an entry and the × deletes it from the library. Applying a look keeps the destination node's Live Preview setting. Projects retain the applied settings even if you later delete the preset.
 
-With **Live Preview** on, the node can keep its renderer ready for the next change. Rapid adjustments can temporarily use a 640 px long edge. About 350 ms after edits stop, the node queues a fresh render at the current preview resolution. Rendering time depends on the device and effect stack. Saving and exporting exclude temporary drafts. The preview worker closes after about 25 seconds of inactivity.
+Turn on **Live Preview** to see changes to Film Simulation. A new Film card starts paused. Pausing keeps the last completed scan if one exists. The Viewer header shows **Applying Film** for the first scan and **Updating Film** when a previous result is still visible.
+
+At Fit, selecting another stock or changing exposure can show a draft of your latest settings. Software Vulkan can interrupt an outdated scan. Metal and hardware Vulkan keep the current renderer ready for the next scan. **Film draft · Refining** means a temporary image is on screen. Check color and framing now, then judge grain and fine detail at **1:1** when the scan finishes. The draft uses a long edge of up to 640 px. It never goes into saved projects or exports. The renderer stays ready for about 25 seconds after your last adjustment.
 
 Presets are shared across projects and Blender versions for the current OS user. For backup or transfer to another computer, copy the **Spektrafilm Lite** folder. On macOS it is in `~/Library/Application Support/Blender/RAW Photo Editor/`. On Windows it is in `%APPDATA%\Blender Foundation\Blender\RAW Photo Editor\`.
 

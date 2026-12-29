@@ -18,7 +18,7 @@ For development on a new machine, start with the [developer handoff / 开发交�
 - **[Transform the image](docs/workflow.md#transform).** Rotate in 90° steps, flip horizontally or vertically, crop to an aspect ratio and correct perspective with guides or automatic line detection.
 - **[Adjust levels](docs/workflow.md#auto-level).** Inspect the RGB histogram, fit black and white automatically or use five controls to shape contrast.
 - **Retouch portraits.** [Select face and body skin](docs/workflow.md#retouch), choose individual faces and [paint mask corrections](docs/workflow.md#edit-skin-mask). Soften blemishes and under-eye shadows, control texture and balance skin tones.
-- **Build a look.** Pair film and print stocks in Film Simulation, then use Blender’s compositor for masks and blends. The bundled Spektrafilm engine runs offline.
+- **Build a look.** Pair film and print stocks in Film Simulation, then use Blender’s compositor for masks and blends. With Live Preview on, you can see a draft of the new film while the bundled Spektrafilm engine finishes the full scan offline.
 - **Edit a series.** Copy adjustments between selected photos and batch-export the results. On Apple Silicon, Film Simulation automatically manages Metal memory for large photos. Optionally [limit memory use or save a recovery snapshot](docs/workflow.md#copy-save-and-export).
 
 ## Installation

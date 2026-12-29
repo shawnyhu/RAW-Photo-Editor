@@ -2,7 +2,7 @@
 
 ## 1.5.1-beta.7 — 2026-12-29
 
-- With Live Preview enabled, changing a film stock or exposure can now show a quick Film preview while the full scan develops. The Viewer header identifies the temporary draft. A superseded full scan can give way to the latest edit.
+- With Live Preview enabled, changing a film stock or exposure can now show a quick Film preview while the full scan develops. The Viewer header identifies the temporary draft. Software Vulkan can interrupt an outdated scan. Metal and hardware Vulkan reuse the warm renderer across edits.
 - Reuse the reduced linear Film input for subsequent draft adjustments. The finished preview and exports still use the complete input and the selected grain settings.
 - The photo Viewer can show the last completed edit when revisiting a compatible six-node photo at Fit. The native image takes over automatically.
 

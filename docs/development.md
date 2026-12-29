@@ -298,6 +298,29 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 Quick Cull 已在 beta.6 移除。历史验证命令 `python3 tests/quick_cull_records.py dist/raw_photo_editor-1.5.1-beta.5.zip` 只检查当时归档的 CSV 和安装包。
 
+#### 六节点胶片预览分段测试（1.5.1-beta.7）
+
+使用已安装扩展和独立配置。以下每行启动一个新进程，每次选择尚不存在的标记文件。确保不设置改变渲染路径的诊断环境变量。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_draft_source.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/fit_cache.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/all.txt --six-stages
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/grain-off.txt --six-stages --omit-grain
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/film-off.txt --six-stages --omit-film
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/raw.txt --six-stages --raw-dng
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/fit_revisit_ui.py -P tests/adaptive_preview_ui.py -- /path/to/fit-returns.txt --auto-look
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/stock.txt --edit-look
+```
+
+- `LOOK_FIT` 和 `LOOK_NATIVE` 都从选中照片开始，要求当前合成结果、照片身份、解码键、胶片签名、视野和像素相符。两列是累计时间。记录原始 Reader 到达的日志不可用于代替这两列。
+- `STAGE_RESULT` 使用 3600×2400 图卡、Eterna 250、默认 Retouch 与 Transform、开启的 Auto Level。旁路只改胶片预览标志。跨进程差值含调度、缓存及后续合成变化。人像蒙版耗时另看 `jpeg_workflow_render`。
+- `PERF_PASS` 由测试请求启用，分开记录输入、原生渲染与输出。主线程 `PERF_FILM _finish` 包含 `_bind_result`，不能相加。并行阶段可能重叠。
+- `FIT_PAINT` 从照片激活开始，读取绘制后的屏幕中心 4×4 像素，核对当前照片。此时间只代表回访的临时画面。完整像素另看 `LOOK_NATIVE`。
+- `LOOK_EDIT` 在 2304×1536 原尺寸任务进行时切到 Portra 400，分别量第一次有新参数的画面与最终完成。对比旧版本使用相同测试文件和独立用户配置。
+
+归档后用 `python3 tests/film_preview_records.py dist/raw_photo_editor-1.5.1-beta.7.zip` 核对测试包、回访、换胶片以及四组同机人像导出。另在 Windows 用外部 Python 执行 `python tests/film_tile_size_compare.py C:/path/to/blender.exe`，指定已安装候选扩展的隔离配置。这个诊断脚本分别启动全新的 Blender 进程，只对子进程改变 Vulkan 图块宽高。输出依次为扩展版本、图宽、分块、Film 耗时、整图耗时、进程工作集峰值字节数、蒙版、胶片与成片像素摘要。进程工作集不能代表独显显存占用。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。
