@@ -62,12 +62,16 @@ def reuse_dir_scratch(body):
     change('dirCorrectionBufferBBytes, "DIR correction B"', 'dirBSize, "DIR correction B"')
     change('bufferBytes, "DIR correction C"', 'dirCSize, "DIR correction C"')
 
+    # DIR and grain share max(original, layer) bytes, saving the smaller
+    # allocation. A three-plane grain layer is smaller than one RGBA plane.
     # Micro blur Y consumes micro B before resolve writes density A. Resolve
     # consumes micro A before controls or density blur write density B.
     # The original DIR density stays untouched until the controls read it.
     for label, size, condition, prior, saved in (
-        ('layer A', 'grainLayerBytes', 'shareLayerA', 'dirCorrectionBufferB', 'dirCorrectionBufferBBytes'),
-        ('layer B', 'grainLayerBytes', 'shareLayerB', 'dirCorrectionBufferC', 'bufferBytes'),
+        ('layer A', 'grainLayerBytes', 'shareLayerA', 'dirCorrectionBufferB',
+         'std::min(dirCorrectionBufferBBytes, grainLayerBytes)'),
+        ('layer B', 'grainLayerBytes', 'shareLayerB', 'dirCorrectionBufferC',
+         'std::min(bufferBytes, grainLayerBytes)'),
         ('micro A', 'bufferBytes', 'reuseDir', 'dirCorrectionBufferA', 'bufferBytes'),
         ('micro B', 'bufferBytes', 'reuseDir', 'dirLogRawBuffer', 'bufferBytes'),
         ('density A', 'bufferBytes', 'reuseDir', 'dirLogRawBuffer', 'bufferBytes'),

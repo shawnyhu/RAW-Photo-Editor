@@ -15,7 +15,7 @@ def renderer(folder):
     path = folder / "SpektraMetalRenderer.mm"
     with tarfile.open(VENDOR / "core-source.tar.gz") as archive:
         path.write_bytes(archive.extractfile("src/SpektraMetalRenderer.mm").read())
-    for name in ("extension.patch", "bw-stock-model.patch"):
+    for name in ("extension.patch", "bw-stock-model.patch", "viewport.patch", "metal-grain.patch"):
         diff = (VENDOR / name).read_text().split("+++ b/src/SpektraMetalRenderer.mm\n")[1]
         hunks = diff.split("\n--- a/")[0].split("\ndiff --git")[0]
         subprocess.run(["patch", "-s", str(path)], input=hunks.rstrip("\n") + "\n", text=True, check=True)
@@ -31,7 +31,11 @@ def allocation_code(source):
         return source[left:right].replace("id<MTLBuffer>", "int")
 
     assert "if (grainControlsPath && !reuseDir)" in source
-    return (block("dirLogRawBuffer", "Texture> dirTailSourceTexture") +
+    planes = source.index("    const uint32_t grainPlanes =")
+    sizes = source.index("    const NSUInteger grainLayerBytes =", planes)
+    return (source[planes:source.index(";", planes) + 1] + "\n" +
+            source[sizes:source.index("    const float pixelSizeUm =", sizes)] +
+            block("dirLogRawBuffer", "Texture> dirTailSourceTexture") +
             block("grainLayerBufferA", "Buffer> grainSynthesisTargetHalfBuffer"))
 
 
@@ -52,13 +56,17 @@ struct Pool {
     return int(sizes.size()) - 1;
   }
 };
-int main() {
+void check(uint32_t planes) {
   constexpr int nil = 0;
-  constexpr NSUInteger bufferBytes = 7008ULL * 4672 * 16, grainLayerBytes = 3 * bufferBytes;
+  constexpr int width = 7008, height = 4672;
+  constexpr NSUInteger bufferBytes = NSUInteger(width) * height * 4 * sizeof(float);
+  // Production stores just the active planes. Synthesis always uses twelve.
+  const struct { bool grainSublayersEnabled; uint32_t grainProfileLayerCount; }
+    kernelParams{planes != 3, planes == 12 ? 4u : 3u};
   for (int flags = 0; flags < 1024; ++flags) {
     const bool dirPath = flags & 1, directDirBaselinePath = dirPath && (flags & 2);
     const bool dirBlurPath = dirPath && (flags & 4), dirTailPath = dirBlurPath && (flags & 8);
-    const NSUInteger dirCorrectionBufferBBytes = dirTailPath && (flags & 16) ? grainLayerBytes : bufferBytes;
+    const bool dirTailMpsPath = dirTailPath && !(flags & 16);
     const bool grainLayerBlurPath = flags & 32, grainMicroBlurPath = flags & 64;
     const bool grainFinalBlurPath = flags & 128, grainControlsPath = flags & 256;
     const bool productionGrainPath = flags & 512, grainSynthesisPath = !productionGrainPath;
@@ -69,6 +77,9 @@ int main() {
       auto impl_ = &pool;
       photo_film::scratchSaved = 0;
       // ALLOCATIONS
+      assert(grainPlanes == (productionGrainPath ? planes : 12u));
+      assert(grainLayerBytes == NSUInteger(width) * height * grainPlanes * sizeof(float));
+      assert(dirCorrectionBufferBBytes == bufferBytes * (dirTailPath && !dirTailMpsPath ? 3 : 1));
       if (!protect) baseline = pool.bytes;
       assert(pool.bytes + photo_film::scratchSaved == baseline);
       assert((photo_film::scratchSaved > 0) == (protect && directDirBaselinePath && productionGrainPath));
@@ -78,6 +89,7 @@ int main() {
         for (int id : ids) if (id) assert(live.insert(id).second);
       };
       assert(pool.sizes[dirCorrectionBufferB] >= (dirBlurPath ? dirCorrectionBufferBBytes : 0));
+      assert(pool.sizes[dirCorrectionBufferC] >= (dirTailPath ? bufferBytes : 0));
       assert(pool.sizes[grainLayerBufferA] >= grainLayerBytes);
       assert(pool.sizes[grainLayerBufferB] >= (grainLayerBlurPath ? grainLayerBytes : 0));
       assert(grainMicroBufferA && grainDensityBufferA);
@@ -95,6 +107,10 @@ int main() {
     }
   }
 }
+
+int main() {
+  for (uint32_t planes : {3u, 9u, 12u}) check(planes);
+}
 """
 
 
@@ -105,4 +121,4 @@ if __name__ == "__main__":
         probe.write_text(PROBE.replace("// ALLOCATIONS", allocation_code(renderer(folder))))
         subprocess.run(["c++", "-std=c++17", str(probe), "-o", str(folder / "plan")], check=True)
         subprocess.run([str(folder / "plan")], check=True)
-    print("PASS Metal scratch sizes, lifetime separation and saved bytes for 1024 paired configurations")
+    print("PASS Metal scratch sizes, lifetimes and savings for 3, 9 and 12 planes (3072 paired checks)")

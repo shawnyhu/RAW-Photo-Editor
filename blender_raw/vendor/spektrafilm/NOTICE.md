@@ -5,6 +5,7 @@ to contiguous FP32 planes, one per active channel and emulsion layer.
 `metal-grain.patch` contains the corresponding host and kernel changes.
 `metal_pipelines.py` also marks completed portrait scratch resources
 discardable after GPU synchronization and exposes command timings to tests.
+The scratch counter reports only the shared portion of reused buffers.
 Rebuild with `build_macos.py` and keep the Metal source and library together.
 
 Earlier on 2026-12-29 RAW Photo Editor modified the Apple Silicon bridge and
