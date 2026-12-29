@@ -30,9 +30,9 @@ _handle = None
 _watch = None
 _waiting = None
 
-# On Sequoia, a warm, full-size compositor can report completion while
+# On macOS 15 and 26 a full-size revisit can report completion while
 # Blender's shared Viewer still holds the preceding scene's pixels.
-_SEQUOIA = sys.platform == 'darwin' and os.uname().release.split('.')[0] == '24'
+_MAC_LARGE_REVISIT = sys.platform == 'darwin' and os.uname().release.split('.')[0] in {'24', '25'}
 
 
 @dataclass
@@ -266,7 +266,7 @@ def show(context, photo, request):
             return
         _entries.move_to_end(scene.session_uid)
         large = item.view.image_width * item.view.image_height > 12_000_000
-        if large and _SEQUOIA:
+        if large and _MAC_LARGE_REVISIT:
             _refresh_large(scene, request)
         # A busy software compositor can take several seconds even for a
         # small image. The matching composite, edits or a new selection

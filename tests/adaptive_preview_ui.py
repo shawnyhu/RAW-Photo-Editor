@@ -233,9 +233,15 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None):
     aligned = False
     busy_ticks = mismatches = 0
     last_pixel = None
-    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 1200 if large else 480
+    timeout = 100 if pinned_rapid and stage.startswith('pinned 2 ') else 240 if large else 480
+    last_diagnostic = -10.0
     while monotonic() - start < timeout:
         yield
+        if large and monotonic() - start > last_diagnostic + 15:
+            last_diagnostic = monotonic() - start
+            print('LARGE_STATE', stage, round(last_diagnostic, 2), 'busy_ticks', busy_ticks,
+                  'mismatches', mismatches, 'last_pixel', last_pixel, 'first', first,
+                  'aligned', aligned, 'fit', bool(edited_preview._fit_requests), flush=True)
         if pinned_rapid and focus is not None:
             assert bpy.context.window_manager.windows[0].scene == photo.scene, stage
         assert not photo.error, photo.error

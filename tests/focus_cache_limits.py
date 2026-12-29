@@ -31,8 +31,44 @@ def check_large_refresh():
     print('PASS large Viewer refresh waits for idle and skips disabled groups')
 
 
+def check_large_revisit():
+    scene = Obj(session_uid=7)
+    window = Obj(scene=scene)
+    context = Obj(window=window, area=Mock(), space_data=Obj(),
+                  window_manager=Obj(blender_raw_keep_focus=True, windows=[window]))
+    photo = Obj(status='Ready')
+    request = Obj(matches=lambda w: w == window, decode_key='',
+                  focus=Obj(matches=lambda c: c == context))
+    with (patch.object(cache, '_display', return_value=True),
+          patch.object(cache, '_controls', return_value=()),
+          patch.object(cache.focus_stamp, 'stamp', return_value=('current',)),
+          patch.object(cache, '_refresh_large') as refresh):
+        for guarded, size, saved, expected in (
+                (True, (6048, 4032), 'current', True),
+                (False, (6048, 4032), 'current', False),
+                (True, (4000, 3000), 'current', False),
+                (True, (6048, 4032), 'stale', False),
+                (True, (6048, 4032), None, False)):
+            cache.clear()
+            refresh.reset_mock()
+            request.focus.size = size
+            if saved:
+                view = Obj(size=size, image_width=size[0], image_height=size[1])
+                cache._entries[scene.session_uid] = Obj(view=view, stamp=(saved,))
+            with patch.object(cache, '_MAC_LARGE_REVISIT', guarded):
+                cache.show(context, photo, request)
+            assert bool(cache._overlay) == (saved == 'current')
+            if expected:
+                refresh.assert_called_once_with(scene, request)
+            else:
+                refresh.assert_not_called()
+    cache.clear()
+    print('PASS large Viewer refresh only on supported systems and validated warm crops above 12 MP')
+
+
 def check():
     check_large_refresh()
+    check_large_revisit()
     viewer = Obj(size=(128, 96))
     area = Obj(spaces=Obj(active=Obj(image=viewer)))
     manager = Obj(blender_raw_keep_focus=True, windows=[object()])
