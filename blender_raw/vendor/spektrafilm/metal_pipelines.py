@@ -100,6 +100,50 @@ def reuse_dir_scratch(body):
     return body
 
 
+def group_portrait_passes(body):
+    """Submit adjacent Metal kernels together up to a resource lifetime boundary."""
+    def change(before, after):
+        nonlocal body
+        if body.count(before) != 1:
+            raise ValueError("Unexpected Metal synchronization point: " + before)
+        body = body.replace(before, after)
+
+    # Only defer dispatches that are strictly interior to a stage. All
+    # operations that can end a render or retire scratch still commit and
+    # synchronously finish. Unknown kernels keep the per-pass barrier.
+    change('double splitCommandMs = 0.0;', '''double splitCommandMs = 0.0;
+    const bool groupPortrait = portrait && reuseDir && pixels <= 16000000 &&
+      useSplitPassTiming && impl_->passTimingMode == "off" && directFinalEncodePath &&
+      !printDiffusionPath && (!dirTailPath || dirTailMpsPath);
+    bool pendingPortrait = false;''')
+    change('if (!useSplitPassTiming || encodeFailed) {', '''if (groupPortrait && !encodeFailed && passIndex < impl_->diagnostics.passes.size()) {
+        const auto &name = impl_->diagnostics.passes[passIndex].name;
+        // End at DIR blur Y, DIR redevelopment, Production layers, layer
+        // blur Y, grain resolve, density blur Y and the final color pass.
+        pendingPortrait = name == "spektrafilm_frame_constants" ||
+          name == "spektrafilm_filtered_enlarger_response" ||
+          name == "spektrafilm_dir_baseline" || name == "spektrafilm_dir_blur_x" ||
+          name == "spektrafilm_buffer_to_texture" || name == "spektrafilm_dir_tail_mps_accumulate" ||
+          name == "spektrafilm_grain_layer_blur_x" || name == "spektrafilm_grain_microstructure_source" ||
+          name == "spektrafilm_grain_micro_blur_x" || name == "spektrafilm_grain_micro_blur_y" ||
+          name == "spektrafilm_grain_density_blur_x" || name == "spektrafilm_grain_apply_controls";
+        if (pendingPortrait) return;
+      }
+      if (!useSplitPassTiming || encodeFailed) {''')
+    # MPS uses its own encoder. Continue encoding it in order, on the
+    # same command buffer, exactly as on the ordinary non-split path.
+    change('if (useSplitPassTiming) {\n              [commandBuffer commit];',
+           'if (useSplitPassTiming && !groupPortrait) {\n              [commandBuffer commit];')
+    # Guard the final boundary even if a future render path ends earlier.
+    end = '    if (useSplitPassTiming) {\n      if (encoder) {'
+    change(end, '''    if (pendingPortrait) {
+      finishSplitTimedPass(impl_->diagnostics.passes.size(), PerfClock::now());
+      if (encodeFailed) return false;
+    }
+''' + end)
+    return body.replace('[commandBuffer commit];', '++photo_film::submits; [commandBuffer commit];')
+
+
 def memory_guard(source, body):
     """Scope Metal residency limits to one synchronous render under the render mutex."""
     member = '  bool preferPrivateScratch = true;'
@@ -119,7 +163,7 @@ def memory_guard(source, body):
               error.code == MTLCommandBufferErrorOutOfMemory) exhausted = true;''')
     # A failed split dispatch must not leave a closed encoder bound.
     body = body.replace(split, split.replace('      [commandBuffer', '      encoder = nil;\n      [commandBuffer'))
-    body = reuse_dir_scratch(body)
+    body = group_portrait_passes(reuse_dir_scratch(body))
     body = '''
     // The MPS cache indexes rounded sigma but constructs a blur from its
     // exact value. Never inherit a different frame size's approximation.
@@ -135,6 +179,7 @@ def memory_guard(source, body):
     const uint64_t footprint = portrait && budget ? photo_film::processFootprint() : 0;
     return impl_->memoryPolicy.run(pixels, budget, external, impl_->preferPrivateScratch,
       impl_->lastError, [&](bool protect, bool &exhausted) -> bool {
+      photo_film::submits = 0;
       photo_film::scratchSaved = 0;
       photo_film::scratchAllocated = 0;''' + body + '''
       }, [&]() { impl_->releaseTransientResources(); }, footprint);'''
@@ -190,9 +235,10 @@ def transform(source):
     return '''#include <stdexcept>
 #include "metal_memory.hpp"
 namespace photo_film {
-  static thread_local uint64_t scratchSaved = 0, scratchAllocated = 0;
+  static thread_local uint64_t scratchSaved = 0, scratchAllocated = 0, submits = 0;
   static thread_local double commandMs = 0, gpuMs = 0, setupMs = 0;
 }
+extern "C" uint64_t photo_film_last_submits() { return photo_film::submits; }
 extern "C" double photo_film_last_command_ms() { return photo_film::commandMs; }
 extern "C" double photo_film_last_gpu_ms() { return photo_film::gpuMs; }
 extern "C" double photo_film_last_setup_ms() { return photo_film::setupMs; }
