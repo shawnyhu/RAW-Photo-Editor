@@ -3,7 +3,9 @@
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 from unittest.mock import patch
 
 import bpy
@@ -25,6 +27,25 @@ def write(path, pixels):
 def check(folder):
     source, scan = folder / 'input.exr', folder / 'scan.exr'
     rgb = np.random.default_rng(427).uniform(-.02, 1.3, size=(131, 193, 3)).astype('f')
+    # Verify both native one-shot APIs with nontrivial float data. A provider
+    # failure, even after initialization, must give the same cache key.
+    digest = sha256(rgb).hexdigest()
+    if sys.platform in {'win32', 'darwin'}:
+        native = film_reuse._system_sha256()
+        assert native(rgb.ctypes.data, rgb.nbytes).hex() == digest
+    for fallback in (None, lambda data, size: None):
+        with patch.object(film_reuse, '_pixel_provider', return_value=fallback):
+            assert film_reuse._pixel_digest(rgb) == digest
+    assert film_reuse._pixel_digest(rgb) == digest
+    # One buffer at the same size as the Viewer test, outside the render timing.
+    frame = np.full((2400, 3600, 4), .42, dtype='f')
+    started = monotonic()
+    expected = sha256(frame).hexdigest()
+    reference_s = monotonic() - started
+    stats = {}
+    assert film_reuse._pixel_digest(frame, stats) == expected
+    print('PERF_DIGEST', frame.nbytes, sha256.__module__, reference_s, stats)
+    del frame
     write(source, rgb)
     tree = bpy.data.node_groups.new('Verified Film', 'CompositorNodeTree')
     node = tree.nodes.new(film_node.FILM_TYPE)
