@@ -4,7 +4,7 @@
 
 - Keep a Film renderer and its GPU resources ready between eligible previews. Release it for export, memory pressure and idle timeouts.
 - Prioritize the visible region when zooming to 1:1 during a full scan. Only a matching, production-quality tile can cover the viewport while the full Viewer finishes.
-- Transfer eligible opaque Film previews as full-precision RGB strips and restore opaque alpha for reuse. Transparent images keep their RGBA path. Eligible thumbnail updates can reuse the verified Fit result without copying the native Viewer.
+- Transfer eligible opaque Film previews as full-precision RGB strips and restore opaque alpha for reuse. Transparent images keep their RGBA path. The uncompressed cache allowance is 2 GiB per session and turns off when packing caches. Eligible thumbnail updates can reuse the verified Fit result without copying the native Viewer.
 
 ## 1.5.1-beta.10 — 2026-12-29
 

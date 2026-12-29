@@ -376,6 +376,25 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 - `portrait_mask_export.py` 将双轴滑动平均与原版转置实现逐位对照，并检查真实双人人像的面部几何和蒙版。不要更改双精度累加的次序或中间浮点舍入。
 - 当前最终包可用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.10.zip --platform Windows` 核对 41 条 Windows 记录与同版 Spektrafilm 原生资源。省略平台参数会同时要求 macOS 26 的同包数据，当前应报告缺失。Mac 中间构建在另一份 CSV，不能用于最终包验收。
 
+#### 渲染中放大、设备复用与整帧传输（1.5.1-beta.11）
+
+用两个独立的 Blender 配置安装 beta.10 和 beta.11，在同一台机器按旧、新和新、旧两个顺序运行六节点测试。下列窗口测试各自使用新的标志文件。用同一份测试脚本测两版。Windows 托管机用 OpenGL 显示界面、Mesa 软件 Vulkan 执行 Film，Apple Silicon 使用 Metal。性能数据只能在同一环境内配对。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_transport.py
+blender -b --offline-mode --python-exit-code 1 -P tests/viewport_queue.py
+blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/stages.txt --six-stages
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/zoom.txt --zoom-in-flight
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/switch.txt --during-film
+```
+
+- `PERF_READER` 是相对选片时间的原尺寸解码启动点。`PERF_PASS` 分开记录进程内部的输入、签名、Film、写入与校验耗时。`created` 和 `reused` 是同一会话累计值。它们只能证明设备会话复用，无法证明整条 Blender 合成链无 CPU 传输。
+- `--six-stages` 在 Fit 和原尺寸计时结束后输出两个 `PERF_FRAME`。逐项核对整个 Film 图像和 Viewer 的 float32 RGBA 摘要。不要跨驱动要求同一摘要。原尺寸 EXR 的 `file_bytes` 是文件实际大小，和减少的未压缩通道字节数分开统计。
+- `--zoom-in-flight` 在原尺寸 Film 开始后放大并平移，从帧缓冲读取目标位置 48×4 像素的两像素线对。如果 POST_PIXEL 只能看到覆盖层，在合成完成的原尺寸 Viewer 中读取同一目标位置的 48 个像素。首个清晰区域相对放大指令的耗时见 `PERF_ZOOM`。记录来源 `tile`、`viewer` 或 `viewer_pixels`。最后一种只代表 Viewer 像素可用，不能当作屏幕呈现时间。等到原尺寸画面接管，检查 `PERF_HANDOFF` 的中心偏移小于 3 像素、图块已退出，再用下键切图。另用 `--during-film` 在全图计算期间立即切图，核对是否仍在渲染、下一张 Fit 和心跳间隔。区分按键响应和可看见的清晰画面。
+- 单独做 `--pan-grain --hold-full` 和 `--pinned-rapid` 时，测试在第一张缩略图稳定前暂停自动升档，随后恢复调度再手动放大。前者还故意延迟全图绑定，用于检查图块，不用于首屏或原尺寸计时。其余三种窗口性能测试不使用这些限制。
+- `film_transport.py` 还检查 HDR、负值、行序、不透明通道还原、半透明回退、空间不足、项目打包、文件映射失败和未标记 RGB 文件拒用。保留 beta.10 的导出复用与改参对照。用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.11.zip` 校验 Windows、macOS 26 与 macOS 15。另加 `--platform macOS-15` 可以单独核对 macOS 15。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。
