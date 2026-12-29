@@ -207,7 +207,7 @@ def export(folder, photo, index, batch):
             native['metal_mode'] = mode() if mode else None
             if trace:
                 import ctypes as ct
-                for key in ('scratch_saved_bytes', 'scratch_allocated_bytes'):
+                for key in ('scratch_saved_bytes', 'scratch_allocated_bytes', 'submits'):
                     getter = getattr(engine._library(), 'photo_film_last_' + key, None)
                     if getter:
                         getter.restype = ct.c_uint64
