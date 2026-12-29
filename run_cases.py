@@ -33,7 +33,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     marker=out/(label+'.json')
     if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned-follow'] if tag=='-follow' else ['--pinned-large'] if tag.startswith('-large') else ['--pinned-sequence'] if tag=='-sequence' else ['--pinned-reuse'] if tag.startswith('-reuse') else ['--pinned-rapid'] if tag=='-burst' else ['--pinned-paint'] if tag in ('-guards','-history') or 'paint' in tag else ['--pinned'] if 'pinned' in tag else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan','-grainjpeg')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
     if test=='adaptive_preview_ui' and tag not in ('-burst','-guards','-history'):
-        stages={'-jpeg-reuse':['--reuse-export'],'-raw-reuse':['--reuse-export','--raw-dng'],'-pan-check':['--pan-grain','--hold-full'],'-live':['--during-film'],'-large':['--large-fit'],'-base':['--six-stages'],'-look':['--auto-look'],'-new':['--six-stages'],'-nofilm':['--six-stages','--omit-film'],'-nograin':['--six-stages','--omit-grain'],'-edit':['--edit-look'],'-oldedit':['--edit-look'],'-dng':['--six-stages','--raw-dng']}
+        stages={'-jpeg-reuse':['--reuse-edits'],'-raw-reuse':['--reuse-export','--raw-dng'],'-pan-check':['--pan-grain','--hold-full'],'-live':['--during-film'],'-large':['--large-fit'],'-base':['--six-stages'],'-look':['--auto-look'],'-new':['--six-stages'],'-nofilm':['--six-stages','--omit-film'],'-nograin':['--six-stages','--omit-grain'],'-edit':['--edit-look'],'-oldedit':['--edit-look'],'-dng':['--six-stages','--raw-dng']}
         cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),*stages[tag]]
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
@@ -107,7 +107,8 @@ if suite in ('mac-all','win-reuse'):
     for tag in ('-jpeg-reuse','-raw-reuse'):
         log=run('adaptive_preview_ui',new,tag,ui=True)
         stamps=[l.split() for l in log.splitlines() if l.startswith('SCAN_EXPORT ')]
-        if len(stamps)!=2 or [z[2] for z in stamps]!=['True','False'] or stamps[0][-1]!=stamps[1][-1]:
+        flags=['True','False'] if tag=='-raw-reuse' else ['True','False','True','False','False','False']
+        if [z[2] for z in stamps]!=flags or any(a[-1]!=b[-1] for a,b in zip(stamps[::2],stamps[1::2])) or len({z[-1] for z in stamps})!=len(flags)//2:
             failures.append(tag)
 if suite in ('mac-all','win-tests'):
     for case in ['film_reuse','portrait_mask_export --installed','retouch_ai --installed','film_preview_session','adaptive_preview --installed','film_scope','retouch_prune --installed','levels_reductions --installed','auto_level --installed','auto_level_black_floor --installed','film_bake_fast','film_parallel_preview --installed --real-film','film_interactive --real-film','native_scene_pipeline --installed --real-film','interactive_workers','export_buffer_cleanup','staged_detail','focus_handoff','film_preview_exr','fit_cache','viewer_resolution','native_install_smoke --require-gpu']:

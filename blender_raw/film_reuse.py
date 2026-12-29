@@ -31,7 +31,7 @@ _MISS = (AttributeError, KeyError, MemoryError, OSError, OverflowError, RuntimeE
 
 
 def _system_sha256():
-    """Use the OS one-shot SHA-256 on Blender builds without OpenSSL."""
+    """Use the platform one-shot SHA-256 directly on the native buffer."""
     ptr, count = ct.c_void_p, ct.c_uint32
     if sys.platform == 'win32':
         bcrypt = ct.WinDLL('bcrypt.dll', winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
@@ -72,11 +72,11 @@ def _system_sha256():
 
 @lru_cache(maxsize=1)
 def _pixel_provider():
-    if sha256.__module__ != '_hashlib':
-        try:
-            return _system_sha256()
-        except (AttributeError, OSError, ct.ArgumentError):
-            pass
+    # Blender can ship OpenSSL without optimized code for this CPU.
+    try:
+        return _system_sha256()
+    except (AttributeError, OSError, ct.ArgumentError):
+        return None
 
 
 def _pixel_digest(pixels, timings=None):
