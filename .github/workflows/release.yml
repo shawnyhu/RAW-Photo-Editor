@@ -1,4 +1,4 @@
-name: Verify actual cross-photo adaptation and measure EXR bindings
+name: Isolate the cold detail decision under the same macOS 15 installation
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,12 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: learn-mac26
           - os: macos-15
-            suite: learn-mac15
-          - os: windows-2025
-            suite: learn-win
+            suite: control-15
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

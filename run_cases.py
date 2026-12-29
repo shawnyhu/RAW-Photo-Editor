@@ -22,6 +22,8 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if win:cmd+=['--gpu-backend','opengl']
     if ui:cmd+=['--enable-event-simulate','--window-geometry','30','30','1200','850']
     cmd+=['--offline-mode','--python-exit-code','1']
+    if tag.startswith('-allow'):
+        cmd+=['-P','tests/allow_cold_detail.py']
     if tag=='-large':cmd+=['-P','tests/fit_large_ui.py']
     if tag in ('-look','-large'):cmd+=['-P','tests/fit_revisit_ui.py']
     if tag=='-guards':cmd+=['-P','tests/focus_cache_guards.py']
@@ -34,7 +36,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned-follow'] if tag=='-follow' else ['--pinned-large'] if tag.startswith('-large') else ['--pinned-sequence'] if tag=='-sequence' else ['--pinned-reuse'] if tag.startswith('-reuse') else ['--pinned-rapid'] if tag=='-burst' else ['--pinned-paint'] if tag in ('-guards','-history') or 'paint' in tag else ['--pinned'] if 'pinned' in tag else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan','-grainjpeg')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
     if test=='adaptive_preview_ui' and tag not in ('-burst','-guards','-history'):
         stages={'-learn':['--learn-scan'],'-zoom-old2':['--zoom-in-flight'],'-zoom-new2':['--zoom-in-flight'],'-live-old2':['--during-film'],'-live-new2':['--during-film'],'-zoom-old':['--zoom-in-flight'],'-zoom-new':['--zoom-in-flight'],'-live-old':['--during-film'],'-base_2':['--six-stages'],'-new_2':['--six-stages'],'-jpeg-reuse':['--reuse-edits'],'-raw-reuse':['--reuse-export','--raw-dng'],'-pan-check':['--pan-grain','--hold-full'],'-live':['--during-film'],'-large':['--large-fit'],'-base':['--six-stages'],'-look':['--auto-look'],'-new':['--six-stages'],'-nofilm':['--six-stages','--omit-film'],'-nograin':['--six-stages','--omit-grain'],'-edit':['--edit-look'],'-oldedit':['--edit-look'],'-dng':['--six-stages','--raw-dng']}
-        cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),*stages[tag]]
+        cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),'--zoom-in-flight']
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -77,8 +79,8 @@ subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','e
 
 
 
-for profile, tag in [(previous, '-old'), (new,'-new'), (new,'-new2'), (previous,'-old2')]:
-    run('preview_binding_benchmark',profile,tag)
-run('adaptive_preview_ui',new,'-learn',ui=True)
+
+for tag in ('-allow1','-auto1','-auto2','-allow2','-auto3','-allow3','-allow4','-auto4'):
+    run('adaptive_preview_ui',new,tag,ui=True)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
