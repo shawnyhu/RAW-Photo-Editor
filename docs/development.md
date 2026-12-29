@@ -356,6 +356,26 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 
 归档后运行 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.9.zip`，校验安装包摘要、同机配对、分段时间、直方图数据上限、成片和中间浮点摘要。
 
+#### 原尺寸 Film 复用与视口调度（1.5.1-beta.10）
+
+先复跑上一节的四组六节点导出和 `--six-stages`。两版的前四卡直通时都应跳过中间捕获。再对新包运行下列测试，每次使用新的标志文件。把 `--raw-dng` 去掉可以验证 JPEG。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_reuse.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_interactive.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/portrait_mask_export.py -- --installed
+blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/new-reuse.txt --reuse-export --raw-dng
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/new-edits.txt --reuse-edits
+```
+
+- `--reuse-export` 在 2304×1536 原尺寸处理完成后启动两个独立的导出进程，第一次允许复用，第二次强制移除候选。两行 `SCAN_EXPORT` 的命中标志依次为 True 和 False，SHA-256 必须相同。记录的是解码后的 32 位浮点 RGBA 和含启动、保存项目快照的整次导出耗时。该指标与 `jpeg_workflow_render.py` 在后台工作函数内的耗时口径不同。
+- `--reuse-edits` 在此基础上改用手动黑白点再导出一对。Film 仍可命中，结果必须反映新电平。随后暂停实况，增加 1/3 EV，故意给第五次导出提供旧凭据。新输入必须拒绝旧扫描，并与第六次无候选对照逐位相同。
+- `film_reuse.py` 另外验证单个 float32 像素变化、帧、设备标识、透明输入、草稿、损坏或删除的文件和历史回退。`film_interactive.py` 验证同一请求再次入队时仅合并已经成功验证的结果。`staged_detail.py` 模拟即时缩放值与实际画幅更新不同步，检查未重绘时不会发出旧中心图块。窗口回归另用 `--pan-grain --hold-full` 检查返回时纹理身份。
+- `PERF_DIGEST` 在同一个 3600×2400 连续 RGBA 数组上比较 Blender 的 Python 默认实现与当前实现。两者必须得到完全相同的 SHA-256。窗口的 `identify_s` 包含设备、资源和像素校验，`hash_s` 是其中仅针对像素的时间。
+- `portrait_mask_export.py` 将双轴滑动平均与原版转置实现逐位对照，并检查真实双人人像的面部几何和蒙版。不要更改双精度累加的次序或中间浮点舍入。
+- 当前最终包可用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.10.zip --platform Windows` 核对 41 条 Windows 记录与同版 Spektrafilm 原生资源。省略平台参数会同时要求 macOS 26 的同包数据，当前应报告缺失。Mac 中间构建在另一份 CSV，不能用于最终包验收。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

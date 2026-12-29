@@ -146,7 +146,9 @@ Choose **Custom Compositor** for masks, blends and additional image inputs. It p
 
 Right-click a source thumbnail and choose **Copy Adjustments**. Select the destination photos and choose **Paste Adjustments**. Each destination keeps its own original, even across file formats. One Undo restores the batch. To reconnect a missing file, select a single linked photo, right-click it and choose **Locate Original**.
 
-The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export workers read full-resolution originals independently of preview caches. To preserve transparency, choose a format that supports alpha and select **RGBA**.
+The export dialog applies its format, quality and channel settings to the selection. **Follow Scene** uses each photo’s view settings. Export uses the full-resolution development and the enabled render stack. To preserve transparency, choose a format that supports alpha and select **RGBA**.
+
+If a full-size Film scan has finished, the standard workflow can use it again during export in the same session. The exporter verifies the input pixels, settings and scan file first. You can still change Auto Level, the output format or the color transform after Film. The exporter applies those settings to the linear result. You can export immediately at any zoom. If the scan is missing or no longer matches, Film runs automatically. Drafts, detail tiles and screen captures are excluded.
 
 During a background export you can continue editing and switching photos. The export uses the settings captured when you started it. **Cancel Export** requests a stop and returns control to you. While **Cancelling export** is visible, the editor is waiting for the worker to release its files. Completed outputs stay on disk.
 
