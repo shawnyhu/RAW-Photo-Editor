@@ -149,7 +149,8 @@ def preview(folder):
         np.save(first / '1.npy', pixels)
         cache.process.poll.return_value = 0
         assert cache.tick() and not first.exists() and launch.call_count == 2
-        assert launch.call_args.args[0]['items'] == [{'source': c.filepath}]
+        # macOS temporary directories may start under /var, a symlink to /private/var.
+        assert launch.call_args.args[0]['items'] == [{'source': str(Path(c.filepath).resolve())}]
         np.testing.assert_array_equal(cache.frames[b.uid], pixels)
         second = Path(cache.scratch.name)
         np.save(second / '0.npy', pixels)
