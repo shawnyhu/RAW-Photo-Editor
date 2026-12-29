@@ -1803,3 +1803,40 @@ beta.4 将原有 macOS 15 原生 Viewer 刷新扩展到 macOS 26。只在锁定�
 进程、安装包与上下文检查见[进程数据](benchmarks/1.5.1-beta.4-checks.csv)，同机逐帧结果见[六节点数据](benchmarks/1.5.1-beta.4-renders.csv)，各配方的原生浮点摘要见[颗粒数据](benchmarks/1.5.1-beta.4-grain.csv)。使用 `python3 tests/portrait_records.py dist/raw_photo_editor-1.5.1-beta.4.zip` 离线复核。每行以 GitHub Actions 作业 ID 标识机器，跨作业不做像素相等或绝对速度断言。部分 Apple Silicon 队列因没有空闲测试机而取消，未启动的进程不计入结果。重排作业时 GitHub 会复制其他已完成作业的日志，重复的日志只统计一次。
 
 `tests/metal_grain_parity.py` 使用非整齐尺寸、胶片切换与重复访问，覆盖 Eterna 250、Eterna 500、Portra 400 和 Acros，包含四层、关闭子层、模糊开关、强度与饱和度、Preview 和 Synthesis 路径。对照均保持原生 RGBA 四个浮点通道一致。六节点导出的 Film 浮点数据、JPEG 解码像素及人像蒙版均与同机的 1.5.0 按样片逐张相符，没有中间 EXR 残留。没有通过降低分辨率、精度、颗粒采样或跳过 Retouch 来换取速度。以上结论限于所测设置。
+
+## 2026-12-29 · 1.5.1-beta.5 快速选片和筛选范围
+
+### 选片与精修分开
+
+上一版已经能用方向键在 Viewer 中查看上一张和下一张照片，并锁定 1:1 对焦点。每次切换都需要激活照片场景。看连拍的表情、构图和闭眼情况时，用户通常只打算精修其中几张。
+
+本轮参考了 [Capture One 的选片模式](https://support.captureone.com/hc/en-us/articles/7185822431645-Culling-images)和[固定参照图](https://support.captureone.com/hc/en-us/articles/360002481017-Compare-Variant-Pro-Studio)、[Lightroom Classic 的打分与前进快捷键](https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/flag-label-rate-photos.html)以及 [digiKam 的并排比较](https://docs.digikam.org/en/light_table/lighttable_advanced.html)。[darktable 社区问题 20939](https://github.com/darktable-org/darktable/issues/20939)记录了打分后照片不再满足筛选条件，浏览位置随之跳回开头的情况。该反馈用来设计复现用例。上述资料涉及操作设计，不提供与本插件同机同图的速度结论。
+
+- `quick_cull.py` 固定开始时的筛选顺序，按照片 UID 和原片路径检查身份。评分、标记和本轮撤销都在内存里完成。提交前先检查所有目标，避免另一窗口修改相同的照片后只写入一半。比较模式只给候选片打分。新候选尚未显示时不接受评分，防止快速连续输入给下一张误打分。
+- `cull_draw.py` 在当前 Viewer 里绘制预览。固定参照后按住任一画面可按相对坐标同时放大两张照片。它不校正两张间的主体移动。顶部提示隐藏了编辑效果。窄窗口可能看不到 Viewer 标题栏末尾的按钮，所以在图库导入、导出旁也提供入口。
+- `cull_preview.py`、`worker.py` 和 `raw_backend.py` 只在本轮保留最多五份 1600 像素长边的 RGB8 数据，当前显示最多两份预览纹理。原片链接或已展开的嵌入原片可直接读。没有嵌入预览的 RAW 不为选片解码传感器，优先回退到未编辑的图库缩略图。预览请求与导出分离。突然跳过一组照片时，丢弃过时任务，回收在后续定时器完成。读取结果时、切换时和标记前检查路径、大小和修改时间。工作区不会持续监控外部文件。
+- `gallery.py` 的筛选面板显示可见总数及隐藏的已选数量。**Select Only Visible** 替换选择，零匹配时保留原选择。**Clear Filters** 保留选择和编辑状态。**Select Picks** 只选本轮范围内的全部已标记照片，其中包括本来已标记的照片。如果提交后有入选照片被条件隐藏，提示具体数量。原有图库批量评分操作和 Viewer 方向键行为保留。
+
+### 验证范围
+
+在 Linux 上用 Blender 5.3.0 的开发配置、软件 OpenGL 和虚拟显示器检查窗口绘制、导航和键盘输入。开发配置只用于本地验证。首次混合序列的 Linux 配置缺少 rawpy 和 pyexiv2，前 20 张 JPEG 通过，最后的 ARW 没有大预览。补齐测试配置的 rawpy 0.28.0 和 pyexiv2 2.16.1 后，连续查看并标记 20 张构图不同的测试 JPEG 和 1 张实机 Sony HQ ARW，逐张核对当前候选、预览内容或尺寸、缓存上限和最终标记。ARW 预览为 1600 × 1069，整个选片过程中 `jobs.open_preview` 调用 0 次，图库原选择和当前场景保持不变。私人原片未进入仓库、安装包或云端测试。
+
+`tests/quick_cull_ui.py` 使用 NASA 公开人像检查连续按键、自动前进与 Shift 覆盖、并排比较和交换、按住放大、本轮撤销与重做、取消确认、提交、选择入选照片、仅打开最终候选和 Blender 整轮撤销。另见 `tests/quick_cull_state.py`、`tests/gallery_filter_scope.py`、`tests/cull_decode.py` 和 `tests/viewer_navigation_ui.py`。正常工作流和局部 1:1 预览仍按原来的逻辑工作。预览长边上限、相机 JPEG 画面和显示变换均限制了可判断的细节，最终对焦和颜色需要在显影后检查。
+
+### 同包验收与复查
+
+安装包 `raw_photo_editor-1.5.1-beta.5.zip` 的 SHA-256 为 `66cbe81d85121d007790bdbc3ee84a8e3a345dd6e762359a4c00aa6febdfa441`。GitHub Actions 在 Ubuntu 上重建并对照安装包摘要，分别用新的 Blender 用户目录安装候选版与公开 1.5.0。两个版本在每台测试机上分别导出 3072 × 2048 的带 ICC 人像 JPEG 和生成的 Bayer DNG 人像图卡。两种输入都经过 Raw Reader、Raw Developer、Retouch、Transform、Film Simulation 和 Auto Level，启用 Fujifilm Eterna 250 的 Production 颗粒。比较同机的人像蒙版、胶片阶段 RGBA 浮点像素和最终 JPEG 解码像素摘要。
+
+[首轮验证](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52450835428)的状态测试直接比较了临时文件名字符串。插件会规范化源路径，macOS 临时目录存在符号链接，Windows 也可能使用路径别名。提交 `4dac101` 改用真实路径作为期望值，在 Linux 临时目录使用符号链接复现检查后，以同一安装包启动[跨平台复验](https://github.com/shawnyhu/RAW-Photo-Editor/actions/runs/52451255578)。这次只修改测试，保留了第一轮的记录。
+
+[验证明细](benchmarks/1.5.1-beta.5-validation.csv)中的 `process_s` 包含 Blender 启动和验证，`render_s` 对应实际导出工作进程的计时。固定次序的小样本用于回归检查。Windows 托管机使用 Mesa 软件 Vulkan，Apple Silicon 为托管环境，无法据此判断实体独显、日常打分节奏或与其他应用的速度差距。
+
+复验在 Windows Server 2025 x64、macOS 15.8.3 和 macOS 26.7.3 的 Blender 5.3.1 上各启动 10 个进程，30 个全部通过，Python 上下文警告为 0。首轮 30 个进程中只有三台机器各一次的路径断言失败。两轮共完成 12 组同机对照，三项像素摘要逐组一致。
+
+| 复验环境 | 人像 JPEG，1.5.0 → beta.5（秒） | 人像 DNG，1.5.0 → beta.5（秒） |
+| --- | ---: | ---: |
+| Windows x64，软件 Vulkan | 50.41 → 61.56 | 53.41 → 50.30 |
+| macOS 15，Apple Silicon | 10.53 → 6.45 | 6.89 → 7.45 |
+| macOS 26，Apple Silicon | 11.45 → 7.76 | 7.79 → 7.06 |
+
+其中 Windows 的 JPEG 和 macOS 15 的 DNG 在复验时耗时上升。每种输入各版只测一张，且 1.5.0 先运行，未控制着色器缓存。不能用该表推断平均性能。选片的直接收益是浏览时跳过激活其他照片和请求显影的步骤。

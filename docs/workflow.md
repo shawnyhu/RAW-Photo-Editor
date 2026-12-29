@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.4**.
+This guide covers **RAW Photo Editor 1.5.1-beta.5**.
 
 ## Originals and adjustments
 
@@ -11,6 +11,28 @@ To edit photos in an existing project, choose **Window → Open Photo Workspace*
 Click **Import** in **Photo Gallery**. You can select RAW files, JPEG, PNG, TIFF, BMP and WebP images together. Use **File Format** to filter the gallery by extension. Select a thumbnail to activate that photo’s scene. Every photo starts with **Raw Reader → Raw Developer**. The reader chooses the input processing automatically.
 
 Use **Add Scene Effect** above the stack to add a card. In a narrow panel the button reads **Add Effect**. Click **Compositor** beside it to open or close the selected effect’s node group.
+
+### Quick Cull
+
+For a burst or a portrait session, set any Gallery filters, then choose **Quick Cull** beside Import and Export. You can also search for it over the Viewer with **F3**. Review starts on the open photo if it matches the filters, otherwise on the first match. Your current multi-selection does not restrict the review.
+
+| To do this | Use |
+| --- | --- |
+| Step through the review without opening another scene | **←** or **→** |
+| Flag a keeper or remove the flag | **P** or **U** |
+| Assign stars or clear the rating | **1–5** or **0** |
+| Toggle automatic advance after a mark | **A**. Hold **Shift** while marking to reverse this choice once. |
+| Compare against the current photo | **C** pins the reference on the left. Rate the candidate on the right. **Tab** swaps the two. **C** returns to one photo. |
+| Check an expression | Hold the left mouse button over the face. Both previews zoom 2.5× at the same relative position. Release to fit. |
+| Undo or redo a mark | **Ctrl Z** or **Ctrl Shift Z**. On Mac you can use **Cmd**. |
+
+The list stays in order even if a new rating will hide a photo. Auto Next stops at the last candidate. Only the displayed candidate receives a mark. Hold an arrow to move quickly. Repeated rating keys are ignored until released.
+
+Choose **Done** to apply the marks and keep the original selection. **Edit** or **Enter** applies the marks and opens just the current candidate. **Select Picks** replaces the entire selection with flagged photos from this review, including previously flagged matches. A message reports if a filter now hides any of them. Use Blender Undo to reverse the completed review. **Esc** cancels the review. If any marks changed, press **Esc** again to discard them or click **Go back**.
+
+Quick Cull shows original previews up to 1600 pixels on the long edge. For RAW, these come from the camera and can differ in color or framing from your edits. **Thumbnail** indicates a smaller Gallery preview, including when a packed file has no local copy. If no preview is available, you can still choose **Edit**. Check final color, grain and focus in the regular Viewer at **1:1**.
+
+In Photo Gallery a highlighted filter icon means filters are active. Open **Filter** to see how many photos match and how many selected photos are hidden. **Select Only Visible** selects all matches, including rows outside the viewport, and deselects the rest. With zero matches it leaves the selection unchanged. **Clear Filters** or the **×** next to the filter icon restores all rows while keeping the selection.
 
 ### Viewing and checking focus
 

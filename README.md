@@ -11,6 +11,7 @@ For development on a new machine, start with the [developer handoff / 开发交�
 ## Workflow
 
 - **Import a mixed selection.** [Photo Gallery](docs/workflow.md#originals-and-adjustments) accepts RAW, JPEG, PNG, TIFF, BMP and WebP files in one batch. **Raw Reader → Raw Developer** handles the input automatically. For Sony α7 V Compressed (HQ) ARW files, choose **LibRaw**.
+- **[Choose keepers](docs/workflow.md#quick-cull).** Start **Quick Cull** in Photo Gallery. Pick a shot with **P**, rate it with **0–5**, or press **C** to compare candidates against a pinned reference. **Select Picks** prepares the keepers for batch editing.
 - **[Inspect details](docs/workflow.md#viewing-and-checking-focus).** Point at a detail and press **Z** or double-click to center it at **1:1**. Repeat to fit the photo. With the sampling tool active, press **Left** or **Right** over the Viewer to step through the filtered selection. Enable the pin beside **1:1** to compare the same area across similar shots. Export uses the full development.
 - **Set up a photo in one click.** Choose [Add Scene Effect → Add Photo Workflow](docs/workflow.md#other-effects) to add missing stages and order all six cards on the current photo. Existing settings are preserved.
 - **Meter the scene.** [Smart Exposure](docs/workflow.md#smart-exposure) considers contrast, faces and highlights offline. Use **−1/3**, **0** and **+1/3** under Exposure to fine-tune or reset manual compensation independently.

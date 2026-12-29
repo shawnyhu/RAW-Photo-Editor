@@ -276,6 +276,21 @@ Windows 的 `native_install_smoke.py --require-gpu` 输出 `FILM_DEVICE`。面�
 
 1.5.1-beta.3 修复了颗粒平面比 DIR 缓冲区小时复用量偏高的问题。用 `python3 tests/metal_scratch.py` 验证从实际补丁生成的 3、9、12 平面分配和生存期。用 `python3 tests/portrait_records.py dist/raw_photo_editor-1.5.1-beta.4.zip` 核对安装包 SHA-256、Windows 5.3.0 与 5.3.1 工作线程探针、两平台导出记录与同机像素一致性。该脚本验证已提交的 CSV，不启动 Blender。历史超时保留原始进程结果，区别于最终安装包的验收。macOS 15 与 26 的大图回访共用延迟刷新逻辑。在相同视域、相同参数和没有发生撤销的前提下，复用的选区只用于临时显示。切换结束仍要核对原生 Viewer 的像素。
 
+#### Quick Cull 快速选片（1.5.1-beta.5）
+
+在启用安装包的新配置里测试。窗口脚本的最后一个参数是此前不存在的文件路径，退出后核对文件内容为 `PASS`，同时检查日志和退出码。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/gallery_filter_scope.py
+blender -b --offline-mode --python-exit-code 1 -P tests/quick_cull_state.py
+blender -b --offline-mode --python-exit-code 1 -P tests/cull_decode.py -- --installed
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1320 900 --python-exit-code 1 -P tests/quick_cull_ui.py -- /path/to/fresh-cull.txt
+```
+
+`quick_cull.py` 负责筛选快照和会话内的撤销栈，`cull_draw.py` 只画 Viewer 覆盖层。窗口测试用仓库的 NASA 公开人像生成五张不同构图的 JPEG，检查图库和 Viewer 入口、连续输入、并排查看、临时放大、提交与取消。测试监视 `jobs.open_preview`，在评分和比较时不应调用，按 Enter 后只打开最终候选。最后再检查一次 Blender 全局撤销。另跑 `tests/viewer_navigation_ui.py` 检查普通 Viewer 的方向键。解码测试不含私人原片。
+
+使用 `python3 tests/quick_cull_records.py dist/raw_photo_editor-1.5.1-beta.5.zip` 核对发布候选包与已归档的同机验证摘要。此命令只检查 CSV 和安装包，重新测试请用上面的 Blender 命令。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。
