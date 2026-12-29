@@ -20,6 +20,11 @@ assert library.is_file() and library.stat().st_size > 0, library
 # Local GPU acceptance adds --require-gpu and exercises the real backend separately.
 if '--require-gpu' in sys.argv:
     assert not spektrafilm_engine.backend_error(), spektrafilm_engine.backend_error()
+    if sys.platform == "win32" and hasattr(spektrafilm_engine, "backend_info"):
+        device = spektrafilm_engine.backend_info().vulkan_device
+        assert device, "The native Windows probe should return its selected adapter"
+        assert hasattr(bpy.types, "BR_PT_film_devices")
+        print("FILM_DEVICE Vulkan", device)
 assert not hasattr(bpy.types, 'BlenderPhotoStackTree')
 bpy.context.scene.blender_raw.owner = True
 lib = catalog.library(bpy.context)

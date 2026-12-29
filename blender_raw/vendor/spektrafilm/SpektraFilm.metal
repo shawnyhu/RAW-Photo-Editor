@@ -3085,17 +3085,20 @@ static float spektra_gaussian_weight(float offset, float sigma) {
   return exp(-0.5 * (offset * offset) / max(sigma * sigma, 1.0e-8));
 }
 
+// RPE_PLANAR_PRODUCTION_V1. This is a scratch layout only. Film profile
+// tables and Synthesis targets still use their original twelve-float pitch.
 static float spektra_layer_buffer_sample(
   device const float *buffer,
   uint width,
   uint height,
   int x,
   int y,
-  uint component
+  uint component,
+  uint pitch
 ) {
   const uint sx = spektra_safe_index(x, width);
   const uint sy = spektra_safe_index(y, height);
-  return buffer[(sy * width + sx) * 12u + component];
+  return buffer[(sy * width + sx) * pitch + component];
 }
 
 static float4 spektra_float4_buffer_sample(
@@ -3392,7 +3395,7 @@ static float spektra_grain_synthesis_target_at_um(
   const int2 pixel = spektra_film_um_to_output_pixel(filmUm, params, dims);
   const int x = pixel.x;
   const int y = pixel.y;
-  return max(spektra_layer_buffer_sample(targetDensities, dims.x, dims.y, x, y, component), 0.0);
+  return max(spektra_layer_buffer_sample(targetDensities, dims.x, dims.y, x, y, component, 12u), 0.0);
 }
 
 static float spektra_layer_half_buffer_sample(
@@ -4654,27 +4657,28 @@ static float spektra_layer_gaussian_sample_x_limited(
   uint width,
   uint height,
   uint2 gid,
-  uint component,
+  uint planeOffset,
+  uint pitch,
   float sigma,
   int radiusLimit
 ) {
   const SpektraGaussianBlurInfo info = spektra_make_gaussian_blur_info(sigma, radiusLimit);
   const uint index = gid.y * width + gid.x;
   if (info.active == 0u || info.radius == 0u) {
-    return source[index * 12u + component];
+    return source[index * pitch + planeOffset];
   }
   const int x = int(gid.x);
   const int y = int(gid.y);
   const int radius = int(info.radius);
   const bool interior = x >= radius && x + radius < int(width);
-  float value = source[index * 12u + component];
+  float value = source[index * pitch + planeOffset];
   float weight = info.firstWeight;
   float ratio = info.firstRatio;
   for (int offset = 1; offset <= radius; ++offset) {
     const float samplePair = interior
-      ? source[(index - uint(offset)) * 12u + component] + source[(index + uint(offset)) * 12u + component]
-      : spektra_layer_buffer_sample(source, width, height, x - offset, y, component) +
-        spektra_layer_buffer_sample(source, width, height, x + offset, y, component);
+      ? source[(index - uint(offset)) * pitch + planeOffset] + source[(index + uint(offset)) * pitch + planeOffset]
+      : spektra_layer_buffer_sample(source, width, height, x - offset, y, planeOffset, pitch) +
+        spektra_layer_buffer_sample(source, width, height, x + offset, y, planeOffset, pitch);
     value += weight * samplePair;
     weight *= ratio;
     ratio *= info.ratioStep;
@@ -4687,28 +4691,29 @@ static float spektra_layer_gaussian_sample_y_limited(
   uint width,
   uint height,
   uint2 gid,
-  uint component,
+  uint planeOffset,
+  uint pitch,
   float sigma,
   int radiusLimit
 ) {
   const SpektraGaussianBlurInfo info = spektra_make_gaussian_blur_info(sigma, radiusLimit);
   const uint index = gid.y * width + gid.x;
   if (info.active == 0u || info.radius == 0u) {
-    return source[index * 12u + component];
+    return source[index * pitch + planeOffset];
   }
   const int x = int(gid.x);
   const int y = int(gid.y);
   const int radius = int(info.radius);
   const bool interior = y >= radius && y + radius < int(height);
-  float value = source[index * 12u + component];
+  float value = source[index * pitch + planeOffset];
   float weight = info.firstWeight;
   float ratio = info.firstRatio;
   for (int offset = 1; offset <= radius; ++offset) {
     const uint stride = uint(offset) * width;
     const float samplePair = interior
-      ? source[(index - stride) * 12u + component] + source[(index + stride) * 12u + component]
-      : spektra_layer_buffer_sample(source, width, height, x, y - offset, component) +
-        spektra_layer_buffer_sample(source, width, height, x, y + offset, component);
+      ? source[(index - stride) * pitch + planeOffset] + source[(index + stride) * pitch + planeOffset]
+      : spektra_layer_buffer_sample(source, width, height, x, y - offset, planeOffset, pitch) +
+        spektra_layer_buffer_sample(source, width, height, x, y + offset, planeOffset, pitch);
     value += weight * samplePair;
     weight *= ratio;
     ratio *= info.ratioStep;
@@ -5522,7 +5527,7 @@ kernel void spektrafilm_production_grain_layers(
     logExposure,
     densityCurves
   );
-  layerOut[index * 12u + component] = spektra_production_layer_particle_density(
+  layerOut[component * (dims.x * dims.y) + index] = spektra_production_layer_particle_density(
     filmDensityCmy,
     layer,
     channel,
@@ -5561,7 +5566,7 @@ kernel void spektrafilm_production_grain_layers_from_density(
   const uint frameSeed = params.grainAnimate != 0 ? uint(floor(params.time * 24.0 + 0.5)) : 0u;
   const uint baseSeed = params.grainSeed ^ frameSeed;
   const float2 filmUm = spektra_output_pixel_film_um(gid.xy, params, dims);
-  layerOut[index * 12u + component] = spektra_production_layer_particle_density(
+  layerOut[component * (dims.x * dims.y) + index] = spektra_production_layer_particle_density(
     filmDensity[index].rgb,
     layer,
     channel,
@@ -6529,8 +6534,12 @@ kernel void spektrafilm_grain_layer_blur_x(
   const uint layer = component / 3u;
   const uint channel = component - layer * 3u;
   const uint index = gid.y * dims.x + gid.x;
+  const bool planar = params.grainModel == 1;
+  const uint pitch = planar ? 1u : 12u;
+  const uint planeOffset = planar ? component * (dims.x * dims.y) : component;
+  const uint slot = index * pitch + planeOffset;
   if (params.grainModel == 2 && params.grainSynthesisLayered == 0u && layer > 0u) {
-    layerOut[index * 12u + component] = 0.0;
+    layerOut[slot] = 0.0;
     return;
   }
   device const float *paperBaseDensity = paperScanDensityData + spectralInfo.filmWavelengthCount * 3u;
@@ -6538,12 +6547,12 @@ kernel void spektrafilm_grain_layer_blur_x(
   device const float *filmDensityCurveLayerMaxima = filmDensityCurveLayers + curveInfo.exposureCount * 12u;
   const float sigma = spektra_grain_layer_blur_sigma(layer, channel, params, filmDensityCurveLayerMaxima);
   if (sigma <= 1.0e-4) {
-    layerOut[index * 12u + component] = layerIn[index * 12u + component];
+    layerOut[slot] = layerIn[slot];
     return;
   }
   if (useRecurrence != 0u) {
-    layerOut[index * 12u + component] = spektra_layer_gaussian_sample_x_limited(
-      layerIn, dims.x, dims.y, gid.xy, component, sigma, 64);
+    layerOut[slot] = spektra_layer_gaussian_sample_x_limited(
+      layerIn, dims.x, dims.y, gid.xy, planeOffset, pitch, sigma, 64);
     return;
   }
   const int radius = min(int(ceil(3.0 * sigma)), 64);
@@ -6551,10 +6560,10 @@ kernel void spektrafilm_grain_layer_blur_x(
   float weightSum = 0.0;
   for (int offset = -radius; offset <= radius; ++offset) {
     const float weight = spektra_gaussian_weight(float(offset), sigma);
-    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x) + offset, int(gid.y), component);
+    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x) + offset, int(gid.y), planeOffset, pitch);
     weightSum += weight;
   }
-  layerOut[index * 12u + component] = value / max(weightSum, 1.0e-8);
+  layerOut[slot] = value / max(weightSum, 1.0e-8);
 }
 
 kernel void spektrafilm_grain_layer_blur_y(
@@ -6575,8 +6584,12 @@ kernel void spektrafilm_grain_layer_blur_y(
   const uint layer = component / 3u;
   const uint channel = component - layer * 3u;
   const uint index = gid.y * dims.x + gid.x;
+  const bool planar = params.grainModel == 1;
+  const uint pitch = planar ? 1u : 12u;
+  const uint planeOffset = planar ? component * (dims.x * dims.y) : component;
+  const uint slot = index * pitch + planeOffset;
   if (params.grainModel == 2 && params.grainSynthesisLayered == 0u && layer > 0u) {
-    layerOut[index * 12u + component] = 0.0;
+    layerOut[slot] = 0.0;
     return;
   }
   device const float *paperBaseDensity = paperScanDensityData + spectralInfo.filmWavelengthCount * 3u;
@@ -6584,12 +6597,12 @@ kernel void spektrafilm_grain_layer_blur_y(
   device const float *filmDensityCurveLayerMaxima = filmDensityCurveLayers + curveInfo.exposureCount * 12u;
   const float sigma = spektra_grain_layer_blur_sigma(layer, channel, params, filmDensityCurveLayerMaxima);
   if (sigma <= 1.0e-4) {
-    layerOut[index * 12u + component] = layerIn[index * 12u + component];
+    layerOut[slot] = layerIn[slot];
     return;
   }
   if (useRecurrence != 0u) {
-    layerOut[index * 12u + component] = spektra_layer_gaussian_sample_y_limited(
-      layerIn, dims.x, dims.y, gid.xy, component, sigma, 64);
+    layerOut[slot] = spektra_layer_gaussian_sample_y_limited(
+      layerIn, dims.x, dims.y, gid.xy, planeOffset, pitch, sigma, 64);
     return;
   }
   const int radius = min(int(ceil(3.0 * sigma)), 64);
@@ -6597,10 +6610,10 @@ kernel void spektrafilm_grain_layer_blur_y(
   float weightSum = 0.0;
   for (int offset = -radius; offset <= radius; ++offset) {
     const float weight = spektra_gaussian_weight(float(offset), sigma);
-    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x), int(gid.y) + offset, component);
+    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x), int(gid.y) + offset, planeOffset, pitch);
     weightSum += weight;
   }
-  layerOut[index * 12u + component] = value / max(weightSum, 1.0e-8);
+  layerOut[slot] = value / max(weightSum, 1.0e-8);
 }
 
 kernel void spektrafilm_grain_microstructure_source(
@@ -6712,11 +6725,12 @@ kernel void spektrafilm_grain_resolve_density(
     return;
   }
   const uint index = gid.y * dims.x + gid.x;
+  const uint area = dims.x * dims.y;
   if (params.grainSublayersEnabled == 0u) {
     densityOut[index] = float4(
-      max(layerIn[index * 12u], 0.0),
-      max(layerIn[index * 12u + 1u], 0.0),
-      max(layerIn[index * 12u + 2u], 0.0),
+      max(layerIn[index], 0.0),
+      max(layerIn[index + area * (1u)], 0.0),
+      max(layerIn[index + area * (2u)], 0.0),
       source[index].a
     );
     return;
@@ -6728,9 +6742,9 @@ kernel void spektrafilm_grain_resolve_density(
   );
   float3 density = float3(0.0);
   for (uint layer = 0u; layer < params.grainProfileLayerCount; ++layer) {
-    density.r += layerIn[index * 12u + layer * 3u];
-    density.g += layerIn[index * 12u + layer * 3u + 1u];
-    density.b += layerIn[index * 12u + layer * 3u + 2u];
+    density.r += layerIn[index + area * (layer * 3u)];
+    density.g += layerIn[index + area * (layer * 3u + 1u)];
+    density.b += layerIn[index + area * (layer * 3u + 2u)];
   }
   density *= microIn[index].rgb;
   densityOut[index] = float4(max(density - densityMin, float3(0.0)), source[index].a);

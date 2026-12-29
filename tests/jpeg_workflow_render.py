@@ -212,6 +212,13 @@ def export(folder, photo, index, batch):
                     if getter:
                         getter.restype = ct.c_uint64
                         native[key] = getter()
+                # Native wall time and Metal timestamps can diverge when the
+                # queue is busy. Zero GPU time means no timestamps available.
+                for key in ('command_ms', 'gpu_ms', 'setup_ms'):
+                    getter = getattr(engine._library(), 'photo_film_last_' + key, None)
+                    if getter:
+                        getter.restype = ct.c_double
+                        native['metal_' + key] = round(getter(), 4)
                 native['after_film'] = _footprint()['footprint']
         if options.verify_float:
             start = perf_counter()

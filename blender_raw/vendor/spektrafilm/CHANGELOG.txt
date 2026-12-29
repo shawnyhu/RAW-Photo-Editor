@@ -1,3 +1,10 @@
+2026-12-29 — RAW Photo Editor Metal Production grain
+
+Store each active grain component in a contiguous FP32 plane. Keep layer
+order, sampling coordinates, model parameters and print math unchanged.
+Mark completed scratch objects discardable during protected portrait renders.
+Expose command, GPU and setup timing for the last successful Metal call.
+
 2026-12-29 — RAW Photo Editor portrait memory management
 
 Add a scoped Metal export entry point for a captured Retouch portrait.

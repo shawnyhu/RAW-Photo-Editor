@@ -123,21 +123,39 @@ def _metal_resource_error(folder):
     return ""
 
 
+class BackendInfo(NamedTuple):
+    error: str = ""
+    vulkan_device: str = ""
+
+
 @lru_cache(maxsize=1)
-def backend_error():
-    """Probe once per process. A missing GPU must leave ordinary RAW editing available."""
+def backend_info():
+    """Cache the existing native availability check, including its Vulkan selection."""
     try:
         lib = _library()
         if sys.platform == "darwin":
             error = _metal_resource_error(Path(lib._name).parent)
             if error:
-                return error
+                return BackendInfo(error)
         message = ct.create_string_buffer(2048)
         if not lib.photo_film_probe(message, len(message)):
-            return message.value.decode(errors="replace") or "No compatible film renderer"
+            return BackendInfo(message.value.decode(errors="replace") or "No compatible film renderer")
+        # The Windows probe uses the renderer's own device selector and returns
+        # VkPhysicalDeviceProperties.deviceName on success. Metal returns no name.
+        if sys.platform == "win32":
+            return BackendInfo(vulkan_device=message.value.decode(errors="replace").strip())
     except (AttributeError, OSError, RuntimeError) as error:
-        return str(error)
-    return ""
+        return BackendInfo(str(error) or "No compatible film renderer")
+    return BackendInfo()
+
+
+def backend_error():
+    """A missing GPU must leave ordinary RAW editing available."""
+    return backend_info().error
+
+
+# Preserve the cache reset hook used by the device startup benchmark.
+backend_error.cache_clear = backend_info.cache_clear
 
 
 _batch = ContextVar("film_render_batch", default=None)

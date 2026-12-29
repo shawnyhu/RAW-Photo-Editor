@@ -78,6 +78,25 @@ def reuse_dir_scratch(body):
         change(alloc, f'({condition} ? (photo_film::scratchSaved += {saved}, {prior}) : {alloc})')
     change('if (grainControlsPath) {\n        encodeCopyBuffer(baseDensityBuffer, grainBaseDensityBuffer);',
            'if (grainControlsPath && !reuseDir) {\n        encodeCopyBuffer(baseDensityBuffer, grainBaseDensityBuffer);')
+    # Only the protected synchronous path has completed the previous GPU
+    # command at these boundaries. These objects were made by gpuScratch*
+    # and are discarded by releaseTransientResources at the end of the call.
+    # Never discard source, destination, borrowed textures or base density
+    # still needed by grain amount/saturation controls.
+    produce = sequence[2] + '\n        ' + sequence[3]
+    change(produce, '''if (portrait && reuseDir && useSplitPassTiming && !encodeFailed && dirTailMpsPath) {
+          [dirTailSourceTexture setPurgeableState:MTLPurgeableStateEmpty];
+          [dirTailBlurTexture setPurgeableState:MTLPurgeableStateEmpty];
+        }
+        ''' + produce + '''
+        if (portrait && reuseDir && useSplitPassTiming && !encodeFailed && !grainControlsPath)
+          [dirDensityBufferA setPurgeableState:MTLPurgeableStateEmpty];''')
+    change('dispatch3D(impl_->grainLayerBlurYPipeline);', '''dispatch3D(impl_->grainLayerBlurYPipeline);
+        if (portrait && reuseDir && useSplitPassTiming && !encodeFailed)
+          [grainLayerBufferB setPurgeableState:MTLPurgeableStateEmpty];''')
+    change(sequence[6], sequence[6] + '''
+      if (portrait && reuseDir && useSplitPassTiming && !encodeFailed)
+        [grainLayerBufferA setPurgeableState:MTLPurgeableStateEmpty];''')
     return body
 
 
@@ -122,7 +141,11 @@ def memory_guard(source, body):
     success = '  return true;\n      },'
     if body.count(success) != 1:
         raise ValueError("Unexpected Metal render return")
-    body = body.replace(success, '  photo_film::scratchAllocated = impl_->diagnostics.scratchAllocationBytes;\n' + success)
+    body = body.replace(success, '''  photo_film::scratchAllocated = impl_->diagnostics.scratchAllocationBytes;
+  photo_film::commandMs = impl_->diagnostics.commandBufferMs;
+  photo_film::gpuMs = impl_->diagnostics.gpuCommandBufferMs;
+  photo_film::setupMs = impl_->diagnostics.cpuSetupMs;
+''' + success)
     return source, body
 
 
@@ -158,15 +181,8 @@ def transform(source):
     start = source.index(lock, source.index("bool MetalRenderer::render(")) + len(lock)
     end = source.index("\n}\n\nbool MetalRenderer::renderMetalBuffers(", start)
     body = source[start:end]
-    # Grain resolve reads exactly these RGB planes. Keep the 12-float pixel
-    # stride and every shader intact, including the separate Synthesis path.
-    dispatch = "dispatch3DDepth(pipeline, 12u, estimatedBytes"
-    if body.count(dispatch) != 1:
-        raise ValueError("Unexpected Metal grain dispatch")
-    body = body.replace(dispatch, """const uint32_t planes = productionGrainPath
-        ? (kernelParams.grainSublayersEnabled ? 3u * kernelParams.grainProfileLayerCount : 3u)
-        : 12u;
-      dispatch3DDepth(pipeline, planes, estimatedBytes""")
+    if body.count("dispatch3DDepth(pipeline, grainPlanes, estimatedBytes") != 1:
+        raise ValueError("Missing planar Metal grain patch")
     if set(re.findall(r'impl_->(\w+Pipeline)\b', body)) != names.keys() - {"textureToBufferPipeline"}:
         raise ValueError("Unexpected Metal pipeline references")
     prefix, body = memory_guard(source[:start], body)
@@ -175,7 +191,11 @@ def transform(source):
 #include "metal_memory.hpp"
 namespace photo_film {
   static thread_local uint64_t scratchSaved = 0, scratchAllocated = 0;
+  static thread_local double commandMs = 0, gpuMs = 0, setupMs = 0;
 }
+extern "C" double photo_film_last_command_ms() { return photo_film::commandMs; }
+extern "C" double photo_film_last_gpu_ms() { return photo_film::gpuMs; }
+extern "C" double photo_film_last_setup_ms() { return photo_film::setupMs; }
 extern "C" uint64_t photo_film_last_scratch_saved_bytes() { return photo_film::scratchSaved; }
 extern "C" uint64_t photo_film_last_scratch_allocated_bytes() { return photo_film::scratchAllocated; }
 extern "C" int photo_film_last_memory_mode() { return photo_film::lastMemoryMode; }

@@ -16,7 +16,7 @@ import numpy as np
 import OpenImageIO as oiio
 
 from bl_ext.user_default.raw_photo_editor import (adaptive_preview, catalog, crop_node, edited_preview,
-                                                gallery, jobs, native_effects, preview_view)
+                                                gallery, jobs, native_effects, native_preview, preview_view)
 
 
 marker = Path(sys.argv[sys.argv.index('--') + 1])
@@ -68,6 +68,11 @@ def test(folder):
             assert not photo.error, photo.error
             yield
         yield
+        if native_preview.enabled():
+            for effect in photo.scene.compositor_effects:
+                control = native_effects.effect_node(effect)
+                proxy = native_preview.output(control)
+                assert proxy != control and proxy.node_tree == control.node_tree, (index, effect.name)
         with context():
             left, right = gallery.visible_horizontal_span(bpy.context)
         assert right > left

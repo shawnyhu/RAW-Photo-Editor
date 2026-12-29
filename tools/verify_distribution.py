@@ -105,7 +105,7 @@ LITE_FILES = {
     "extension.patch", "windows.patch", "photo_bridge.mm", "photo_film.def",
     "additional-stock-data.tar.gz", "pack_stock_data.py", "pack_stock_grain.py",
     "stock_grain.toml", "stock_grain_areas.json", "stock-tables.patch",
-    "grain-layout.patch", "grain-support.patch", "viewport.patch", "grain_layout.py", "metal_pipelines.py", "metal_memory.hpp",
+    "metal-grain.patch", "grain-layout.patch", "grain-support.patch", "viewport.patch", "grain_layout.py", "metal_pipelines.py", "metal_memory.hpp",
     "stock_defaults.json", "bw-stock-model.patch", "frame-resources.patch",
     "dyeworks-eterna-print-filters.json", "NOTICE.md", "CHANGELOG.txt",
 }
@@ -185,6 +185,8 @@ def verify_lite(package):
     for name in ("photo_film.dll", "libphoto_film.dylib"):
         library = package.read(root + name)
         if name.endswith(".dylib"):
+            assert b"RPE_PLANAR_PRODUCTION_V1" in package.read(root + "SpektraFilm.metal")
+            assert b"photo_film_last_command_ms\0" in library, "Rebuild the Metal grain library"
             assert b"photo_film_last_memory_mode\0" in library, "Rebuild the Metal memory guard"
             assert b"photo_film_render_portrait\0" in library, "Rebuild the portrait memory guard"
         for symbol in ("photo_film_probe", "photo_film_render_parameters",

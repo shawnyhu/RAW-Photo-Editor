@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keep Blender 5.3's compositor worker out of Python Node.poll on macOS.
+"""Keep Blender 5.3's compositor worker out of Python Node.poll.
 
 The control card still owns its group and all its RNA. An ordinary Blender
 group with the exact same data and inputs evaluates it. Only that output is
@@ -19,7 +19,10 @@ _saving = False
 
 
 def enabled():
-    return sys.platform == 'darwin' and not bpy.app.background and bpy.app.version[:2] == (5, 3)
+    # Both supported builds of 5.3 can enter Python on the compositor
+    # worker while the UI is updating Blender's context (upstream 9d682848).
+    return (sys.platform in {'darwin', 'win32'} and not bpy.app.background
+            and bpy.app.version[:2] == (5, 3))
 
 
 def _card(proxy):

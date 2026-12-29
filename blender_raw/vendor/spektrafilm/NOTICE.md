@@ -1,11 +1,18 @@
 # Spektrafilm renderer for RAW Photo Editor
 
-On 2026-12-29 RAW Photo Editor modified the Apple Silicon bridge and
+On 2026-12-29 RAW Photo Editor changed the Metal Production grain buffers
+to contiguous FP32 planes, one per active channel and emulsion layer.
+`metal-grain.patch` contains the corresponding host and kernel changes.
+`metal_pipelines.py` also marks completed portrait scratch resources
+discardable after GPU synchronization and exposes command timings to tests.
+Rebuild with `build_macos.py` and keep the Metal source and library together.
+
+Earlier on 2026-12-29 RAW Photo Editor modified the Apple Silicon bridge and
 memory policy to account for live portrait compositor buffers before
 allocating Production scratch. The corresponding source is included in
 `photo_bridge.mm`, `metal_memory.hpp` and `metal_pipelines.py`. Run
-`build_macos.py` on macOS to rebuild the Metal library. The shader and
-profiling tables are unchanged.
+`build_macos.py` on macOS to rebuild the Metal library. That change preserved the shader and
+profiling tables.
 
 The Apple Silicon Metal and Windows x64 Vulkan builds use Aedan Diez's GPL-3.0 renderers from
 [spektrafilm-ofx at 86476af](https://github.com/chaert-s/spektrafilm-ofx/tree/86476afc5b077de77e2278e3658d1ba9309892a1),

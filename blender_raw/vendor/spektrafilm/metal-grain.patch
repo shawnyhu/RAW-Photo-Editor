@@ -1,0 +1,270 @@
+--- a/src/SpektraMetalRenderer.mm
++++ b/src/SpektraMetalRenderer.mm
+@@ -3433,4 +3433,9 @@
+       if (!source) {
+         lastError = error ? [[error localizedDescription] UTF8String] : "Missing SpektraFilm.metal";
++        return;
++      }
++      // Never run an interleaved kernel against a smaller planar allocation.
++      if (![source containsString:@"RPE_PLANAR_PRODUCTION_V1"]) {
++        lastError = "Incompatible Metal grain layout. Reinstall the complete extension.";
+         return;
+       }
+@@ -3946,5 +3951,26 @@
+       (productionGrainPath || grainSynthesisPath) &&
+       (std::abs(params.grainAmount - 1.0f) > 1.0e-6f || std::abs(params.grainSaturation - 1.0f) > 1.0e-6f);
+-    const NSUInteger grainLayerBytes = static_cast<NSUInteger>(width) * static_cast<NSUInteger>(height) * 12u * sizeof(float);
++    // Derive pitch at the original resolution for both DIR and grain.
++    const int32_t frameWidth = source.frameWidth ? int32_t(source.frameWidth) : width;
++    const int32_t frameHeight = source.frameHeight ? int32_t(source.frameHeight) : height;
++    KernelParams kernelParams = toKernelParams(params, time, frameWidth, frameHeight);
++    kernelParams.frameWidth = frameWidth;
++    kernelParams.frameHeight = frameHeight;
++    kernelParams.frameX = source.frameX;
++    kernelParams.frameY = source.frameY;
++    kernelParams.densityCurveLookupMode = static_cast<uint32_t>(impl_->densityCurveLookupMode);
++    kernelParams.spectralTransmittanceMode = static_cast<uint32_t>(impl_->spectralTransmittanceMode);
++    applyProfileHalationDefaults(kernelParams, params, *filmCurves);
++
++    // Exactly one float per active component. Keep all twelve interleaved
++    // components for Synthesis, which has independent target kernels.
++    const uint32_t grainPlanes = productionGrainPath
++      ? (kernelParams.grainSublayersEnabled ? 3u * kernelParams.grainProfileLayerCount : 3u)
++      : 12u;
++    if (grainPlanes == 0 || grainPlanes > 12) {
++      impl_->lastError = "Unsupported film grain profile depth";
++      return false;
++    }
++    const NSUInteger grainLayerBytes = static_cast<NSUInteger>(width) * static_cast<NSUInteger>(height) * grainPlanes * sizeof(float);
+     const NSUInteger dirCorrectionBufferBBytes = dirTailPath && !dirTailMpsPath ? bufferBytes * 3u : bufferBytes;
+     const float pixelSizeUm = filmFormatMm(params.filmFormat) * 1000.0f /
+@@ -4360,15 +4386,4 @@
+     }
+
+-    // Derive pitch at the original resolution for both DIR and grain.
+-    const int32_t frameWidth = source.frameWidth ? int32_t(source.frameWidth) : width;
+-    const int32_t frameHeight = source.frameHeight ? int32_t(source.frameHeight) : height;
+-    KernelParams kernelParams = toKernelParams(params, time, frameWidth, frameHeight);
+-    kernelParams.frameWidth = frameWidth;
+-    kernelParams.frameHeight = frameHeight;
+-    kernelParams.frameX = source.frameX;
+-    kernelParams.frameY = source.frameY;
+-    kernelParams.densityCurveLookupMode = static_cast<uint32_t>(impl_->densityCurveLookupMode);
+-    kernelParams.spectralTransmittanceMode = static_cast<uint32_t>(impl_->spectralTransmittanceMode);
+-    applyProfileHalationDefaults(kernelParams, params, *filmCurves);
+     const KernelGaussianBlurInfo dirCoreBlurInfo = makeGaussianBlurInfo(
+       std::max(kernelParams.dirCouplersDiffusionUm, 0.0f) / std::max(kernelParams.filmPixelSizeUm, 1.0e-6f),
+@@ -4670,5 +4685,5 @@
+     };
+     auto dispatch3D = [&](id<MTLComputePipelineState> pipeline, uint64_t estimatedBytes = 0u) {
+-      dispatch3DDepth(pipeline, 12u, estimatedBytes ? estimatedBytes : static_cast<uint64_t>(grainLayerBytes) * 2u);
++      dispatch3DDepth(pipeline, grainPlanes, estimatedBytes ? estimatedBytes : static_cast<uint64_t>(grainLayerBytes) * 2u);
+     };
+     auto dispatch1D = [&](id<MTLComputePipelineState> pipeline, NSUInteger threadCount, uint64_t estimatedBytes = 0u) {
+--- a/shaders/SpektraFilm.metal
++++ b/shaders/SpektraFilm.metal
+@@ -3086,4 +3086,6 @@
+ }
+
++// RPE_PLANAR_PRODUCTION_V1. This is a scratch layout only. Film profile
++// tables and Synthesis targets still use their original twelve-float pitch.
+ static float spektra_layer_buffer_sample(
+   device const float *buffer,
+@@ -3092,9 +3094,10 @@
+   int x,
+   int y,
+-  uint component
++  uint component,
++  uint pitch
+ ) {
+   const uint sx = spektra_safe_index(x, width);
+   const uint sy = spektra_safe_index(y, height);
+-  return buffer[(sy * width + sx) * 12u + component];
++  return buffer[(sy * width + sx) * pitch + component];
+ }
+
+@@ -3393,5 +3396,5 @@
+   const int x = pixel.x;
+   const int y = pixel.y;
+-  return max(spektra_layer_buffer_sample(targetDensities, dims.x, dims.y, x, y, component), 0.0);
++  return max(spektra_layer_buffer_sample(targetDensities, dims.x, dims.y, x, y, component, 12u), 0.0);
+ }
+
+@@ -4655,5 +4658,6 @@
+   uint height,
+   uint2 gid,
+-  uint component,
++  uint planeOffset,
++  uint pitch,
+   float sigma,
+   int radiusLimit
+@@ -4662,5 +4666,5 @@
+   const uint index = gid.y * width + gid.x;
+   if (info.active == 0u || info.radius == 0u) {
+-    return source[index * 12u + component];
++    return source[index * pitch + planeOffset];
+   }
+   const int x = int(gid.x);
+@@ -4668,12 +4672,12 @@
+   const int radius = int(info.radius);
+   const bool interior = x >= radius && x + radius < int(width);
+-  float value = source[index * 12u + component];
++  float value = source[index * pitch + planeOffset];
+   float weight = info.firstWeight;
+   float ratio = info.firstRatio;
+   for (int offset = 1; offset <= radius; ++offset) {
+     const float samplePair = interior
+-      ? source[(index - uint(offset)) * 12u + component] + source[(index + uint(offset)) * 12u + component]
+-      : spektra_layer_buffer_sample(source, width, height, x - offset, y, component) +
+-        spektra_layer_buffer_sample(source, width, height, x + offset, y, component);
++      ? source[(index - uint(offset)) * pitch + planeOffset] + source[(index + uint(offset)) * pitch + planeOffset]
++      : spektra_layer_buffer_sample(source, width, height, x - offset, y, planeOffset, pitch) +
++        spektra_layer_buffer_sample(source, width, height, x + offset, y, planeOffset, pitch);
+     value += weight * samplePair;
+     weight *= ratio;
+@@ -4688,5 +4692,6 @@
+   uint height,
+   uint2 gid,
+-  uint component,
++  uint planeOffset,
++  uint pitch,
+   float sigma,
+   int radiusLimit
+@@ -4695,5 +4700,5 @@
+   const uint index = gid.y * width + gid.x;
+   if (info.active == 0u || info.radius == 0u) {
+-    return source[index * 12u + component];
++    return source[index * pitch + planeOffset];
+   }
+   const int x = int(gid.x);
+@@ -4701,5 +4706,5 @@
+   const int radius = int(info.radius);
+   const bool interior = y >= radius && y + radius < int(height);
+-  float value = source[index * 12u + component];
++  float value = source[index * pitch + planeOffset];
+   float weight = info.firstWeight;
+   float ratio = info.firstRatio;
+@@ -4707,7 +4712,7 @@
+     const uint stride = uint(offset) * width;
+     const float samplePair = interior
+-      ? source[(index - stride) * 12u + component] + source[(index + stride) * 12u + component]
+-      : spektra_layer_buffer_sample(source, width, height, x, y - offset, component) +
+-        spektra_layer_buffer_sample(source, width, height, x, y + offset, component);
++      ? source[(index - stride) * pitch + planeOffset] + source[(index + stride) * pitch + planeOffset]
++      : spektra_layer_buffer_sample(source, width, height, x, y - offset, planeOffset, pitch) +
++        spektra_layer_buffer_sample(source, width, height, x, y + offset, planeOffset, pitch);
+     value += weight * samplePair;
+     weight *= ratio;
+@@ -5523,5 +5528,5 @@
+     densityCurves
+   );
+-  layerOut[index * 12u + component] = spektra_production_layer_particle_density(
++  layerOut[component * (dims.x * dims.y) + index] = spektra_production_layer_particle_density(
+     filmDensityCmy,
+     layer,
+@@ -5562,5 +5567,5 @@
+   const uint baseSeed = params.grainSeed ^ frameSeed;
+   const float2 filmUm = spektra_output_pixel_film_um(gid.xy, params, dims);
+-  layerOut[index * 12u + component] = spektra_production_layer_particle_density(
++  layerOut[component * (dims.x * dims.y) + index] = spektra_production_layer_particle_density(
+     filmDensity[index].rgb,
+     layer,
+@@ -6530,6 +6535,10 @@
+   const uint channel = component - layer * 3u;
+   const uint index = gid.y * dims.x + gid.x;
++  const bool planar = params.grainModel == 1;
++  const uint pitch = planar ? 1u : 12u;
++  const uint planeOffset = planar ? component * (dims.x * dims.y) : component;
++  const uint slot = index * pitch + planeOffset;
+   if (params.grainModel == 2 && params.grainSynthesisLayered == 0u && layer > 0u) {
+-    layerOut[index * 12u + component] = 0.0;
++    layerOut[slot] = 0.0;
+     return;
+   }
+@@ -6539,10 +6548,10 @@
+   const float sigma = spektra_grain_layer_blur_sigma(layer, channel, params, filmDensityCurveLayerMaxima);
+   if (sigma <= 1.0e-4) {
+-    layerOut[index * 12u + component] = layerIn[index * 12u + component];
++    layerOut[slot] = layerIn[slot];
+     return;
+   }
+   if (useRecurrence != 0u) {
+-    layerOut[index * 12u + component] = spektra_layer_gaussian_sample_x_limited(
+-      layerIn, dims.x, dims.y, gid.xy, component, sigma, 64);
++    layerOut[slot] = spektra_layer_gaussian_sample_x_limited(
++      layerIn, dims.x, dims.y, gid.xy, planeOffset, pitch, sigma, 64);
+     return;
+   }
+@@ -6552,8 +6561,8 @@
+   for (int offset = -radius; offset <= radius; ++offset) {
+     const float weight = spektra_gaussian_weight(float(offset), sigma);
+-    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x) + offset, int(gid.y), component);
++    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x) + offset, int(gid.y), planeOffset, pitch);
+     weightSum += weight;
+   }
+-  layerOut[index * 12u + component] = value / max(weightSum, 1.0e-8);
++  layerOut[slot] = value / max(weightSum, 1.0e-8);
+ }
+
+@@ -6576,6 +6585,10 @@
+   const uint channel = component - layer * 3u;
+   const uint index = gid.y * dims.x + gid.x;
++  const bool planar = params.grainModel == 1;
++  const uint pitch = planar ? 1u : 12u;
++  const uint planeOffset = planar ? component * (dims.x * dims.y) : component;
++  const uint slot = index * pitch + planeOffset;
+   if (params.grainModel == 2 && params.grainSynthesisLayered == 0u && layer > 0u) {
+-    layerOut[index * 12u + component] = 0.0;
++    layerOut[slot] = 0.0;
+     return;
+   }
+@@ -6585,10 +6598,10 @@
+   const float sigma = spektra_grain_layer_blur_sigma(layer, channel, params, filmDensityCurveLayerMaxima);
+   if (sigma <= 1.0e-4) {
+-    layerOut[index * 12u + component] = layerIn[index * 12u + component];
++    layerOut[slot] = layerIn[slot];
+     return;
+   }
+   if (useRecurrence != 0u) {
+-    layerOut[index * 12u + component] = spektra_layer_gaussian_sample_y_limited(
+-      layerIn, dims.x, dims.y, gid.xy, component, sigma, 64);
++    layerOut[slot] = spektra_layer_gaussian_sample_y_limited(
++      layerIn, dims.x, dims.y, gid.xy, planeOffset, pitch, sigma, 64);
+     return;
+   }
+@@ -6598,8 +6611,8 @@
+   for (int offset = -radius; offset <= radius; ++offset) {
+     const float weight = spektra_gaussian_weight(float(offset), sigma);
+-    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x), int(gid.y) + offset, component);
++    value += weight * spektra_layer_buffer_sample(layerIn, dims.x, dims.y, int(gid.x), int(gid.y) + offset, planeOffset, pitch);
+     weightSum += weight;
+   }
+-  layerOut[index * 12u + component] = value / max(weightSum, 1.0e-8);
++  layerOut[slot] = value / max(weightSum, 1.0e-8);
+ }
+
+@@ -6713,9 +6726,10 @@
+   }
+   const uint index = gid.y * dims.x + gid.x;
++  const uint area = dims.x * dims.y;
+   if (params.grainSublayersEnabled == 0u) {
+     densityOut[index] = float4(
+-      max(layerIn[index * 12u], 0.0),
+-      max(layerIn[index * 12u + 1u], 0.0),
+-      max(layerIn[index * 12u + 2u], 0.0),
++      max(layerIn[index], 0.0),
++      max(layerIn[index + area * (1u)], 0.0),
++      max(layerIn[index + area * (2u)], 0.0),
+       source[index].a
+     );
+@@ -6729,7 +6743,7 @@
+   float3 density = float3(0.0);
+   for (uint layer = 0u; layer < params.grainProfileLayerCount; ++layer) {
+-    density.r += layerIn[index * 12u + layer * 3u];
+-    density.g += layerIn[index * 12u + layer * 3u + 1u];
+-    density.b += layerIn[index * 12u + layer * 3u + 2u];
++    density.r += layerIn[index + area * (layer * 3u)];
++    density.g += layerIn[index + area * (layer * 3u + 1u)];
++    density.b += layerIn[index + area * (layer * 3u + 2u)];
+   }
+   density *= microIn[index].rgb;

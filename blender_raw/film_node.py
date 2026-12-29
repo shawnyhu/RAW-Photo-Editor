@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Spektrafilm recipe, compositor node and graph editing operators."""
 import json
+import sys
 import uuid
 from functools import lru_cache
 
@@ -356,6 +357,42 @@ def _operator_node(op, context, node_type):
     return None
 
 
+def _software_vulkan(name):
+    from .compositor import _software_renderer
+    return _software_renderer(name) or "lavapipe" in name.casefold()
+
+
+class BR_PT_film_devices(bpy.types.Panel):
+    bl_label = "Film and Blender Devices"
+    bl_space_type = "NODE_EDITOR"
+    bl_region_type = "HEADER"
+    bl_ui_units_x = 24
+
+    def draw(self, context):
+        # The display adapter may differ from the adapter selected by Film.
+        # Only query Blender's display while this popover is actually open.
+        import gpu
+        from textwrap import wrap
+        layout = self.layout
+        info = spektrafilm_engine.backend_info()
+        layout.label(text="Film Simulation · Vulkan selection")
+        for line in wrap(info.error or info.vulkan_device or "Device name unavailable", width=48):
+            layout.label(text=line, translate=False)
+        if _software_vulkan(info.vulkan_device):
+            layout.label(text="Software Vulkan adapter selected", icon="ERROR")
+        layout.separator()
+        try:
+            display = gpu.platform.renderer_get() if not bpy.app.background else None
+        except (AttributeError, RuntimeError):
+            display = None
+        layout.label(text="Blender display")
+        for line in wrap(display or "Device name unavailable", width=48):
+            layout.label(text=line, translate=False)
+        if context.scene:
+            layout.label(text=f"Scene compositor · {context.scene.render.compositor_device}")
+        layout.label(text="Background export uses CPU compositing")
+
+
 class BR_NODE_spektrafilm(bpy.types.CompositorNodeCustomGroup):
     bl_idname = FILM_TYPE
     bl_label = "Film Simulation"
@@ -506,6 +543,10 @@ class BR_NODE_spektrafilm(bpy.types.CompositorNodeCustomGroup):
         presets.context_pointer_set("spektrafilm_preset_node", self)
         presets.popover(panel="BR_PT_spektrafilm_presets", text="Presets", icon="PRESET")
         error = spektrafilm_engine.backend_error()
+        if sys.platform == "win32":
+            software = _software_vulkan(spektrafilm_engine.backend_info().vulkan_device)
+            presets.popover(panel="BR_PT_film_devices", text="Devices",
+                            icon="ERROR" if software or error else "INFO")
         if not error:
             layout.prop(self, "live_preview", text="Live Preview", toggle=True,
                         icon="PAUSE" if self.live_preview else "PLAY")
@@ -657,6 +698,8 @@ class BR_OT_refresh_spektrafilm(bpy.types.Operator):
 
 _CLASSES = (BR_NODE_spektrafilm, BR_OT_add_spektrafilm, BR_OT_refresh_spektrafilm,
             BR_OT_restore_film_defaults)
+if sys.platform == "win32":
+    _CLASSES += (BR_PT_film_devices,)
 
 
 def register():

@@ -6,6 +6,7 @@ blender -b --offline-mode --python-exit-code 1 -P tests/native_preview.py
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import bpy
@@ -36,7 +37,23 @@ def ordinary(tree):
     assert preview.output(card) == card
 
 
+def check_platforms():
+    # Keep platform simulation local to this module. Never change sys.platform
+    # for Blender itself or the Film and RAW backends.
+    app = SimpleNamespace(version=(5, 3, 0), background=False)
+    for platform in ('win32', 'darwin'):
+        with (patch.object(preview, 'sys', SimpleNamespace(platform=platform)),
+              patch.object(preview, 'bpy', SimpleNamespace(app=app))):
+            for version in ((5, 3, 0), (5, 3, 1), (5, 4, 0)):
+                app.version = version
+                app.background = False
+                assert preview.enabled() == (version[:2] == (5, 3))
+                app.background = True
+                assert not preview.enabled()
+
+
 def run(folder):
+    check_platforms()
     assert bpy.app.background and not preview.enabled()
     context = bpy.context
     context.scene.blender_raw.owner = True
