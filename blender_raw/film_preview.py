@@ -13,7 +13,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, film_bake, film_session, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
+from . import catalog, film_bake, film_scope, film_session, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
 
 
 @dataclass
@@ -29,6 +29,7 @@ class PreviewJob:
     input_token: str = ''
     waiting_mask: tuple = ()
     timeout: float = 300.
+    mask_source: list | None = None
 
     @property
     def done(self):
@@ -51,6 +52,7 @@ _pending = OrderedDict()
 _seen = {}
 # Retain file identities only. The ordinary cache and buffer policy own the EXRs.
 _recent_results = OrderedDict()
+_mask_hints = OrderedDict()
 _resized = set()
 _job = None
 _mask_job = None
@@ -506,6 +508,7 @@ def _clear_result(node):
 
 def discard_scan(node):
     key = _key(node)
+    _mask_hints.pop(key, None)
     for entry in list(_recent_results):
         if entry[0] == key:
             del _recent_results[entry]
@@ -715,8 +718,12 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         request.update(source=str(direct[0]), exposure=direct[1])
     elif token != _session.captured or not (_session.folder / 'input.exr').is_file():
         request.update(_snapshot(scene, node, folder))
+        if _mask_hints:
+            request['mask_hints'] = {digest: (source, path) for digest, source, path in _mask_hints.values()}
     if not draft:
+        from . import levels_node
         request['verify_cache'] = str(catalog.cache_dir())
+        request['levels_scope'] = any(scene_pipeline.node_instances(scene, levels_node.TYPE))
     film_session.publish(_session.folder / 'next.json', request)
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
@@ -750,8 +757,9 @@ def _start(key, scene, node, *, draft=False):
         else:
             req = dict(mode="film_preview", output=result, **_snapshot(scene, node, folder))
         req['verify_cache'] = str(catalog.cache_dir())
+        source_id = film_bake.mask_source(scene, node) if req['mode'] == 'retouch_raw_preview' else None
         process, worker_dir = jobs._start(req, blender=direct is None)
-        return PreviewJob(key, process, worker_dir, scratch, _seen[key])
+        return PreviewJob(key, process, worker_dir, scratch, _seen[key], mask_source=source_id)
     except Exception:
         scratch.cleanup()
         raise
@@ -773,7 +781,10 @@ def _finish(job, node):
         intact = False
     if not intact:
         result.replace(dest)
-    return _bind_result(node, key, dest)
+    image = _bind_result(node, key, dest)
+    if proof.get('scope'):
+        film_scope.receive(image, dest, result.with_suffix('.rgb'), proof['scope'])
+    return image
 
 
 def _bind_result(node, key, dest):
@@ -857,6 +868,12 @@ def _complete(job, active):
             node[stamp_key] = job.signature[0] + ':' + image['photo_editor_decode_cache']
             if not scene.animation_data:
                 _remember(job.key, job.signature[0], image)
+                if job.mask_source and job.mask_source == film_bake.mask_source(scene, node):
+                    digest = image['photo_editor_decode_cache']
+                    _mask_hints[job.key] = (digest, job.mask_source, image.filepath)
+                    _mask_hints.move_to_end(job.key)
+                    while len(_mask_hints) > 4:
+                        _mask_hints.popitem(last=False)
         elif stamp_key in node:
             del node[stamp_key]
 
@@ -869,7 +886,7 @@ def _optional_mask(node):
 
 def _defer_mask(scene, node, parents):
     """A pristine, inactive photo card has no need for a detector until first use."""
-    from . import native_effects, native_preview, retouch_editor, viewport_tile
+    from . import native_effects, native_preview, retouch_editor
     if (bpy.app.background or parents or not scene.get('blenderraw_photo_id') or scene.animation_data
             or node.selection != 'AUTO' or not _optional_mask(node) or retouch_editor.editing(node)):
         return False
@@ -882,7 +899,7 @@ def _defer_mask(scene, node, parents):
                    for window in bpy.context.window_manager.windows if window.screen for area in window.screen.areas)):
         return False
     try:
-        return viewport_tile._identity(node)
+        return film_bake.identity_card(node)
     except (AttributeError, KeyError, RuntimeError, ValueError):
         return False  # A modified group keeps the ordinary preview path.
 
@@ -1167,6 +1184,8 @@ def _stop(*_args):
     _pending.clear()
     _seen.clear()
     _recent_results.clear()
+    _mask_hints.clear()
+    film_scope.clear()
     _resized.clear()
     for job in (_job, _mask_job):
         if job:
@@ -1182,6 +1201,8 @@ def _stop(*_args):
 
 @persistent
 def _before_history_change(*_args):
+    film_scope.clear()
+    _mask_hints.clear()
     # Never attach an in-flight mask or scan to a restored graph. Ordinary
     # undo while idle can retain the warm renderer and file-only cache index.
     if _job or _mask_job:

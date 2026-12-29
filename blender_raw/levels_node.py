@@ -146,13 +146,13 @@ def make_tree():
     pixel_min = math_node('Minimum RGB', 'MINIMUM', pixel_min, measured[2], x=640, y=500)
     pixel_max = math_node('Maximum RG', 'MAXIMUM', measured[0], measured[1], y=700)
     pixel_max = math_node('Maximum RGB', 'MAXIMUM', pixel_max, measured[2], x=640, y=700)
-    # Bound masked pixels with extrema already present in this input. Fixed
-    # float-max sentinels overflow GPU half-precision intermediate textures.
-    # The opposite global bound cannot expand the visible min/max interval.
-    unmasked_min = statistics('Unmasked Minimum', pixel_min, 800, 1000)['Minimum']
-    unmasked_max = statistics('Unmasked Maximum', pixel_max, 800, 1200)['Maximum']
-    minimum = mix('Mask Minimum', unmasked_max, pixel_min, visible, x=800, y=500)
-    maximum = mix('Mask Maximum', unmasked_min, pixel_max, visible, x=800, y=700)
+    # Both endpoints are clamped to [0, 1] by upgrade_tree. Invisible
+    # samples can therefore contribute 1 to min and 0 to max without
+    # affecting either endpoint. All invisible gives a nonpositive span,
+    # so the constant bypass still preserves the entire input. These
+    # bounds are exact in half precision and need no preliminary reductions.
+    minimum = mix('Mask Minimum', 1., pixel_min, visible, x=800, y=500)
+    maximum = mix('Mask Maximum', 0., pixel_max, visible, x=800, y=700)
     auto_black = statistics('Input Minimum', minimum, 1000, 500)['Minimum']
     auto_white = statistics('Input Maximum', maximum, 1000, 700)['Maximum']
     auto_range = math_node('Automatic Range', 'SUBTRACT', auto_white, auto_black, x=1170, y=700)
@@ -460,6 +460,10 @@ def capture(scene, node):
                                                parents=parents, mode='PREVIEW', require_type='RGBA')
     image = _scope_image(scene, node, output)
     if image:
+        from . import film_scope
+        measured = film_scope.lookup(image)
+        if measured is not None:
+            return measured
         width, height = image.size
         rgba = np.empty(width * height * 4, dtype=np.float32)
         image.pixels.foreach_get(rgba)

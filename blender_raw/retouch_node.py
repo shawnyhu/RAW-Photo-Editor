@@ -295,21 +295,73 @@ def empty_mask_switch(node):
     return switch.inputs['Switch']
 
 
+def _render_path(nodes, zeroes, operations):
+    """Only fold constants on the known, unmodified compositor paths."""
+    for name in zeroes:
+        value = nodes.get(name)
+        if (not value or value.bl_idname != 'ShaderNodeValue' or value.mute
+                or value.outputs[0].default_value != 0):
+            return False
+    for name, operation, sources in operations:
+        item = nodes.get(name)
+        if not item or item.mute:
+            return False
+        if operation == 'MIX':
+            if (item.bl_idname != 'ShaderNodeMix' or item.data_type != 'RGBA'
+                    or item.blend_type != 'MIX' or item.clamp_result):
+                return False
+        else:
+            vector = operation == 'SCALE' or name == 'Tint'
+            kind = 'ShaderNodeVectorMath' if vector else 'ShaderNodeMath'
+            if item.bl_idname != kind or item.operation != operation:
+                return False
+        inputs = [s for s in item.inputs if s.enabled]
+        if len(inputs) < len(sources):
+            return False
+        for socket, expected in zip(inputs, sources):
+            if isinstance(expected, str):
+                links = socket.links
+                if (len(links) != 1 or not links[0].is_valid or links[0].is_muted
+                        or not links[0].from_socket.enabled or links[0].from_node.name != expected):
+                    return False
+            elif socket.is_linked or (expected is not None and socket.default_value != expected):
+                return False
+    return True
+
+
+def _skip_tone(node):
+    # With no spot, eye or tone correction the three uses of the broad
+    # reference all have zero weight. Smoothing and fine lines still need
+    # the Fine and Detail neighborhoods at their original resolutions.
+    if node.blemishes or node.dark_circles or node.even_tone:
+        return False
+    switch = empty_mask_switch(node)
+    if switch is None or not switch.default_value:
+        return False
+    return _render_path(node.node_tree.nodes, ('Blemishes', 'Dark Circles', 'Even Tone'), (
+            ('Spot Repair', 'MULTIPLY', ('Spots', 'Blemishes')),
+            ('Luminance Repair', 'MAXIMUM', ('Contour Guard', 'Spot Repair')),
+            ('Recover Spots', 'MULTIPLY', ('Limit Bias', 'Spot Repair')),
+            ('Combined Repair', 'ADD', ('Luminance Repair', 'Recover Spots')),
+            ('Under-eye Strength', 'MULTIPLY', ('Eye Coverage', 'Dark Circles')),
+            ('Under-eye Lift', 'MULTIPLY', ('Under-eye Strength', 'Limit Lift')),
+            ('Eye Gain', 'ADD', ('Under-eye Lift', 1.)),
+            ('Selective Color Repair', 'MAXIMUM', ('Spot Repair', 'Under-eye Strength')),
+            ('Color Strength', 'MAXIMUM', ('Tone Repair', 'Selective Color Repair')),
+            ('Restore Texture', 'SCALE', ('Source', 'Light Gain')),
+            ('Matched Skin Tone', 'SCALE', ('Tone Average', 'Match Luminance')),
+            ('Balance Color', 'MIX', ('Color Strength', 'Restore Texture', 'Matched Skin Tone'))))
+
+
 def prepare_render(node, stack):
-    """Bypass the zero whitening correction and tint in an isolated export."""
+    """Bypass zero-weight branches during an isolated export."""
     from . import native_preview
     tree = node.node_tree
     if (node.whitening or not tree or not native_preview.private(node) or not tree.is_editable
             or tree.animation_data or node.id_data.animation_data):
         return
     nodes = tree.nodes
-    # Leave older or hand-edited graphs alone. The color correction and lift
-    # must both multiply by zero, with a unit boost after the tint.
-    for name in ('No Detection', 'Color Repair', 'Whitening'):
-        value = nodes.get(name)
-        if not value or value.type != 'VALUE' or value.mute or value.outputs[0].default_value != 0:
-            return
-    for name, operation, sources in (
+    if not _render_path(nodes, ('No Detection', 'Color Repair', 'Whitening'), (
             ('Whitening Correction', 'MULTIPLY', ('Color Deviation', 'Color Repair')),
             ('Tone Repair', 'MAXIMUM', ('Even Tone', 'Whitening Correction')),
             ('Lift', 'MULTIPLY', ('Highlight Headroom', 'Whitening')),
@@ -320,31 +372,23 @@ def prepare_render(node, stack):
             ('Tint Offset', 'SCALE', (None, 'Tint Amount')),
             ('Tint', 'ADD', ('Soften Chroma', 'Tint Offset')),
             ('Bright Skin', 'SCALE', ('Tint', 'Brighten')),
-            ('Apply Selection', 'MIX', ('Skin Mask', 'Source', 'Bright Skin'))):
-        item = nodes.get(name)
-        if not item or item.mute:
-            return
-        if operation == 'MIX':
-            if (item.type != 'MIX' or item.data_type != 'RGBA' or item.blend_type != 'MIX'
-                    or item.clamp_result):
-                return
-        elif getattr(item, 'operation', None) != operation:
-            return
-        inputs = [s for s in item.inputs if s.enabled]
-        if len(inputs) < len(sources):
-            return
-        for socket, expected in zip(inputs, sources):
-            if isinstance(expected, str):
-                if (not socket.links or not socket.links[0].is_valid or socket.links[0].is_muted
-                        or socket.links[0].from_node.name != expected):
-                    return
-            elif socket.is_linked or (expected is not None and socket.default_value != expected):
-                return
-    # Register restoration before replacing either edge, including on failure.
+            ('Apply Selection', 'MIX', ('Skin Mask', 'Source', 'Bright Skin')))):
+        return
+    zero = nodes['No Detection'].outputs[0]
     balanced = next(s for s in nodes['Soften Chroma'].inputs if s.enabled and s.name == 'A').links[0].from_socket
     selected = next(s for s in nodes['Apply Selection'].inputs if s.enabled and s.name == 'B')
-    for target, source in ((nodes['Tone Repair'].inputs[1], nodes['No Detection'].outputs[0]),
-                           (selected, balanced)):
+    changes = [(nodes['Tone Repair'].inputs[1], zero), (selected, balanced)]
+    if _skip_tone(node):
+        # Keep the color mix and its implicit vector-to-RGBA conversion.
+        # Feed the same color on both sides at factor zero. No consumer
+        # now needs the third full-frame blur or its sample-weight graph.
+        mix = {s.name: s for s in nodes['Balance Color'].inputs if s.enabled}
+        changes.extend(((nodes['Luminance Repair'].inputs[1], zero),
+                        (nodes['Combined Repair'].inputs[1], zero),
+                        (nodes['Eye Gain'].inputs[0], zero),
+                        (mix['Factor'], zero), (mix['B'], mix['A'].links[0].from_socket)))
+    # Register each restoration before replacing its edge, including on failure.
+    for target, source in changes:
         stack.callback(tree.links.new, target.links[0].from_socket, target)
         tree.links.new(source, target)
 

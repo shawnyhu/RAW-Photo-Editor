@@ -22,23 +22,6 @@ def _linked(socket, source):
     return len(links) == 1 and links[0].from_socket == source
 
 
-def _identity(node):
-    """Verify the actual image path, including the private group's bypass."""
-    tree = node.node_tree
-    end = scene_pipeline.output_socket(tree)
-    source = tree.nodes.get('Source')
-    if not end or not source or source.type != 'GROUP_INPUT':
-        return False
-    if node.bl_idname == retouch_node.TYPE:
-        switch = tree.nodes.get('Retouch')
-        if (not switch or switch.bl_idname != 'CompositorNodeSwitch' or switch.mute
-                or switch.inputs['Switch'].is_linked or switch.inputs['Switch'].default_value
-                or not _linked(end, switch.outputs[0])):
-            return False
-        end = switch.inputs['Off']
-    return _linked(end, source.outputs['Image'])
-
-
 _LEVELS_NODES = frozenset({
     'NodeGroupInput', 'NodeGroupOutput', 'ShaderNodeMath', 'ShaderNodeValue', 'ShaderNodeMix',
     'CompositorNodeLevels', 'CompositorNodeSeparateColor', 'CompositorNodeCombineColor',
@@ -75,7 +58,7 @@ def _stack(scene):
             or nodes[1].bl_idname != compositor.DEVELOPER_TYPE or nodes[-1].bl_idname != film_node.FILM_TYPE
             or not nodes[-1].live_preview or [n.bl_idname for n in nodes[2:-1]] not in (
                 [], [retouch_node.TYPE], [crop_node.TYPE], [retouch_node.TYPE, crop_node.TYPE])
-            or not all(_identity(n) for n in nodes[2:-1])):
+            or not all(film_bake.identity_card(n) for n in nodes[2:-1])):
         return
     direct = film_bake.direct_raw_image(scene, nodes[2])
     if direct:
@@ -507,6 +490,12 @@ def _request(scene, views, early=None):
         return
     inputs = dict(source=str(Path(path).resolve()) if staged() else path, exposure=exposure,
                   levels=levels, previous=bpy.path.abspath(last.filepath, library=last.library))
+    if levels == 'auto':
+        from . import film_scope, levels_math
+        measured = film_scope.lookup(last)
+        if measured is not None:
+            bounds = levels_math.auto_points(measured.low, measured.high)
+            inputs['levels'] = levels_math.even_points(*bounds) if bounds else None
     stamp = (signature, levels, last.session_uid)
     if staged():
         # Only the Reader identity is expected to change. Recheck the real

@@ -137,7 +137,7 @@ def debug_viewer(scene):
 
 def _source_canvas(photo):
     """Only transfer a point when the displayed axes still match the Reader."""
-    from . import adjust_effects, compositor, crop_node, film_node, scene_pipeline, viewport_tile
+    from . import adjust_effects, compositor, crop_node, film_bake, film_node, scene_pipeline
     scene = photo.scene
     if scene.animation_data or scene.render.resolution_percentage != 100 or debug_viewer(scene):
         return False
@@ -151,7 +151,7 @@ def _source_canvas(photo):
         elif kind == crop_node.TYPE:
             # Reflections and half turns can leave both dimensions unchanged.
             try:
-                if not node.node_tree or not viewport_tile._identity(node):
+                if not node.node_tree or not film_bake.identity_card(node):
                     return False
             except KeyError:  # A manually edited Transform group.
                 return False

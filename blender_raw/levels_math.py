@@ -96,25 +96,77 @@ def auto_points(low, high):
     return (black, white) if white > black else None
 
 
-def analyze(rgba, max_values=1_000_000):
+def _opaque_bounds(block):
+    """Return exact RGB extrema for a finite, opaque float32 block."""
+    if block.dtype != np.float32 or not np.all(block[:, 3] == 1.):
+        return None
+    # A contiguous reduction includes alpha. It can only change a bound
+    # that came out exactly 1, in which case measure that end in RGB alone.
+    low, high = float(block.min()), float(block.max())
+    if not math.isfinite(low) or not math.isfinite(high):
+        return None
+    if low == 1.:
+        low = min(float(block[:, i].min()) for i in range(3))
+    if high == 1.:
+        high = max(float(block[:, i].max()) for i in range(3))
+    # Reordering tied extrema can change the sign of a zero. Keep the
+    # original masked reduction if there is any such ambiguity.
+    if (low == 0. or high == 0.) and np.any(block.view(np.uint32) == 0x80000000):
+        return None
+    return low, high
+
+
+def _blocks(rgba):
+    """Preserve flat block boundaries even for bottom-up, strided inputs."""
+    height, width = rgba.shape[:2]
+    end = width * height
+    pixels = rgba.reshape(-1, 4) if rgba.flags.c_contiguous else None
+    for start in range(0, end, _BLOCK_PIXELS):
+        stop = min(start + _BLOCK_PIXELS, end)
+        if pixels is not None:
+            yield start, pixels[start:stop]
+            continue
+        first, x = divmod(start, width)
+        last, y = divmod(stop - 1, width)
+        if first == last:
+            yield start, rgba[first, x:y+1]
+        else:
+            # Copy only the current block. Reversing the whole image before
+            # flattening would duplicate the worker's full float scan.
+            block = np.empty((stop - start, 4), dtype=rgba.dtype)
+            block[:width-x] = rgba[first, x:]
+            block[-y-1:] = rgba[last, :y+1]
+            if last > first + 1:
+                block[width-x:-y-1].reshape(-1, width, 4)[:] = rgba[first+1:last]
+            yield start, block
+
+
+def analyze(rgba, max_values=1_000_000, *, flip_y=False):
     """Measure every visible finite channel; sample only the histogram payload.
 
     Input is scene-linear premultiplied RGBA. A common RGB range preserves the
     channel relationship; no individual channel receives its own endpoints.
+    flip_y matches a top-down Film scan to Blender's bottom-up pixel order.
     """
     rgba = _rgba(rgba)
     if max_values is not None and max_values < 1:
         raise ValueError('The histogram sample limit must be positive')
     height, width = rgba.shape[:2]
-    pixels = rgba.reshape(-1, 4)
     # Sample complete pixels, so a stride divisible by three cannot select a
     # single channel throughout the photograph. The limit counts channels.
     limit = min(1_000_000, int(max_values)) if max_values is not None else 1_000_000
-    step = max(1, math.ceil(len(pixels) / max(1, limit // 3)))
+    step = max(1, math.ceil(width * height / max(1, limit // 3)))
     low, high, count = math.inf, -math.inf, 0
     histogram = []
-    for start in range(0, len(pixels), _BLOCK_PIXELS):
-        block = pixels[start:start + _BLOCK_PIXELS]
+    for start, block in _blocks(rgba[::-1] if flip_y else rgba):
+        offset = (-start) % step
+        bounds = _opaque_bounds(block)
+        if bounds is not None:
+            low, high = min(low, bounds[0]), max(high, bounds[1])
+            count += 3 * len(block)
+            # Don't retain a temporary block through a slice of its samples.
+            histogram.append(block[offset::step, :3].copy())
+            continue
         alpha = block[:, 3]
         visible = np.isfinite(alpha) & (alpha > ALPHA_EPSILON)
         # Keep memory bounded even when the source is a full-resolution RAW.
@@ -127,7 +179,6 @@ def analyze(rgba, max_values=1_000_000):
             low = min(low, float(np.min(rgb, where=valid, initial=np.inf)))
             high = max(high, float(np.max(rgb, where=valid, initial=-np.inf)))
             count += size
-        offset = (-start) % step
         keep = visible[offset::step]
         if np.any(keep):
             histogram.append(rgb[offset::step][keep])

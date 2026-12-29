@@ -93,6 +93,42 @@ def empty(rgb):
     return zero, zero.copy(), zero.copy(), [], .3
 
 
+def neutral(scene, folder):
+    cards = scene.compositor_effects
+    retouch, transform, film = map(native.effect_node, cards[2:5])
+    assert bake._linear_workflow_input(scene, film) is None
+    retouch.smoothing = 0
+    transform.orientation = 0
+    assert bake._linear_workflow_input(scene, film) is None  # Exposure
+    native.set_input_value(cards[1], 'Exposure', 0.)
+    assert bake._linear_workflow_input(scene, film)
+    scene.render.use_border = True
+    assert bake._linear_workflow_input(scene, film) is None
+    scene.render.use_border = False
+    transform.orientation = crop_geometry.ACTIONS['FLIP_X']
+    assert bake._linear_workflow_input(scene, film) is None
+    transform.orientation = 0
+    retouch.smoothing = 8
+    assert bake._linear_workflow_input(scene, film) is None
+    retouch.smoothing = 0
+    with engine.export_session():
+        frames = []
+        for direct in (False, True):
+            path = folder / f'neutral-{direct}.exr'
+            with patch.object(bake, '_capture', wraps=bake._capture) as capture:
+                with bake.prepared(scene, None, folder, optimize=direct):
+                    assert capture.call_count == int(not direct)
+                    scene.render.filepath = str(path)
+                    assert bpy.ops.render.render(scene=scene.name, write_still=True) == {'FINISHED'}
+            with closing(oiio.ImageInput.open(str(path))) as source:
+                frames.append(source.read_image(format=oiio.FLOAT).tobytes())
+        assert frames[0] == frames[1]
+    print('PASS neutral direct scan and reference agree at full precision')
+    native.set_input_value(cards[1], 'Exposure', -.25)
+    retouch.smoothing = 8
+    transform.orientation = crop_geometry.ACTIONS['FLIP_X']
+
+
 def compare(folder, scene):
     effects = scene.compositor_effects
     retouch, transform, film = map(native.effect_node, effects[2:5])
@@ -167,6 +203,7 @@ with TemporaryDirectory(prefix='film-bake-') as tmp, patch.object(catalog, 'cach
     folder = Path(tmp)
     scene = make_scene(folder)
     try:
+        neutral(scene, folder)
         compare(folder, scene)
     finally:
         bpy.data.scenes.remove(scene)

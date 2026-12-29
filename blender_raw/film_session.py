@@ -31,7 +31,7 @@ def _checked_digest(path):
     return digest, before
 
 
-def verify_result(path, cache):
+def verify_result(path, cache, *, scope=None):
     """Do all full-file reads on the rendering process, before signalling done."""
     digest, stamp = _checked_digest(path)
     dest = Path(cache) / (digest + '.exr')
@@ -43,7 +43,7 @@ def verify_result(path, cache):
                 existing = prior
     except FileNotFoundError:
         pass  # A cache entry can be evicted independently of the scan.
-    publish(path.with_suffix('.verified'), dict(key=digest, stamp=stamp, existing=existing))
+    publish(path.with_suffix('.verified'), dict(key=digest, stamp=stamp, existing=existing, scope=scope))
 
 
 def _capture(req, path, load):
@@ -53,7 +53,8 @@ def _capture(req, path, load):
     package = load(req)
     bake = import_module('.film_bake', package.__name__)
     tree = bpy.data.node_groups[req['tree']]
-    bake.preview(bpy.data.scenes[req['scene']], tree, tree.nodes[req['node']], path, capture_only=True)
+    bake.preview(bpy.data.scenes[req['scene']], tree, tree.nodes[req['node']], path,
+                 capture_only=True, mask_hints=req.get('mask_hints'))
 
 
 # The worker is about to enter a long, non-interruptible native scan.
@@ -311,12 +312,14 @@ def serve(folder, load):
                 if 'source' not in req and (not token or req['input_token'] != token):
                     raise RuntimeError('The film input changed during capture')
                 timings = {} if req.get('measure') else None
+                scope = {} if req.get('levels_scope') and not req['draft'] else None
                 size = film_backend.process(req.get('source', capture), work / 'result.exr', req['recipe'],
                                             raw_exposure=req.get('exposure'), draft=req['draft'],
                                             temporary=req['draft'], interactive=True,
-                                            draft_cache=draft_cache if req['draft'] else None, timings=timings)
+                                            draft_cache=draft_cache if req['draft'] else None, timings=timings,
+                                            scope=scope)
                 if not req['draft'] and req.get('verify_cache'):
-                    verify_result(work / 'result.exr', req['verify_cache'])
+                    verify_result(work / 'result.exr', req['verify_cache'], scope=scope and scope.get('digest'))
                 result = dict(size=size, captured=token, created=session.created, reused=session.reused)
                 if timings is not None:
                     result['timings'] = timings

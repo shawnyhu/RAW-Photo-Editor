@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.8**.
+This guide covers **RAW Photo Editor 1.5.1-beta.9**.
 
 ## Originals and adjustments
 

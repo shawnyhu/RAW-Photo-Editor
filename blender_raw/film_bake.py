@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Materialize film scans and portrait masks in compositor dependency order."""
 from contextlib import contextmanager, ExitStack
+from hashlib import sha256
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -309,12 +310,62 @@ def direct_raw_input(scene, film, folder, mode='PREVIEW'):
     return (path, exposure) if path.is_file() else None
 
 
+def mask_source(scene, node):
+    """Only immutable, unpacked Developer files qualify for detector reuse."""
+    from . import film_session
+    try:
+        direct = direct_raw_image(scene, node)
+        if direct and not direct[0].packed_file and not direct[0].library:
+            image, exposure = direct
+            path = Path(bpy.path.abspath(image.filepath, library=image.library)).resolve(strict=True)
+            return [str(path), exposure, film_session.file_stamp(path)]
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _reuse_mask(scene, node, hints, output):
+    """Check a private copy against a completed detector job, never project metadata alone."""
+    try:
+        # Keep painted maps on their original detection and half-float replay path.
+        if node.mask_edits:
+            return False
+        image = node.node_tree.nodes[retouch_node.CACHE_NODE].image
+        if not image or image.library or image.packed_file or image.is_dirty or image.source != 'FILE':
+            return False
+        key = image.get('photo_editor_decode_cache')
+        source, filename = hints[key]
+        if (not source or source != mask_source(scene, node)
+                or scene_pipeline.effects(scene) != scene_pipeline.effects(scene, 'RENDER')
+                or not _native_stack(scene)):
+            return False
+        path = Path(bpy.path.abspath(image.filepath, library=image.library)).resolve(strict=True)
+        if path.stem != key or path != Path(filename).resolve(strict=True):
+            return False
+        digest = sha256()
+        with path.open('rb') as src, output.open('wb') as dst:
+            while block := src.read(1 << 20):
+                digest.update(block)
+                dst.write(block)
+        if digest.hexdigest() == key and source == mask_source(scene, node):
+            return True
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        pass
+    output.unlink(missing_ok=True)
+    return False
+
+
 def standard_workflow(scene):
     """Only optimize a static native photo stack with a single film pass."""
-    from . import crop_node, export_memory, levels_node, native_effects
+    from . import export_memory
 
-    if bpy.data.colorspace.working_space != 'Linear Rec.709' or not export_memory._independent_reader(scene):
-        return False
+    return (bpy.data.colorspace.working_space == 'Linear Rec.709' and export_memory._independent_reader(scene)
+            and _native_stack(scene))
+
+
+def _native_stack(scene):
+    from . import crop_node, levels_node, native_effects
+
     kinds = []
     for effect in scene_pipeline.effects(scene, 'RENDER'):
         root = effect.node_group
@@ -333,6 +384,87 @@ def standard_workflow(scene):
     return (len(kinds) >= 3 and kinds[:2] == [compositor.READER_TYPE, compositor.DEVELOPER_TYPE]
             and kinds[-1] in film_node.FILM_TYPES and kinds[2:-1] in (
                 [], [retouch_node.TYPE], [crop_node.TYPE], [retouch_node.TYPE, crop_node.TYPE]))
+
+
+def _linked(socket, source):
+    links = active_input_links(socket) if socket else ()
+    return len(links) == 1 and links[0].from_socket == source
+
+
+def identity_card(node):
+    """Verify the actual image path, including the private group's bypass."""
+    tree = node.node_tree
+    end = scene_pipeline.output_socket(tree)
+    source = tree.nodes.get('Source')
+    if not end or not source or source.type != 'GROUP_INPUT':
+        return False
+    if node.bl_idname == retouch_node.TYPE:
+        switch = tree.nodes.get('Retouch')
+        if (not switch or switch.bl_idname != 'CompositorNodeSwitch' or switch.mute
+                or switch.inputs['Switch'].is_linked or switch.inputs['Switch'].default_value
+                or not _linked(end, switch.outputs[0])):
+            return False
+        end = switch.inputs['Off']
+    return _linked(end, source.outputs['Image'])
+
+
+def _linear_workflow_input(scene, film):
+    """Bypass the pre-Film render only for a verified, unchanged RGB decode.
+
+    Called on the isolated export scene after standard_workflow. Check the
+    actual render edges and the private bypasses again, independently of
+    preview toggles. A translated, exposed or transparent input needs Blender.
+    """
+    from contextlib import closing
+    import OpenImageIO as oiio
+    from . import crop_node, native_effects
+
+    try:
+        cards = scene_pipeline.effects(scene, 'RENDER')
+        if (len(cards) < 5 or scene.render.resolution_percentage != 100
+                or (scene.render.compositor_device != 'CPU' and scene.render.compositor_precision != 'FULL')
+                or scene.render.use_border or scene.render.use_multiview):
+            return
+        _, developer, retouch, transform, scan = (native_effects.effect_node(e) for e in cards[:5])
+        if (scan != film or retouch.bl_idname != retouch_node.TYPE or transform.bl_idname != crop_node.TYPE
+                or retouch_node.enabled(retouch) or not identity_card(retouch) or not identity_card(transform)):
+            return
+        for card, current, previous in ((cards[4], scan, transform), (cards[3], transform, retouch)):
+            _, source, path = scene_pipeline.source_socket(
+                scene, current.inputs['Image'], effect=card, mode='RENDER', require_type='RGBA')
+            if path or source != previous.outputs['Image']:
+                return
+        nodes = developer.node_tree.nodes
+        meter = nodes['Meter Offset']
+        if (meter.use_clamp or not _linked(scene_pipeline.output_socket(developer.node_tree),
+                                           nodes['Exposure'].outputs['Image'])
+                or not _linked(meter.inputs[0], nodes['Developer Input'].outputs['Exposure'])
+                or not _linked(nodes['Exposure'].inputs['Exposure'], meter.outputs[0])):
+            return
+        direct = direct_raw_image(scene, retouch, 'RENDER')
+        if not direct or direct[1] != 0.:
+            return
+        image, _ = direct
+        size = scene.render.resolution_x, scene.render.resolution_y
+        if (image.packed_file or image.library or not image.is_float or tuple(image.size) != size
+                or image != nodes['Developed RAW'].image):
+            return
+        path = Path(bpy.path.abspath(image.filepath))
+        if not path.is_file():
+            return
+        reader = oiio.ImageInput.open(str(path))
+        if not reader:
+            return
+        with closing(reader):
+            spec = reader.spec()
+            if (tuple(spec.channelnames) == ('R', 'G', 'B') and spec.format == oiio.FLOAT
+                    and spec.depth == 1 and not spec.deep and (spec.width, spec.height) == size
+                    and (spec.full_width, spec.full_height) == size
+                    and not (spec.x or spec.y or spec.full_x or spec.full_y)
+                    and spec.get_int_attribute('Orientation', 1) == 1):
+                return path
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return  # The regular capture remains available for edited graphs.
 
 
 def _centered(folder):
@@ -383,7 +515,7 @@ def _detach_centered(scene, root, node, stack):
 
 
 def _process(scene, root, node, path, folder, output, *, temporary=False, mode='RENDER',
-             optimize=False, omit_empty=False, masks=()):
+             optimize=False, omit_empty=False, masks=(), linear_input=None):
     direct = direct_raw_input(scene, node, folder, mode)
     if node.bl_idname == retouch_node.TYPE:
         from . import portrait_mask
@@ -396,29 +528,37 @@ def _process(scene, root, node, path, folder, output, *, temporary=False, mode='
         source, exposure = direct
         return film_backend.process(source, output, params, temporary=temporary, raw_exposure=exposure,
                                     memory=optimize)
-    pixels = _capture(scene, root, node, path, folder, mode, record_origin=optimize)
+    pixels = linear_input or _capture(scene, root, node, path, folder, mode, record_origin=optimize)
     released = 0
-    if optimize and temporary and mode == 'RENDER' and sys.platform == 'darwin' and _centered(folder):
+    if optimize and temporary and mode == 'RENDER' and sys.platform == 'darwin' and (linear_input or _centered(folder)):
         from . import export_memory
         released = export_memory.release_captured_inputs(scene, masks)
         if masks:
             params['_portrait'] = True
     return film_backend.process(pixels, output, params, temporary=temporary, memory=optimize,
+                                raw_exposure=0. if linear_input else None,
                                 released_pixels=released)
 
 
 @contextmanager
-def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
+def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False, mask_hints=None):
     with ExitStack() as stack:
         masks = []
         for index, ((root, node), path) in enumerate(passes.items()):
             work = folder / f'film-{index}'
             work.mkdir()
             output = work / 'result.exr'
+            linear = None
+            if optimize and mode == 'RENDER' and not masks and not path and node.bl_idname in film_node.FILM_TYPES:
+                linear = _linear_workflow_input(scene, node)
             switch = (retouch_node.empty_mask_switch(node)
                       if optimize and node.bl_idname == retouch_node.TYPE else None)
-            result = _process(scene, root, node, path, work, output, temporary=True, mode=mode,
-                              optimize=optimize, omit_empty=switch is not None, masks=masks)
+            if (mode == 'PREVIEW' and mask_hints and not path and node.bl_idname == retouch_node.TYPE
+                    and _reuse_mask(scene, node, mask_hints, output)):
+                result = None
+            else:
+                result = _process(scene, root, node, path, work, output, temporary=True, mode=mode,
+                                  optimize=optimize, omit_empty=switch is not None, masks=masks, linear_input=linear)
             if switch is not None and result is False:
                 _change(stack, switch, 'default_value', False)
                 continue
@@ -448,7 +588,7 @@ def _materialize(scene, passes, folder, mode='RENDER', *, optimize=False):
                     image.alpha_mode = 'PREMUL'
                 stack.callback(film_node.apply_result, node, node.node_tree.nodes['Film Result'].image)
                 film_node.apply_result(node, image)
-                if optimize and _centered(work):
+                if optimize and (linear or _centered(work)):
                     _detach_centered(scene, root, node, stack)
         yield
 
@@ -490,7 +630,7 @@ def _scene_film_passes(instances):
     return passes
 
 
-def preview(scene, tree, node, output, *, capture_only=False):
+def preview(scene, tree, node, output, *, capture_only=False, mask_hints=None):
     """Render a node in the snapshot, honoring paused previews on its inputs."""
     if not _needs_bake(node):
         raise ValueError('The selected effect no longer needs a preview')
@@ -504,7 +644,8 @@ def preview(scene, tree, node, output, *, capture_only=False):
     # under the snapshot directory the parent removes once the worker exits.
     with TemporaryDirectory(dir=Path(output).parent, prefix='spektrafilm-preview-') as tmp:
         folder = Path(tmp)
-        with _materialize(scene, nodes, folder, 'PREVIEW'):
+        hints = mask_hints if capture_only and len(nodes) == 1 and node.bl_idname in film_node.FILM_TYPES else None
+        with _materialize(scene, nodes, folder, 'PREVIEW', mask_hints=hints):
             if capture_only:
                 _capture(scene, root, node, path, folder, 'PREVIEW').replace(output)
             else:

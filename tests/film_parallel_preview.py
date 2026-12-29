@@ -4,8 +4,10 @@
 blender -b --offline-mode --python-exit-code 1 -P tests/film_parallel_preview.py -- --installed --real-film
 """
 from importlib import import_module
+import json
 from pathlib import Path
 import runpy
+from shutil import copyfile
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -235,6 +237,109 @@ def lifecycle(scene, film, mask):
     print('PASS single launch, independent failure, switch, pause, undo, export and shutdown', flush=True)
 
 
+def mask_reuse(scene, film, mask):
+    """Use a verified detector result for Film's capture and rerun on any mismatch."""
+    bake = preview.film_bake
+    detector = import_module(native.__package__ + '.portrait_mask')
+    preview._stop()
+    key = preview._key(mask)
+    preview._seen[key] = preview._signature(mask, scene)[0]
+    preview._seen[preview._key(film)] = preview._signature(film, scene)[0]
+    detection = preview._start(key, scene, mask)
+    try:
+        detection.process.wait(timeout=90)
+        preview._complete(detection, {key: (scene, mask, ())})
+    finally:
+        detection.cleanup()
+    mask.smoothing = 15.
+    assert preview._mask_hints, (detection.mask_source, preview._seen[key], mask.status)
+    assert bake._native_stack(scene)
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        key = preview._key(film)
+        with (patch.object(preview, '_session', Mock(captured=None, last=monotonic(), folder=folder)) as worker,
+              patch.object(preview.film_session, 'publish') as publish):
+            worker.process.poll.return_value = None
+            preview._interactive(key, scene, film, SimpleNamespace(name=tmp), None, 'new-input', False)
+        req = json.loads(json.dumps(publish.call_args.args[1]))
+        hints = req['mask_hints']
+        image = preview._result_image(mask)
+        digest = image['photo_editor_decode_cache']
+        source, filename = hints[digest]
+        assert image['retouch_faces'] == 1
+        assert source == bake.mask_source(scene, mask)
+        assert Path(filename).is_file()
+
+        def capture(name):
+            path = folder / (name + '.exr')
+            start = monotonic()
+            preview.film_session._capture(req, path, lambda _: import_module(native.__package__))
+            print(f'Film input {name}: {monotonic() - start:.3f}s', flush=True)
+            return oiio.ImageBuf(str(path)).get_pixels(oiio.FLOAT)
+
+        with patch.object(detector, 'process', side_effect=AssertionError('Duplicate detection')):
+            actual = capture('cached')
+        source[1] += 1.
+        # Compare both full compositor paths with identical detector bytes.
+        # Independent model runs can vary slightly in floating point.
+        def same_mask(source, output, **options):
+            copyfile(filename, output)
+
+        with patch.object(detector, 'process', side_effect=same_mask) as process:
+            baseline = capture('same-mask')
+            process.assert_called_once()
+        np.testing.assert_array_equal(actual.view(np.uint32), baseline.view(np.uint32))
+        with patch.object(detector, 'process', wraps=detector.process) as process:
+            reference = capture('fallback')
+            process.assert_called_once()
+        print('Independent detector max abs:', np.abs(reference - actual).max(), flush=True)
+        np.testing.assert_allclose(actual, reference, atol=1e-6, rtol=0)
+        source[1] -= 1.
+        path = folder / 'reuse.exr'
+        assert bake._reuse_mask(scene, mask, hints, path)
+        assert path.read_bytes() == Path(filename).read_bytes()
+        mask.mask_edits = '{"faces":[],"weights":[],"rest":0.65,"strokes":[]}'
+        assert not bake._reuse_mask(scene, mask, hints, path)
+        mask.mask_edits = ''
+        developer = native.effect_node(scene.compositor_effects[1])
+        exposure = developer.exposure
+        developer.exposure += .5
+        assert not bake._reuse_mask(scene, mask, hints, path)
+        developer.exposure = exposure
+        source[2][-1] += 1
+        assert not bake._reuse_mask(scene, mask, hints, path)
+        source[2][-1] -= 1
+        scene.compositor_effects[2].enable_for_render = False
+        assert not bake._reuse_mask(scene, mask, hints, path)
+        scene.compositor_effects[2].enable_for_render = True
+        probe = folder / (digest + '.exr')
+        # Give the test a private file so a bad hash never damages a real digest cache.
+        original = image.filepath
+        try:
+            image.filepath = hints[digest][1] = str(probe)
+            assert not bake._reuse_mask(scene, mask, hints, path)
+            probe.write_bytes(b'broken mask')
+            assert not bake._reuse_mask(scene, mask, hints, path) and not path.exists()
+        finally:
+            image.filepath = original
+            hints[digest][1] = filename
+        assert bake._reuse_mask(scene, mask, hints, path)
+        image.pack()
+        assert not bake._reuse_mask(scene, mask, hints, path)
+        bake.direct_raw_image(scene, mask)[0].pack()
+        assert not bake.mask_source(scene, mask)
+        preview._before_history_change()
+        assert not preview._mask_hints
+        # Reload the exact request through the same snapshot entry point as a child.
+        request = json.loads(json.dumps(publish.call_args.args[1]))
+        loader = import_module(native.__package__ + '.worker')._load_snapshot
+        with patch.object(detector, 'process', side_effect=AssertionError('Snapshot repeated detection')):
+            preview.film_session._capture(request, path, loader)
+        snapshot = oiio.ImageBuf(str(path)).get_pixels(oiio.FLOAT)
+        np.testing.assert_array_equal(snapshot.view(np.uint32), actual.view(np.uint32))
+    print('PASS verified portrait reuse, bit-exact Film input, EV, file, graph, corruption and undo guards', flush=True)
+
+
 def render(scene, film, mask):
     with (patch.object(preview, '_start', wraps=preview._start) as start,
           patch.object(preview, '_snapshot', side_effect=AssertionError('Unexpected snapshot'))):
@@ -283,5 +388,7 @@ with TemporaryDirectory() as folder, patch.object(preview, 'bpy', context):
         lifecycle(*nodes)
         if '--real-film' in sys.argv:
             render(*nodes)
+        if '--real-film' in sys.argv or '--mask-reuse' in sys.argv:
+            mask_reuse(*nodes)
     finally:
         preview._stop()

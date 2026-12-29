@@ -853,6 +853,28 @@ def change_look(photo, area, region, look):
     print('PASS changing Film while native detail is in flight', flush=True)
 
 
+def compare_film_scope(scene):
+    from unittest.mock import patch
+    from bl_ext.user_default.raw_photo_editor import film_scope
+    node = native_effects.effect_node(scene.compositor_effects[5])
+    film = native_effects.effect_node(scene.compositor_effects[4])
+    image = film_preview._result_image(film)
+    measured = film_scope.lookup(image)
+    assert measured is not None, (image, list(film_scope._recent))
+    start = monotonic()
+    actual = levels_node.capture(scene, node)
+    cached = monotonic() - start
+    assert actual is measured
+    with patch.object(film_scope, 'lookup', return_value=None):
+        start = monotonic()
+        reference = levels_node.capture(scene, node)
+        elapsed = monotonic() - start
+    assert (actual.low, actual.high, actual.count) == (reference.low, reference.high, reference.count)
+    assert actual.rgb.tobytes() == reference.rgb.tobytes()
+    print('SCOPE', tuple(image.size), 'readback_s', round(elapsed, 6), 'lookup_s', round(cached, 6),
+          'payload_bytes', actual.rgb.nbytes, flush=True)
+
+
 def check_automatic(window, area, region, red, blue, select):
     """Check the native Viewer and every full Reader launch, including revisits."""
     from unittest.mock import patch
@@ -985,6 +1007,8 @@ def check_automatic(window, area, region, red, blue, select):
             yield from settled_fit(red, start, 'first automatic', initial)
         assert launches == [native[red.uid]], launches
         if six_stages:
+            if not omit_film and hasattr(film_preview, 'film_scope'):
+                compare_film_scope(red.scene)
             if raw_dng:
                 check_raw(red, 'full')
             mode = 'omit-film' if omit_film else 'omit-grain' if omit_grain else 'all'

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.9 — 2026-12-29
+
+- Film previews can pass exact whole-frame endpoints and a bounded RGB histogram to Auto Level. Opening Levels and zooming into a finished scan can skip another full-image read. New Levels cards also need two fewer whole-frame measurements.
+- Film can reuse a verified, unpainted portrait mask in the active preview. Export still evaluates the original full-resolution detector. Retouch skips an unused blur when spot, eye and tone corrections are zero.
+- A neutral Developer, inactive Retouch and unchanged Transform can feed an opaque linear RGB decode directly into Film during export. Exposure adjustments, transparent photos and transformed images keep their existing compositor path. Film stocks, sampling and grain settings are unchanged.
+
 ## 1.5.1-beta.8 — 2026-12-29
 
 - The Viewer no longer waits for cancelled preview processes to exit. Export cancellation reports its progress while keeping recovery files safe. Export and thumbnail workers run at lower scheduling priority.

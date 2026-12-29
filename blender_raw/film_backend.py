@@ -227,7 +227,7 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
 
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
-            released_pixels=0, interactive=False, draft_cache=None, timings=None):
+            released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
                                             draft_cache=draft_cache, timings=timings)
@@ -259,4 +259,13 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
             raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
     if timings is not None:
         timings['write_s'] = monotonic()-writing
+    if scope is not None and interactive and not draft and opaque and count == 4:
+        if __package__:
+            from . import film_scope
+        else:
+            import film_scope
+        try:
+            scope['digest'] = film_scope.write(Path(destination).with_suffix('.rgb'), pixels)
+        except (MemoryError, OSError, ValueError, OverflowError):
+            pass  # Optional. The host can always sample the loaded image.
     return domain

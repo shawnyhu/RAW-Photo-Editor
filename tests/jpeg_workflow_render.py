@@ -84,16 +84,18 @@ def setup(path):
             compositor.READER_TYPE, compositor.DEVELOPER_TYPE, retouch_node.TYPE,
             crop_node.TYPE, film_node.FILM_TYPE, levels_node.TYPE]
         assert all(card.enable_for_render for card in stack)
-        effects.set_input_value(stack[1], 'Exposure', -.25)
         retouch, transform, film, levels = map(effects.effect_node, stack[2:])
-        retouch.selection = 'AUTO'
-        retouch.smoothing, retouch.texture = 8, 98
-        transform.orientation = crop_geometry.ACTIONS['FLIP_X']
+        identity = getattr(options, 'identity', False)
+        if not identity:
+            effects.set_input_value(stack[1], 'Exposure', -.25)
+            retouch.selection = 'AUTO'
+            retouch.smoothing, retouch.texture = 8, 98
+            transform.orientation = crop_geometry.ACTIONS['FLIP_X']
         film_node.apply_stock_defaults(film, 'fujifilm_eterna_250')
         film.grain_model = 'Production'  # Explicit on beta.3 for the same workload.
         film.grain = True
         levels.auto_level = True
-        assert retouch_node.enabled(retouch) and film_node.recipe(film)['grain_model'] == 1
+        assert bool(retouch_node.enabled(retouch)) != identity and film_node.recipe(film)['grain_model'] == 1
     scene.render.compositor_device = 'CPU'
     scene.render.compositor_precision = 'FULL'
     settings = scene.render.image_settings
@@ -110,7 +112,7 @@ def check_image(path, width, height, baseline):
     middle = pixels[height*2//5:height*3//5, width*2//5:width*3//5]
     rgb = middle.mean(axis=(0, 1))
     if not baseline:
-        assert contrast > 50, contrast
+        assert (contrast < -50 if getattr(options, 'identity', False) else contrast > 50), contrast
         assert 30 < rgb.mean() < 225 and np.ptp(rgb) < 25, rgb
     return dict(gray_rgb=rgb.round(2).tolist(), contrast=round(float(contrast), 2),
                 sha256=hashlib.sha256(pixels).hexdigest())
@@ -270,10 +272,11 @@ def export(folder, photo, index, batch):
         native.update({k: v - start_pressure[k] for k, v in _pressure().items()})
     result = json.loads(report.read_text(encoding='utf-8').splitlines()[-1])
     assert result.get('ok'), result
-    assert list(timings) == [retouch_node.TYPE, film_node.FILM_TYPE], timings
+    expected = [] if getattr(options, 'identity', False) else [retouch_node.TYPE]
+    assert list(timings) == [*expected, film_node.FILM_TYPE], timings
     assert batch.created + batch.reused == before + 1
     assert 'film_seconds' in native
-    return dest, dict(seconds=round(elapsed - verify_seconds, 4), retouch_mask=timings[retouch_node.TYPE],
+    return dest, dict(seconds=round(elapsed - verify_seconds, 4), retouch_mask=timings.get(retouch_node.TYPE, 0.),
                       capture_and_film=timings[film_node.FILM_TYPE], **native)
 
 
@@ -330,6 +333,7 @@ if __name__ == '__main__':
     parser.add_argument('--trace-setup', action='store_true')
     parser.add_argument('--trace-film-input', action='store_true')
     parser.add_argument('--sequence', action='store_true')
+    parser.add_argument('--identity', action='store_true', help='Leave the first four cards at neutral settings')
     parser.add_argument('--portraits', action='store_true')
     parser.add_argument('--check-cleanup', action='store_true',
                         help='Check that repeated exports retain no private worker graphs or stale photo images')
