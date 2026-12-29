@@ -118,7 +118,8 @@ def source_id(source):
     return source, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None):
+def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None,
+                   receipt=None, reuse=False):
     """Keep exposure, alpha handling and validation identical across Film passes."""
     if timings is not None:
         started = monotonic()
@@ -207,7 +208,26 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
     if timings is not None:
         native_start = monotonic()
         timings.update(input_s=native_start-started, draft_hit=cached is not None)
-    pixels = spektrafilm_engine.render_rgba(pixels, **recipe)
+    result = None
+    if not draft and tile is None and alpha is None and (receipt is not None or reuse):
+        if __package__:
+            from . import film_reuse
+        else:
+            import film_reuse
+        if receipt is not None:
+            film_reuse.identify(receipt, pixels, recipe, spektrafilm_engine)
+        elif reuse:
+            batch = spektrafilm_engine._batch.get()
+            if batch and not batch.preview and batch.scans:
+                result = film_reuse.read(batch.scans, pixels, recipe, spektrafilm_engine)
+                if result is not None:
+                    batch.scan_hits += 1
+    if timings is not None and receipt is not None:
+        identified = monotonic()
+        timings['identify_s'] = identified - native_start
+        native_start = identified
+    pixels = result if result is not None else spektrafilm_engine.render_rgba(pixels, **recipe)
+    del result
     if timings is not None:
         timings['renderer_s'] = monotonic()-native_start
     if len(channels) == 3 and raw_exposure is None:
@@ -227,10 +247,13 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
 
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
-            released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None):
+            released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None,
+            receipt=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
-                                            draft_cache=draft_cache, timings=timings)
+                                            draft_cache=draft_cache, timings=timings,
+                                            receipt=receipt if interactive and not temporary else None,
+                                            reuse=memory and temporary and not interactive)
     if timings is not None:
         writing = monotonic()
     height, width, count = pixels.shape

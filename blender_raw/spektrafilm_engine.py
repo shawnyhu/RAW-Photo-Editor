@@ -165,7 +165,8 @@ class _Batch:
     """One serial worker owns one renderer. Export has stricter reuse rules."""
     def __init__(self):
         self.handle = ct.c_void_p()
-        self.created = self.reused = 0
+        self.created = self.reused = self.scan_hits = 0
+        self.scans = ()
         self.preview = False
         self._preparing = None
 

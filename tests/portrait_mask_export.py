@@ -24,6 +24,30 @@ worker = import_module('.worker', addon.__name__)
 mask = import_module('.portrait_mask', addon.__name__)
 
 
+def previous_mean(values, radius):
+    """Padded row prefixes and transposed second pass used before beta.10."""
+    n = 2*radius + 1
+    for _ in range(2):
+        work = np.pad(values.astype(np.float64), ((0, 0), (radius+1, radius)), mode='edge')
+        np.cumsum(work, axis=1, out=work)
+        values = ((work[:, n:] - work[:, :-n]) / n).astype(np.float32).T
+    return values
+
+
+def exact_prefixes():
+    rng = np.random.default_rng(428)
+    for h, w in ((1, 2048), (3, 1536), (31, 511), (32, 512), (33, 513), (64, 919),
+                 (65, 1024), (129, 1365), (233, 2048), (2048, 677)):
+        values = rng.uniform(-1., 1., (h, w)).astype(np.float32)
+        for a in (values, values[::-1, ::-1], np.asfortranarray(values)):
+            radius = max(2, round(max(h, w) / 180))
+            expected = previous_mean(a, radius)
+            actual = mask._mean(a, radius)
+            assert not np.shares_memory(actual, a)
+            assert actual.tobytes() == expected.tobytes(), (h, w, a.strides)
+    print('PASS streaming vertical prefixes match the transposed filter across edges and strip boundaries')
+
+
 def exact_filter():
     """Check the guided filter against the original, non-reusing equations."""
     rng = np.random.default_rng(221)
@@ -32,13 +56,13 @@ def exact_filter():
         probability = rng.random((h, w), dtype=np.float32)
         guide = rgb @ np.array([.2126, .7152, .0722], np.float32)
         radius = max(2, round(max(h, w) / 180))
-        mean = mask._mean(guide, radius)
-        base = mask._mean(probability, radius)
-        variance = mask._mean(guide * guide, radius) - mean * mean
-        covariance = mask._mean(guide * probability, radius) - mean * base
+        mean = previous_mean(guide, radius)
+        base = previous_mean(probability, radius)
+        variance = previous_mean(guide * guide, radius) - mean * mean
+        covariance = previous_mean(guide * probability, radius) - mean * base
         a = covariance / (variance + .0025)
         b = base - a * mean
-        reference = mask._mean(a, radius) * guide + mask._mean(b, radius)
+        reference = previous_mean(a, radius) * guide + previous_mean(b, radius)
         assert mask._refine(rgb, probability).tobytes() == reference.tobytes()
     print('PASS guided filter identical float32 planes')
 
@@ -153,12 +177,14 @@ def multiple_faces(folder):
     candidate = analyze(folder / 'candidate.exr')
     mask._session.cache_clear()
     with (patch.object(mask, '_mask_roi', return_value=oiio.ROI()),
+          patch.object(mask, '_mean', previous_mean),
           patch.object(mask, '_read_for_resize')):
         reference = analyze(folder / 'full.exr')
     assert candidate == reference
     print('PASS two-person mask and geometry identical', candidate[0])
 
 
+exact_prefixes()
 exact_filter()
 exact_regions()
 with TemporaryDirectory(prefix='photo-mask-export-') as tmp:

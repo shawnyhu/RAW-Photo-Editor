@@ -633,6 +633,10 @@ def _launch_export(cleanup, directory, request, overwrite, checkpoint, *, resume
     req = dict(request, mode="export", package=__package__, overwrite=overwrite,
                snapshot=snapshot, report=str(report), staging=staging, scratch=str(scratch),
                keep_recovery=bool(checkpoint))
+    # Transient receipts never enter recovery snapshots or project data.
+    from . import film_reuse
+    if not resume and not req.get('low_memory') and (scans := film_reuse.offers()):
+        req['film_scans'] = scans
     proc, proc_dir = _start(req, blender=True)
     cleanup.callback(proc_dir.cleanup)
     total = len(request["items"])

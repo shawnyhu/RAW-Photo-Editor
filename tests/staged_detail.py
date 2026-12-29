@@ -143,6 +143,81 @@ def display_modes():
     print('PASS disabled overlay for channels, tiling, painting and non-rendered display')
 
 
+def first_draw(folder):
+    # The zoom control already reports 1:1 while View2D still describes Fit.
+    image = Obj(session_uid=6, size=(384, 256), type='COMPOSITING', use_view_as_render=True)
+    space = Obj(mode='VIEW', image=image, show_repeat=False, display_channels='COLOR', zoom_percentage=200.)
+    window = Obj(scene=Obj(session_uid=4), screen=Obj(session_uid=3), as_pointer=lambda: 2)
+    area = Obj(spaces=Obj(active=space), as_pointer=lambda: 4)
+    region = Obj(width=96, height=64, as_pointer=lambda: 5, view2d=Obj())
+
+    def snapshot(scale, cx, cy):
+        region.view2d.region_to_view = lambda x, y: (cx + (x-48)/(384*scale), cy + (y-32)/(256*scale))
+        return preview_view._snapshot(window, area, region)
+
+    stale = snapshot(.25, .5, .5)
+    live = snapshot(2., .615, .385)
+    assert not stale.zoom_drawn and live.zoom_drawn
+    assert stale == snapshot(2., .5, .5)  # Draw readiness is not part of the cache identity.
+    for case in ('cached', 'fresh', 'timeout', 'fit', 'drawn', 'cold'):
+        with fixture(folder) as s:
+            intent = (4, s.photo.uid, s.photo.decode_key, 0)
+            reader = Mock(bl_idname=adaptive.compositor.READER_TYPE, photo_uid=s.photo.uid)
+            film = Mock(bl_idname=film_node.FILM_TYPE)
+            branch = [(None, reader, ()), (None, film, ())]
+            fresh = (intent, s.full) if case == 'fresh' else None
+
+            def apply(photo, req, **kwargs):
+                photo.image = ID(size=(768, 512), session_uid=2, filepath=str(s.full), library=None)
+                photo.scene.render.resolution_x, photo.scene.render.resolution_y = photo.image.size
+                s.signature = photo.decode_key = 'full'
+
+            with (patch.object(adaptive, '_visible', return_value=s.photo),
+                  patch.object(adaptive, '_intent', intent), patch.object(adaptive, '_due', 0.),
+                  patch.object(adaptive, '_fresh', fresh), patch.object(adaptive, '_worker', None),
+                  patch.object(adaptive, '_swap', None), patch.object(adaptive, '_draw_wait', None),
+                  patch.object(adaptive, '_modal', return_value=False), patch.object(jobs, 'redraw'),
+                  patch.object(adaptive.scene_pipeline, 'upstream', return_value=branch),
+                  patch.object(preview_view, 'capture_views', return_value=(stale,)) as capture,
+                  patch.object(catalog, 'request', return_value=s.requests[0][1]) as request,
+                  patch.object(catalog, 'apply_image', side_effect=apply) as bind_reader,
+                  patch.object(tile, 'stage', return_value=True) as stage,
+                  patch.object(tile, '_send', wraps=tile._send) as send):
+                if case == 'cold':
+                    request.return_value = {'output': str(folder / 'missing.exr')}
+                    with (patch.object(catalog, 'packed_decode', return_value=False),
+                          patch.object(adaptive, '_start_decode') as decode):
+                        adaptive._update(1., True)
+                        decode.assert_called_once()
+                        assert not adaptive._draw_wait and not send.called
+                    continue
+                if case != 'drawn':
+                    assert 0 < adaptive._update(1., True) <= .016
+                    assert not send.called and not bind_reader.called and not stage.called
+                    assert adaptive._fresh == fresh
+                if case == 'timeout':
+                    adaptive._update(1.07, True)
+                    bind_reader.assert_called_once()
+                    assert not send.called and adaptive._swap[2] == (stale,)
+                    continue
+                if case == 'fit':
+                    capture.return_value = (replace(stale, zoom=.25, zoom_drawn=True),)
+                    adaptive._update(1.01, True)
+                    assert not send.called and not bind_reader.called and not adaptive._intent
+                    continue
+                capture.return_value = (live,)
+                adaptive._update(1.01, True)
+                if case == 'fresh':
+                    stage.assert_called_once()
+                    assert stage.call_args.args[1] == (live,) and not bind_reader.called
+                    continue
+                send.assert_called_once()
+                assert tile._detail.view.center == live.center
+                box = json.loads(s.inbox.read_text())['plan']['box']
+                assert abs(sum(box[::2])/2 - .615*768) < 1 and abs(sum(box[1::2])/2 - .385*512) < 1
+    print('PASS warm 1:1 waits for the live center, fresh handoff, timeout, Fit and immediate cold decode')
+
+
 def header(s):
     # The Reader still has Fit dimensions. Keep Fit reachable from the
     # header while the requested 1:1 detail is displayed above that image.
@@ -233,6 +308,7 @@ with TemporaryDirectory() as root:
         admission(state)
         handoff(state)
     raw_handoff(folder)
+    first_draw(folder)
     display_modes()
     invalidation(folder)
 print('STAGED_DETAIL_PASS')

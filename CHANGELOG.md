@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.10 — 2026-12-29
+
+- Export can reuse a finished full-size Film scan from the current session. It develops the original, verifies the complete input pixels, recipe, frame, renderer resources and cached file, then runs the remaining effects and output conversion. Drafts and viewport tiles never qualify.
+- When zoom and pan arrive together, the Viewer waits briefly for the drawn viewport before choosing its first detail tile. Equivalent in-flight Film requests can share one verified scan.
+- Retouch processes the vertical part of its guided filter in strips. The detection models, working resolution and precision stay the same.
+
 ## 1.5.1-beta.9 — 2026-12-29
 
 - Film previews can pass exact whole-frame endpoints and a bounded RGB histogram to Auto Level. Opening Levels and zooming into a finished scan can skip another full-image read. New Levels cards also need two fewer whole-frame measurements.

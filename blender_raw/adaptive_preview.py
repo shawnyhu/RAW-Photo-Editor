@@ -141,6 +141,8 @@ _intent = None
 _due = 0.
 _swap = None
 _failure = None
+_WAIT_FOR_DRAW = object()
+_draw_wait = None
 
 
 def _modal():
@@ -166,7 +168,7 @@ def _visible():
 
 def _refine(photo, limit, views, now, *, prepare_only=False):
     """Stage every calibration on disk before rebinding any visible node."""
-    global _worker, _swap, _fresh
+    global _worker, _swap, _fresh, _draw_wait
     from . import film_preview, jobs
     scene = photo.scene
     # A paused Film with a held result cuts off its upstream Reader. Respect
@@ -201,11 +203,31 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
     if (not limit and views and film_preview.busy()
             and viewport_tile.waiting_for_fit(scene, views, source_edge(photo), now - _due)):
         return True
+    # A warm decode can be ready before the first 1:1 redraw. Publishing
+    # Fit's center here would occupy the serial renderer with a stale tile.
+    # Keep the fresh decode eligible until the scheduler sees the live pan.
+    detail_views = views
+    if not limit and views and not viewport_tile.staged():
+        target = max((v for v in views if v.detail_visible), key=lambda v: v.zoom * max(v.size), default=None)
+        if (target and not target.zoom_drawn and max(target.size) < source_edge(photo)
+                and target.zoom * max(target.size) >= .96 * source_edge(photo)
+                and any(n.bl_idname in film_node.FILM_TYPES for n in branch)):
+            # Start the deadline on the first stale observation. A decode
+            # or a long UI frame may already have outlasted the click.
+            token = (_intent, _due)
+            if not _draw_wait or token != _draw_wait[0]:
+                _draw_wait = token, now + .064
+            if now < _draw_wait[1]:
+                return _WAIT_FOR_DRAW
+            # A hidden or suspended Viewer must never strand the Reader.
+            # Keep its snapshot for framing, but omit the speculative tile.
+            detail_views = ()
+    _draw_wait = None
     # Do this once per new decode. Cached zooms can already have a complete
     # Film scan and must never wait for a speculative detail.
     fresh, _fresh = _fresh, None
-    if (not limit and views and fresh == (_intent, Path(requests[0][1]['output']))
-            and viewport_tile.stage(photo, views, requests)):
+    if (not limit and detail_views and fresh == (_intent, Path(requests[0][1]['output']))
+            and viewport_tile.stage(photo, detail_views, requests)):
         return True
     # Never retain RNA objects while a worker is running. Reconstruct requests
     # from the current source file, WB, profiles and LUT at commit time.
@@ -214,9 +236,9 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
     catalog.apply_image(photo, requests[0][1], developments=developments)
     film_preview.resolution_changed(scene)
     _swap = (scene.session_uid, photo.decode_key, views)
-    if not limit:
+    if not limit and detail_views:
         staged = viewport_tile.staged()
-        viewport_tile.request(scene, views)
+        viewport_tile.request(scene, detail_views)
         if staged and viewport_tile.active() and not film_preview.busy():
             # Submit through the normal scheduler now, before the Reader
             # composite prevents it from seeing the new resolution.
@@ -327,7 +349,10 @@ def _update(now, can_start):
         if automatic and film_preview.busy():
             _refine(photo, 0, views, now, prepare_only=True)
             return .05
-        if _refine(photo, limit, views, now) is False:
+        result = _refine(photo, limit, views, now)
+        if result is _WAIT_FOR_DRAW:
+            return .012
+        if result is False:
             _due = now + .5
             return .2
         if viewport_tile.staged():
@@ -353,12 +378,12 @@ def tick(can_start):
 
 @persistent
 def reset(*_args):
-    global _swap, _intent, _failure, _fresh
+    global _swap, _intent, _failure, _fresh, _draw_wait
     _idle_canvas.reset()
     if _worker:
         _worker.cancel()
     viewport_tile.clear()
-    _swap = _intent = _failure = _fresh = None
+    _swap = _intent = _failure = _fresh = _draw_wait = None
 
 
 def stop(uids=None):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Keep the native Image Editor framing stable across preview size changes."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isclose, isfinite
 
 import bpy
@@ -18,6 +18,7 @@ class ViewerSnapshot:
     image_height: int
     center: tuple
     detail_visible: bool = True
+    zoom_drawn: bool = field(default=True, compare=False)
 
     @property
     def size(self):
@@ -59,10 +60,13 @@ def _snapshot(window, area, region):
     w, h = region.width, region.height
     u, v = region.view2d.region_to_view(0, 0)
     x, y = region.view2d.region_to_view(w, h)
-    # zoom_percentage tracks the native zoom even *before* the next redraw.
-    # space.zoom is derived from the last draw and the current image size.
-    return ViewerSnapshot(key, w, h, space.zoom_percentage / 100., *image.size,
-                          ((u + x) / 2., (v + y) / 2.), detail_visible(space))
+    # The zoom setter is immediate. Until the next draw, View2D can
+    # still describe Fit, including its old center before a simultaneous pan.
+    zoom = space.zoom_percentage / 100.
+    size = tuple(image.size)
+    drawn = isclose((x - u) * size[0] * zoom, w, abs_tol=1., rel_tol=.001)
+    return ViewerSnapshot(key, w, h, zoom, *size, ((u + x) / 2., (v + y) / 2.),
+                          detail_visible(space), drawn)
 
 
 def capture_views(scene):

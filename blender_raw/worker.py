@@ -176,11 +176,14 @@ def _export_items(req, package, batch):
                 preload = bpy.app.background and not req.get("low_memory")
                 sources, developers, needs_film = _render_inputs(
                     package, photo, source_scene, model_setup=setup if preload else None)
+                # Keep the original parallel startup for other items. When
+                # this photo has a candidate, initialize on a real miss only.
+                batch.scans = req.get('film_scans', {}).get(photo.uid, ())
                 if not needs_film:
                     # Release the previous photo's GPU buffers before decoding a
                     # full-resolution non-film item on a shared-memory device.
                     batch.reset()
-                elif not req.get("low_memory"):
+                elif not req.get("low_memory") and not batch.scans:
                     batch.prepare()
                 for source in sources:
                     binding = req["bindings"].get(source.uid, {})
@@ -207,8 +210,11 @@ def _export_items(req, package, batch):
                     temporary_groups=temporary_groups,
                     output_settings=output_scene.render.image_settings if output_scene else None)
                 setup.close()
+                hits = batch.scan_hits
                 package.compositor.export_photo(bpy.context, photo, str(temp), export_scene,
                                                 low_memory=req.get("low_memory", False))
+                if batch.scan_hits > hits:
+                    result['film_reused'] = True
                 if export_scene.render.image_settings.file_format == "JPEG":
                     _report_event(log, {"name": item["name"], "stage": "Copying metadata for"})
                     metadata = import_module(package.__name__ + ".metadata")

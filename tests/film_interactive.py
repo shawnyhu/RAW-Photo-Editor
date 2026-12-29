@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bpy
 import numpy as np
@@ -92,11 +92,67 @@ def scheduler_check(scene, film, exposure):
     print('PASS moving upstream exposure uses a draft and settles at full preview quality', flush=True)
 
 
+def coalescing_check(folder, scene, film, exposure):
+    """Finish a real graph signature with a controlled, asynchronous worker."""
+    key = preview._key(film)
+    active = {key: (scene, film, ())}
+    mark = preview._stamp_key(film)
+    for mode in ('duplicate', 'return', 'changed', 'token', 'error', 'invalid', 'cancel', 'draft'):
+        preview._stop()
+        exposure.inputs['Exposure'].default_value = 0.
+        signature, missing = preview._signature(film, scene)
+        assert not missing and signature[1]
+        preview._seen[key] = signature
+        process = Mock()
+        process.poll.return_value = None
+        job = preview.PreviewJob(key, process, None, SimpleNamespace(name=str(folder), cleanup=Mock()),
+                                 signature, interactive=True, draft=mode == 'draft',
+                                 input_token=preview._input_key(scene, film))
+        job.done.unlink(missing_ok=True)
+        session = SimpleNamespace(last=time.monotonic(), process=process, close=Mock())
+        with (patch.object(preview, '_active_nodes', return_value=active),
+              patch.object(preview, '_session', session),
+              patch.object(preview, '_start', return_value=None) as start,
+              patch.object(preview, '_show_draft') as show,
+              patch.object(preview, '_finish', return_value={'photo_editor_decode_cache': 'a'*64}) as finish):
+            preview._job = job
+            preview._pending[key] = time.monotonic() + 10
+            if mode in ('return', 'changed'):
+                exposure.inputs['Exposure'].default_value = .5
+                preview._tick()
+                assert preview._job is job and signature != preview._seen[key]
+                if mode == 'return':
+                    exposure.inputs['Exposure'].default_value = 0.
+            if mode == 'token':
+                job.input_token = 'another-input'
+            if mode == 'invalid':
+                finish.side_effect = ValueError('Failed file check')
+            if mode == 'cancel':
+                preview.discard_scan(film)
+                assert job.cancelled
+                process.poll.return_value = 1
+            record = {'error': 'Interrupted'} if mode == 'error' else {'size': [800, 128]}
+            job.done.write_text(json.dumps(record), encoding='utf-8')
+            preview._tick()
+            assert preview._job is None
+            if mode in ('duplicate', 'return'):
+                assert finish.call_count == 1 and not start.called
+                assert key not in preview._pending and key not in preview._dragging and key not in preview._quick
+                assert film[mark] == signature[0] + ':' + 'a'*64
+                del film[mark]
+            else:
+                assert finish.call_count == int(mode == 'invalid')
+                assert key in preview._pending or start.called
+                assert show.call_count == int(mode == 'draft')
+    preview._stop()
+    print('PASS coalesced same scan, A-B-A, stale input, retry, cancellation and draft guards', flush=True)
+
+
 def worker_check(folder, source, scene, film, exposure):
     key = preview._key(film)
     active = {key: (scene, film, ())}
 
-    def scan(*, direct=None, draft=False, fail=False):
+    def scan(*, direct=None, draft=False, fail=False, duplicate=False):
         preview._pending.clear()
         signature, missing = preview._signature(film, scene)
         assert signature[1] and not missing
@@ -106,6 +162,8 @@ def worker_check(folder, source, scene, film, exposure):
         job = preview._interactive(key, scene, film, TemporaryDirectory(), direct,
                                    preview._input_key(scene, film), draft)
         try:
+            if duplicate:
+                preview._pending[key] = time.monotonic() + .35
             start = time.monotonic()
             while not job.done.is_file():
                 assert time.monotonic() - start < 180 and job.process.poll() is None, (
@@ -119,6 +177,8 @@ def worker_check(folder, source, scene, film, exposure):
                     preview._complete(job, active)
             else:
                 preview._complete(job, active)
+                if duplicate:
+                    assert key not in preview._pending
                 assert preview._result_image(film)
             return info
         finally:
@@ -136,7 +196,7 @@ def worker_check(folder, source, scene, film, exposure):
         print('LIVE_DIFF', film.film, float(delta), flush=True)
 
     film_node.apply_stock_defaults(film, 'kodak_portra_400')
-    assert scan()['created'] == 1
+    assert scan(duplicate=True)['created'] == 1
     session = preview._session
     captured = session.folder / 'input.exr'
     compare(captured)
@@ -189,6 +249,7 @@ def run(folder, real):
     film.live_preview = True
     draft_check(folder, source, scene, film)
     scheduler_check(scene, film, exposure)
+    coalescing_check(folder, scene, film, exposure)
     if real:
         worker_check(folder, source, scene, film, exposure)
 

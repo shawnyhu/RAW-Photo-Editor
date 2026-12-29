@@ -18,6 +18,8 @@ Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
+Use --reuse-export for a six-card native scan, verified export and uncached
+32-bit EXR reference, optionally with --raw-dng.
 Use --six-stages for just the initial Fit and native result. Repeat in fresh
 processes with --six-stages --omit-grain and --six-stages --omit-film to
 isolate grain and Film costs while leaving Auto Level active.
@@ -68,14 +70,15 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
-                         '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film', '--cancel-export'}
+                         '--reuse-export', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film', '--cancel-export'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
 raw_dng = '--raw-dng' in args
 takeover = '--auto-takeover' in args
 auto_switch = '--auto-switch' in args
-six_stages = '--six-stages' in args
+reuse_export = '--reuse-export' in args
+six_stages = '--six-stages' in args or reuse_export
 omit_grain = '--omit-grain' in args
 omit_film = '--omit-film' in args
 assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
@@ -122,7 +125,7 @@ assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
 if '--large-fit' in args:
     WIDTH, HEIGHT = 4320, 2880
-if edit_look:
+if edit_look or reuse_export:
     WIDTH, HEIGHT = 2304, 1536
 if large:
     WIDTH, HEIGHT = 6048, 4032
@@ -869,6 +872,40 @@ def change_look(photo, area, region, look):
     print('PASS changing Film while native detail is in flight', flush=True)
 
 
+def compare_exports(photo):
+    from hashlib import sha256
+    from unittest.mock import patch
+    from bl_ext.user_default.raw_photo_editor import film_reuse
+
+    assert photo.uid in film_reuse.offers(), (photo.name, photo.image.get('photo_editor_preview_limit'))
+    settings = photo.scene.render.image_settings
+    settings.file_format, settings.color_mode, settings.color_depth = 'OPEN_EXR', 'RGBA', '32'
+    digests = []
+    with TemporaryDirectory() as tmp:
+        for reuse in (True, False):
+            folder = Path(tmp) / str(reuse)
+            start = monotonic()
+            with patch.object(film_reuse, 'offers', return_value=film_reuse.offers() if reuse else {}):
+                jobs.start_export(bpy.context, [photo], folder)
+            job = jobs._export
+            while jobs.export_running():
+                assert monotonic() - start < 270., jobs.export_status()
+                yield
+            elapsed = monotonic() - start
+            assert len(job.results) == 1 and job.results[0].get('ok'), (job.results, jobs.export_details())
+            assert job.results[0].get('film_reused', False) == reuse, (job.results, film_reuse.offers())
+            with closing(oiio.ImageInput.open(job.results[0]['path'])) as reader:
+                spec = reader.spec()
+                assert spec.format == oiio.FLOAT and tuple(spec.channelnames) == ('R', 'G', 'B', 'A')
+                pixels = reader.read_image(format=oiio.FLOAT)
+            assert pixels.shape == (HEIGHT, WIDTH, 4) and np.ptp(pixels[..., 0]) > .1
+            digests.append(sha256(pixels).hexdigest())
+            del pixels
+            print('SCAN_EXPORT', photo.name, reuse, round(elapsed, 4), digests[-1], flush=True)
+    assert digests[0] == digests[1], digests
+    print('PASS full-resolution Film reuse matches fresh RGBA export', flush=True)
+
+
 def compare_film_scope(scene):
     from unittest.mock import patch
     from bl_ext.user_default.raw_photo_editor import film_scope
@@ -1025,6 +1062,8 @@ def check_automatic(window, area, region, red, blue, select):
         if six_stages:
             if not omit_film and hasattr(film_preview, 'film_scope'):
                 compare_film_scope(red.scene)
+            if reuse_export:
+                yield from compare_exports(red)
             if raw_dng:
                 check_raw(red, 'full')
             mode = 'omit-film' if omit_film else 'omit-grain' if omit_grain else 'all'

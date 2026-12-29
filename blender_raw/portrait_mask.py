@@ -72,27 +72,55 @@ def _ramp(values, low, high):
     return t*t*(3 - 2*t)
 
 
-def _mean(values, radius):
-    # Each row is an independent prefix sum. Keep a complete row (including
-    # edge extension) in the original order and reuse double precision scratch
-    # across strips, with the same float32 conversion between axes.
+def _row_mean(values, radius):
+    """Filter complete rows, keeping the padded prefix in double precision."""
     n = 2*radius + 1
-    for _ in range(2):
-        height, width = values.shape
-        rows = min(64, height)
-        sums = np.empty((rows, width+n), np.float64)
-        result = np.empty((height, width), np.float32)
-        for start in range(0, height, rows):
-            strip = values[start:start+rows]
-            work = sums[:len(strip)]
-            work[:, :radius+1] = strip[:, :1]
-            work[:, radius+1:radius+1+width] = strip
-            work[:, radius+1+width:] = strip[:, -1:]
-            np.cumsum(work, axis=1, out=work)
-            diff = work[:, n:] - work[:, :-n]
-            np.divide(diff, n, out=result[start:start+rows])
-        values = result.T
-    return values
+    height, width = values.shape
+    rows = min(32, height)
+    sums = np.empty((rows, width+n), np.float64)
+    difference = np.empty((rows, width), np.float64)
+    result = np.empty((height, width), np.float32)
+    for start in range(0, height, rows):
+        strip = values[start:start+rows]
+        work = sums[:len(strip)]
+        work[:, :radius+1] = strip[:, :1]
+        work[:, radius+1:radius+1+width] = strip
+        work[:, radius+1+width:] = strip[:, -1:]
+        np.cumsum(work, axis=1, out=work)
+        diff = difference[:len(strip)]
+        np.subtract(work[:, n:], work[:, :-n], out=diff)
+        np.divide(diff, n, out=result[start:start+rows])
+    return result
+
+
+def _mean(values, radius):
+    result = _row_mean(values, radius)
+    height, width = result.shape
+    if width < 512:
+        # Too few columns to amortize the per-row calls below.
+        return _row_mean(result.T, radius).T
+
+    # Advance all vertical prefixes together in image order. Carry n prefix
+    # rows so a strip boundary never resets a sum or changes the rounding.
+    # Each row can be overwritten once its last contribution is in the sum.
+    n = 2*radius + 1
+    rows = min(32, height)
+    sums = np.empty((rows+n, width), np.float64)
+    difference = np.empty((rows, width), np.float64)
+    sums[0] = result[0]
+    for i in range(1, n):
+        np.add(sums[i-1], result[min(height-1, max(0, i-radius-1))], out=sums[i])
+    for start in range(0, height, rows):
+        strip = result[start:start+rows]
+        count = len(strip)
+        for i in range(count):
+            np.add(sums[n+i-1], result[min(height-1, start+i+radius)], out=sums[n+i])
+        diff = difference[:count]
+        np.subtract(sums[n:n+count], sums[:count], out=diff)
+        np.divide(diff, n, out=strip)
+        if start + count < height:
+            sums[:n] = sums[count:count+n]
+    return result
 
 
 def _refine(rgb, probability):

@@ -31,7 +31,7 @@ def _checked_digest(path):
     return digest, before
 
 
-def verify_result(path, cache, *, scope=None):
+def verify_result(path, cache, *, scope=None, receipt=None):
     """Do all full-file reads on the rendering process, before signalling done."""
     digest, stamp = _checked_digest(path)
     dest = Path(cache) / (digest + '.exr')
@@ -43,7 +43,8 @@ def verify_result(path, cache, *, scope=None):
                 existing = prior
     except FileNotFoundError:
         pass  # A cache entry can be evicted independently of the scan.
-    publish(path.with_suffix('.verified'), dict(key=digest, stamp=stamp, existing=existing, scope=scope))
+    publish(path.with_suffix('.verified'), dict(key=digest, stamp=stamp, existing=existing, scope=scope,
+                                                receipt=receipt))
 
 
 def _capture(req, path, load):
@@ -312,14 +313,16 @@ def serve(folder, load):
                 if 'source' not in req and (not token or req['input_token'] != token):
                     raise RuntimeError('The film input changed during capture')
                 timings = {} if req.get('measure') else None
+                receipt = dict(uid=req['native_scan']) if req.get('native_scan') and not req['draft'] else None
                 scope = {} if req.get('levels_scope') and not req['draft'] else None
                 size = film_backend.process(req.get('source', capture), work / 'result.exr', req['recipe'],
                                             raw_exposure=req.get('exposure'), draft=req['draft'],
                                             temporary=req['draft'], interactive=True,
                                             draft_cache=draft_cache if req['draft'] else None, timings=timings,
-                                            scope=scope)
+                                            scope=scope, receipt=receipt)
                 if not req['draft'] and req.get('verify_cache'):
-                    verify_result(work / 'result.exr', req['verify_cache'], scope=scope and scope.get('digest'))
+                    verify_result(work / 'result.exr', req['verify_cache'], scope=scope and scope.get('digest'),
+                                  receipt=receipt)
                 result = dict(size=size, captured=token, created=session.created, reused=session.reused)
                 if timings is not None:
                     result['timings'] = timings

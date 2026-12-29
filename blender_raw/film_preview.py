@@ -13,7 +13,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, film_bake, film_scope, film_session, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
+from . import catalog, film_bake, film_reuse, film_scope, film_session, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
 
 
 @dataclass
@@ -724,6 +724,9 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         from . import levels_node
         request['verify_cache'] = str(catalog.cache_dir())
         request['levels_scope'] = any(scene_pipeline.node_instances(scene, levels_node.TYPE))
+        photo = catalog.lookup_photo(scene, scene.get('blenderraw_photo_id'))
+        if photo and photo.image and photo.image.get('photo_editor_preview_limit') == 0:
+            request['native_scan'] = photo.uid
     film_session.publish(_session.folder / 'next.json', request)
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
@@ -782,6 +785,8 @@ def _finish(job, node):
     if not intact:
         result.replace(dest)
     image = _bind_result(node, key, dest)
+    if proof.get('receipt') and job.interactive and not job.draft:
+        film_reuse.remember(proof['receipt'], dest)
     if proof.get('scope'):
         film_scope.receive(image, dest, result.with_suffix('.rgb'), proof['scope'])
     return image
@@ -859,10 +864,22 @@ def _complete(job, active):
         if ('error' not in record and job.key in _pending and job.signature == _seen[job.key]
                 and _input_key(scene, node) == job.input_token):
             _show_draft(node, job, record['size'])
-    elif job.signature == _seen.get(job.key) and job.key not in _pending:
+    elif job.signature == _seen.get(job.key):
+        # A duplicate notification, or editing A -> B -> A while the device
+        # is still processing A, can queue the identical full scan again.
+        # Keep the retry queued until the worker and file both pass verification.
+        pending = job.key in _pending
+        if pending and (not job.interactive or 'error' in record or not job.signature[1]
+                        or scene.animation_data or not job.input_token
+                        or _input_key(scene, node) != job.input_token):
+            return
         if 'error' in record:
             raise RuntimeError(record['error'])
         image = _finish(job, node)
+        if pending:
+            _pending.pop(job.key, None)
+            _quick.discard(job.key)
+            _dragging.discard(job.key)
         stamp_key = _stamp_key(node)
         if job.signature[1]:
             node[stamp_key] = job.signature[0] + ':' + image['photo_editor_decode_cache']
@@ -1186,6 +1203,7 @@ def _stop(*_args):
     _recent_results.clear()
     _mask_hints.clear()
     film_scope.clear()
+    film_reuse.clear()
     _resized.clear()
     for job in (_job, _mask_job):
         if job:
@@ -1202,6 +1220,7 @@ def _stop(*_args):
 @persistent
 def _before_history_change(*_args):
     film_scope.clear()
+    film_reuse.clear()
     _mask_hints.clear()
     # Never attach an in-flight mask or scan to a restored graph. Ordinary
     # undo while idle can retain the warm renderer and file-only cache index.
