@@ -138,5 +138,8 @@ if suite=='triple':
     for i in range(12):pair('cold',i)
     for i,kind in enumerate(['portrait','dng','chart']):pair(kind,0,3,bool(i%2))
     granular()
+    run('viewer_keep_focus_ui',new,'-probe-'+candidate,ui=True)
+    run('adaptive_preview_ui',new,'-pan',ui=True)
+    run('preview_crash_stress',new,'-probe-stress',ui=True)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
