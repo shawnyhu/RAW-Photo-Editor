@@ -38,6 +38,27 @@ def process_image(req):
         temp.unlink(missing_ok=True)
 
 
+def cull_previews(req):
+    """Publish each result independently in the job's private directory."""
+    import numpy as np
+    if __package__:
+        from . import raw_backend
+    else:
+        import raw_backend
+
+    folder = Path(req['error_path']).parent
+    for index, item in enumerate(req['items']):
+        # Cache keys and source filenames never become output paths.
+        temp = folder / f'{index}.part'
+        try:
+            with temp.open('wb') as output:
+                np.save(output, raw_backend.cull_preview(item['source']), allow_pickle=False)
+            temp.replace(folder / f'{index}.npy')
+        except Exception as error:
+            temp.write_text(str(error) or "Preview unavailable", encoding='utf-8', errors='replace')
+            temp.replace(folder / f'{index}.failed')
+
+
 def _render_inputs(package, photo, scene, *, model_setup=None):
     """Resolve full-resolution sources through all enabled native scene effects."""
     pipeline = import_module('.scene_pipeline', package.__name__)
@@ -274,6 +295,8 @@ if __name__ == "__main__":
         elif data["mode"] == "retouch_raw_preview":
             import portrait_mask
             portrait_mask.process(data["source"], data["output"], raw_exposure=data["exposure"])
+        elif data["mode"] == "cull_previews":
+            cull_previews(data)
         elif data["mode"] == "import_thumbnails":
             for item in data['items']:
                 try:

@@ -67,6 +67,12 @@ def _filtered(library):
     return filters.filtered(library)
 
 
+def _filters_active(lib):
+    # The header redraws frequently. Never enumerate photographs here.
+    return bool(lib.query.strip() or lib.min_rating or lib.flag_filter != 'ALL'
+                or lib.format_filter != 'ALL' or lib.date_filter != 'ALL')
+
+
 def _key(context):
     return context.area.as_pointer()
 
@@ -237,7 +243,9 @@ def _rectangle(shader, rect, color):
     batch.draw(shader)
 
 
-def _scroll_shape(x, y, width, height, roundness, color):
+def _scroll_shape(x, y, width, height, roundness, color, *, shader=None):
+    if shader is None:
+        shader = _solid
     if min(width, height, color[3]) <= 0:
         return
     radius = min(width, height) * .5 * roundness
@@ -247,10 +255,10 @@ def _scroll_shape(x, y, width, height, roundness, color):
         for step in range(7):
             angle = (i + step / 6) * pi / 2
             vertices.append((cx + radius * cos(angle), cy + radius * sin(angle)))
-    batch = batch_for_shader(_solid, 'TRI_FAN', {"pos": vertices})
-    _solid.bind()
-    _solid.uniform_float("color", color)
-    batch.draw(_solid)
+    batch = batch_for_shader(shader, 'TRI_FAN', {"pos": vertices})
+    shader.bind()
+    shader.uniform_float("color", color)
+    batch.draw(shader)
 
 
 def _draw_scrollbar(layout, theme):
@@ -286,8 +294,8 @@ def _label(label, x, y, size, color=(.88, .89, .91, 1), width=None):
     blf.draw(0, label)
 
 
-def _texture(photo):
-    preview = catalog.thumbnail_preview(photo)
+def _texture(photo, *, original_only=False):
+    preview = catalog.thumbnail_preview(photo, original_only=original_only)
     if not preview:
         return None
     w, h = preview.image_size
@@ -340,9 +348,15 @@ def _gallery_header(header, context):
     compact = available < 520
     row.operator("blender_raw.import_photos", text="" if compact else "Import", icon='IMPORT')
     row.operator("blender_raw.export_photos", text="" if compact else "Export", icon='EXPORT')
+    if available >= 228 and lib.photos:
+        row.operator("blender_raw.quick_cull", text="Quick Cull" if available >= 300 else "", icon='SEQ_PREVIEW')
     layout.separator_spacer()
     row = layout.row(align=True)
-    row.operator("blender_raw.gallery_filter", text="" if compact else "Filter", icon='FILTER')
+    active = _filters_active(lib)
+    row.operator("blender_raw.gallery_filter", text="" if compact else ("Filtered" if active else "Filter"),
+                 icon='FILTER', depress=active)
+    if active and available >= 210:
+        row.operator("blender_raw.clear_gallery_filters", text="", icon='X')
     if available < 170:
         row.popover(panel=BR_PT_gallery_display.bl_idname, text="", icon='OPTIONS')
     else:
@@ -885,11 +899,63 @@ class BR_OT_gallery_scrollbar(bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
 
+def _filter_scope(lib):
+    """Count matches across the entire gallery, including rows outside the viewport."""
+    if not _filters_active(lib):
+        return len(lib.photos), 0
+    visible = {i for i, _ in _filtered(lib)}
+    hidden_selected = sum(photo.selected for i, photo in enumerate(lib.photos) if i not in visible)
+    return len(visible), hidden_selected
+
+
+class BR_OT_clear_gallery_filters(bpy.types.Operator):
+    bl_idname = "blender_raw.clear_gallery_filters"
+    bl_label = "Clear Filters"
+    bl_description = "Show all photos and keep the current selection, ratings, flags and tags"
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    def execute(self, context):
+        lib = catalog.library(context)
+        for key in ("query", "min_rating", "flag_filter", "format_filter", "date_filter", "date_start", "date_end"):
+            lib.property_unset(key)
+        _redraw(context)
+        return {'FINISHED'}
+
+
+class BR_OT_select_visible_photos(bpy.types.Operator):
+    bl_idname = "blender_raw.select_visible_photos"
+    bl_label = "Select Only Visible"
+    bl_description = "Select all photos matching the filters, including offscreen rows, and deselect hidden photos"
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    def execute(self, context):
+        lib = catalog.library(context)
+        visible = {i for i, _ in _filtered(lib)}
+        if not visible:
+            self.report({'INFO'}, "No matches. Selection unchanged")
+            return {'CANCELLED'}
+        for i, photo in enumerate(lib.photos):
+            if photo.selected != (i in visible):
+                photo.selected = i in visible
+        _redraw(context)
+        return {'FINISHED'}
+
+
 def _filter_ui(layout, lib):
+    shown, hidden_selected = _filter_scope(lib)
+    layout.label(text=f"{shown} of {len(lib.photos)} photos shown")
+    if hidden_selected:
+        layout.label(text=f"{hidden_selected} selected but hidden", icon='INFO')
     layout.prop(lib, "query", text="Search", icon='VIEWZOOM')
     layout.prop(lib, "min_rating", text="Minimum Rating")
     layout.prop(lib, "flag_filter", text="Flags")
     filters.draw(layout, lib)
+    select = layout.row()
+    select.enabled = bool(shown)
+    select.operator("blender_raw.select_visible_photos", icon='RESTRICT_SELECT_OFF')
+    clear = layout.row()
+    clear.enabled = bool(_filters_active(lib) or lib.query or lib.date_start or lib.date_end)
+    clear.operator("blender_raw.clear_gallery_filters", icon='X')
 
 
 def _selection(context):
@@ -1812,7 +1878,8 @@ def _clear_cache(*_):
 _classes = (BR_GalleryPreferences,BlenderRawGalleryTree,BR_OT_gallery_click,BR_OT_gallery_navigate,BR_OT_browse_photo,
             BR_OT_gallery_scrollbar,BR_OT_rate_photos,
             BR_OT_flag_photos,BR_OT_copy_adjustments,BR_OT_paste_adjustments,BR_MT_gallery_photo,BR_OT_gallery_context,
-            BR_OT_gallery_filter,BR_OT_gallery_details,BR_OT_edit_gallery_tags,
+            BR_OT_gallery_filter,BR_OT_clear_gallery_filters,BR_OT_select_visible_photos,
+            BR_OT_gallery_details,BR_OT_edit_gallery_tags,
             BR_PT_gallery_display,BR_PT_gallery_sidebar,
             BR_OT_open_gallery,
             BR_OT_open_workspace, BR_OT_new_workspace, BR_OT_toggle_compositor)

@@ -3,6 +3,7 @@ import bpy
 
 from . import crop_editor, levels_node, levels_ui, preview_guard, retouch_node, viewer_background
 from . import catalog, compositor, film_preview, filters, gallery, jobs, native_effects, node_recovery, node_status, operators
+from . import quick_cull
 
 
 def register():
@@ -26,11 +27,13 @@ def register():
     preview_guard.register()
     filters.register()
     viewer_background.register()
+    quick_cull.register()
 
 
 def unregister():
     # Clear native instanced-panel animations before any other module removes
     # a Panel class (Blender's RNA unregistration frees native instances too).
+    quick_cull.unregister()
     native_effects.unregister()
     viewer_background.unregister()
     filters.unregister()

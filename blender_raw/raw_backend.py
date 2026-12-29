@@ -1263,7 +1263,7 @@ def _orient_thumbnail(pixels, orientation, source_orientation, source_portrait):
     return oiio.ImageBufAlgo.reorient(image).get_pixels(oiio.UINT8)
 
 
-def _jpeg_thumbnail(data, limit, source_orientation, source_portrait):
+def _jpeg_thumbnail(data, limit, source_orientation, source_portrait, *, color_manage=False):
     with tempfile.TemporaryDirectory() as folder:
         jpeg = Path(folder) / 'preview.jpg'
         jpeg.write_bytes(data)
@@ -1272,13 +1272,17 @@ def _jpeg_thumbnail(data, limit, source_orientation, source_portrait):
         orientation = spec.get_int_attribute('Orientation', 1)
         if spec.width * spec.height > 256_000_000 or spec.nchannels != 3:
             raise ValueError("Invalid embedded JPEG dimensions or channel count")
+        if color_manage and spec.getattribute('ICCProfile') is not None:
+            # raster.thumbnail applies the JPEG's own orientation, if present.
+            pixels = raster.thumbnail(jpeg, limit)
+            return pixels if orientation != 1 else _orient_thumbnail(pixels, 1, source_orientation, source_portrait)
         pixels = _import_thumbnail_pixels(img, limit) if limit else img.get_pixels(oiio.UINT8)
         if img.has_error or pixels is None or not pixels.size:
             raise ValueError("Cannot read embedded camera preview")
     return _orient_thumbnail(pixels, orientation, source_orientation, source_portrait)
 
 
-def _arw6_preview(source, limit):
+def _arw6_preview(source, limit, *, color_manage=False):
     # LibRaw 0.22 rejects ARW6 even before extract_thumb. Prefer the IFD0
     # preview over the tiny EXIF thumbnail and the full-resolution JPEG.
     import pyexiv2
@@ -1298,7 +1302,7 @@ def _arw6_preview(source, limit):
         return None
     orientation = int(tags.get('Exif.Image.Orientation', 1))
     portrait = int(tags['Exif.SubImage1.ImageLength']) > int(tags['Exif.SubImage1.ImageWidth'])
-    return _jpeg_thumbnail(data, limit, orientation, portrait)
+    return _jpeg_thumbnail(data, limit, orientation, portrait, color_manage=color_manage)
 
 
 def _arw6_thumbnail(source, import_preview):
@@ -1323,7 +1327,7 @@ def _arw6_thumbnail(source, import_preview):
         return np.rint(255 * lut._srgb_encode(np.clip(linear, 0, 1))).astype(np.uint8)
 
 
-def _rawpy_thumbnail(source_path, import_preview):
+def _rawpy_thumbnail(source_path, import_preview, *, cull_limit=None):
     import rawpy
     with rawpy.RawPy() as raw:
         raw.open_file(str(source_path))
@@ -1332,6 +1336,8 @@ def _rawpy_thumbnail(source_path, import_preview):
         except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError):
             embedded = None
         if embedded is None:
+            if cull_limit:
+                return None  # Browsing must not block on a sensor decode.
             raw.unpack()
             sensor_sizes = raw.sizes
             pixels = raw.postprocess(half_size=True, use_camera_wb=True, output_bps=8)
@@ -1342,12 +1348,34 @@ def _rawpy_thumbnail(source_path, import_preview):
         sizes = raw.sizes
         orientation = {3: 3, 5: 8, 6: 6}.get(sizes.flip, 1)
         portrait = sizes.height > sizes.width
+        limit = cull_limit or (256 if import_preview else None)
         if embedded.format == rawpy.ThumbFormat.JPEG:
-            return _jpeg_thumbnail(embedded.data, 256 if import_preview else None, orientation, portrait)
+            return _jpeg_thumbnail(embedded.data, limit, orientation, portrait, color_manage=bool(cull_limit))
         pixels = embedded.data
-        if import_preview:
-            pixels = _import_thumbnail_pixels(oiio.ImageBuf(np.ascontiguousarray(pixels)))
+        if limit:
+            pixels = _import_thumbnail_pixels(oiio.ImageBuf(np.ascontiguousarray(pixels)), limit)
         return _orient_thumbnail(pixels, 1, orientation, portrait)
+
+
+def cull_preview(source_path):
+    """Upright, top-down RGB for Quick Cull. Never unpack the RAW sensor."""
+    limit = 1600
+    if raster.is_raster(source_path):
+        pixels = raster.thumbnail(source_path, limit)
+    else:
+        import rawpy
+        try:
+            pixels = _rawpy_thumbnail(source_path, False, cull_limit=limit)
+        except rawpy.LibRawFileUnsupportedError:
+            if Path(source_path).suffix.lower() != '.arw':
+                raise
+            pixels = _arw6_preview(source_path, limit, color_manage=True)
+    if pixels is None:
+        raise ValueError("No embedded camera preview")
+    if (pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 3
+            or not pixels.size or max(pixels.shape[:2]) > limit):
+        raise ValueError("Invalid photo preview")
+    return np.ascontiguousarray(pixels)
 
 
 def thumbnail(source_path, output_path, *, import_preview=False):

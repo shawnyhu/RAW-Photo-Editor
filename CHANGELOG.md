@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.5 — 2026-12-29
+
+- Use **Quick Cull** in the photo workspace to review original previews without opening every photo for development. Rate, pick and advance, or pin a reference and hold the mouse on either photo to inspect both previews at the same point.
+- The review order stays fixed until you finish. Undo an individual mark during review, keep the original selection with **Done**, or use **Select Picks** to select just the picks from this review.
+- The Gallery highlights active filters, reports how many selected photos are hidden and offers **Select Only Visible** and **Clear Filters**.
+
 ## 1.5.1-beta.4 — 2026-12-29
 
 - On Windows with Blender 5.3, standard photo effects now use native Blender groups for interactive evaluation. This keeps the compositor worker out of the Python node checks that could generate repeated context warnings.
