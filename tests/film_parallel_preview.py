@@ -111,6 +111,36 @@ def guards(scene, film, mask):
     print('PASS parallel preview excludes large inputs, busy edits, export and mask consumers', flush=True)
 
 
+def single_edit_policy():
+    focus_memory = import_module(native.__package__ + ".focus_memory")
+    preview_view = import_module(native.__package__ + ".preview_view")
+    render = SimpleNamespace(resolution_x=2304, resolution_y=1536)
+    scene = SimpleNamespace(render=render)
+    fit = SimpleNamespace(detail_visible=True, zoom=.3)
+    info = SimpleNamespace(vulkan_device='')
+    with (patch.object(preview.spektrafilm_engine, 'backend_info', return_value=info),
+          patch.object(preview_view, 'capture_views', return_value=[fit]),
+          patch.object(focus_memory, 'available', return_value=6 << 30) as ram,
+          patch.object(tiles, 'direct_input', return_value=True)):
+        for device in ('', 'GeForce RTX'):
+            info.vulkan_device = device
+            render.resolution_x = 2304
+            assert not preview._large_look(scene, None)
+            render.resolution_x = 8192
+            assert preview._large_look(scene, None)
+            with patch.object(preview, '_job', object()):
+                assert not preview._large_look(scene, None)
+        info.vulkan_device = 'llvmpipe (LLVM 21.1.8, 256 bits)'
+        ram.return_value = 512 << 20
+        assert not preview._large_look(scene, None)
+        render.resolution_x = 2304
+        with patch.object(preview, '_job', object()):
+            assert preview._large_look(scene, None)
+            fit.zoom = 1.
+            assert not preview._large_look(scene, None)
+    print('PASS single-edit drafts respect renderer, memory, zoom and in-flight hardware work', flush=True)
+
+
 def lifecycle(scene, film, mask):
     def fake(key, owner, node):
         process = Mock()
@@ -247,6 +277,7 @@ context = SimpleNamespace(app=SimpleNamespace(background=False, version=bpy.app.
                           data=bpy.data, path=bpy.path, context=bpy.context, types=bpy.types)
 with TemporaryDirectory() as folder, patch.object(preview, 'bpy', context):
     try:
+        single_edit_policy()
         nodes = stack(Path(folder))
         guards(*nodes)
         lifecycle(*nodes)
