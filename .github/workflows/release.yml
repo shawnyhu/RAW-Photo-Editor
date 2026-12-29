@@ -3,7 +3,7 @@ on: workflow_dispatch
 permissions:
   contents: read
 env:
-  INSTALLER_SHA256: eae32420a789baaa4152bc033a951ee08132a1062c6f5422c7fdf57646ffbd25
+  INSTALLER_SHA256: fe19a44d15ccba70243234e382b064bf695a7edfec3df58db6d6befd4ee20d41
 jobs:
   recover:
     runs-on: ubuntu-24.04

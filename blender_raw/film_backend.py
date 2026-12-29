@@ -215,7 +215,7 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         else:
             import film_reuse
         if receipt is not None:
-            film_reuse.identify(receipt, pixels, recipe, spektrafilm_engine)
+            film_reuse.identify(receipt, pixels, recipe, spektrafilm_engine, timings)
         elif reuse:
             batch = spektrafilm_engine._batch.get()
             if batch and not batch.preview and batch.scans:

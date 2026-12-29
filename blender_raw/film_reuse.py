@@ -7,11 +7,14 @@ input. A match is on the native float buffer, not on names or scene state.
 """
 from collections import OrderedDict
 from contextlib import closing
+import ctypes as ct
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import sys
+from time import monotonic
 
 import numpy as np
 import OpenImageIO as oiio
@@ -25,6 +28,75 @@ else:
 _recent = OrderedDict()
 _LIMIT = 16
 _MISS = (AttributeError, KeyError, MemoryError, OSError, OverflowError, RuntimeError, TypeError, ValueError)
+
+
+def _system_sha256():
+    """Use the OS one-shot SHA-256 on Blender builds without OpenSSL."""
+    ptr, count = ct.c_void_p, ct.c_uint32
+    if sys.platform == 'win32':
+        bcrypt = ct.WinDLL('bcrypt.dll', winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+        start, run, close = (bcrypt.BCryptOpenAlgorithmProvider, bcrypt.BCryptHash,
+                             bcrypt.BCryptCloseAlgorithmProvider)
+        start.argtypes = [ct.POINTER(ptr), ct.c_wchar_p, ct.c_wchar_p, count]
+        run.argtypes = [ptr, ptr, count, ptr, count, ptr, count]
+        close.argtypes = [ptr, count]
+
+        def digest(data, size):
+            handle = ptr()
+            out = (ct.c_ubyte * 32)()
+            if start(ct.byref(handle), 'SHA256', None, 0):
+                return
+            try:
+                if not run(handle, None, 0, data, size, out, len(out)):
+                    return bytes(out)
+            finally:
+                close(handle, 0)
+
+    elif sys.platform == 'darwin':
+        run = ct.CDLL('/usr/lib/libSystem.B.dylib').CC_SHA256
+        run.argtypes = [ptr, count, ptr]
+        run.restype = ptr
+
+        def digest(data, size):
+            out = (ct.c_ubyte * 32)()
+            if run(data, size, out):
+                return bytes(out)
+
+    else:
+        return
+    # A missing or incompatible implementation must never change a cache key.
+    sample = ct.create_string_buffer(b'abc')
+    if digest(sample, 3) == sha256(b'abc').digest():
+        return digest
+
+
+@lru_cache(maxsize=1)
+def _pixel_provider():
+    if sha256.__module__ != '_hashlib':
+        try:
+            return _system_sha256()
+        except (AttributeError, OSError, ct.ArgumentError):
+            pass
+
+
+def _pixel_digest(pixels, timings=None):
+    # The array stays alive and unmodified until the digest is complete.
+    # Both system APIs take a 32-bit count. Never truncate or copy the frame.
+    if timings is not None:
+        started = monotonic()
+    digest = None
+    if (isinstance(pixels, np.ndarray) and not pixels.dtype.hasobject and pixels.flags.c_contiguous
+            and 0 < pixels.nbytes < 2**32 and (provider := _pixel_provider())):
+        try:
+            digest = provider(pixels.ctypes.data, pixels.nbytes)
+        except (OSError, ct.ArgumentError):
+            pass
+    native = digest is not None
+    if not native:
+        digest = sha256(pixels).digest()
+    if timings is not None:
+        timings.update(hash_s=monotonic() - started, hash_provider='system' if native else sha256.__module__)
+    return digest.hex()
 
 
 def _signature(pixels, recipe, engine):
@@ -54,12 +126,12 @@ def _signature(pixels, recipe, engine):
     return sha256(json.dumps(descriptor, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def identify(receipt, pixels, recipe, engine):
+def identify(receipt, pixels, recipe, engine, timings=None):
     """Run only in the preview child, before the native call can alter input."""
     try:
         key = _signature(pixels, recipe, engine)
         if key:
-            receipt.update(signature=key, pixels=sha256(pixels).hexdigest())
+            receipt.update(signature=key, pixels=_pixel_digest(pixels, timings))
     except _MISS:
         pass
 
@@ -103,7 +175,7 @@ def read(entries, pixels, recipe, engine):
                    if signature == key}
         if not matches:
             return
-        digest, stamp = matches[sha256(pixels).hexdigest()]
+        digest, stamp = matches[_pixel_digest(pixels)]
         if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             return
         from . import catalog
