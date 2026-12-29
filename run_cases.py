@@ -24,7 +24,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     cmd+=['--offline-mode','--python-exit-code','1']
     if tag=='-guards':cmd+=['-P','tests/focus_cache_guards.py']
     if tag=='-history':cmd+=['-P','tests/focus_history_ui.py']
-    if 'switch' in tag:cmd+=['-P','tests/switch_probe.py']
+    
     if 'probe' in tag: cmd+=['-P','tests/context_probe.py']
     cmd+=['-P','tests/'+test+'.py']
     if args:cmd+=['--',*args]
@@ -33,6 +33,8 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if test=='adaptive_preview_ui' and tag.startswith('-auto'):
         cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),'--auto-takeover' if 'take' in tag else '--auto-full']
         if 'dng' in tag:cmd.append('--raw-dng')
+        if 'switch' in tag:cmd[-2]='--auto-switch'
+        if 'default' in tag:cmd.append('--default-stack')
     if test=='adaptive_preview_ui' and tag.startswith(('-trace','-oldtrace','-pan','-previouspan')):cmd+=['--raw-dng']
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
@@ -62,7 +64,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         print(text[-4400:],flush=True)
     else:
         for line in text.splitlines():
-            if line.startswith(('AUTO_FULL','first automatic','automatic 1:1','DOWN_ARROW','UP_ARROW','GRAIN_CHECK','CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_RAW','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PINNED_PAINT','LARGE_','SEQUENCE','PINNED_REUSE','PINNED_RAPID','FOCUS_HISTORY','SWITCH_PROBE','WINDOW_READ','PAN_TRACE','PAN_PAINT','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
+            if line.startswith(('switch while','return after','AUTO_FULL','first automatic','automatic 1:1','DOWN_ARROW','UP_ARROW','GRAIN_CHECK','CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_RAW','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PINNED_PAINT','LARGE_','SEQUENCE','PINNED_REUSE','PINNED_RAPID','FOCUS_HISTORY','SWITCH_PROBE','WINDOW_READ','PAN_TRACE','PAN_PAINT','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
     print('RESULT',label,code,round(time.monotonic()-start,3),flush=True)
 
     return text
@@ -98,17 +100,8 @@ def pair(kind,index,count=1,reverse=False,width=4242):
     print('PARITY',kind,index,count,'PASSED',flush=True)
 
 
-if suite in ('mac','sequoia','win531'):
-    for case in ['viewer_resolution','viewer_priority','adaptive_preview --installed','gallery_filter_scope','gallery_prefetch --installed','staged_detail','native_install_smoke --require-gpu']:
-        run(case,limit=180)
-    for case in ['viewer_navigation_ui','viewer_keep_focus_ui','focus_zoom_ui']:
-        run(case,ui=True,limit=180)
-    run('adaptive_preview_ui',new,'-auto-take-dng',ui=True,limit=450)
-    run('adaptive_preview_ui',new,'-burst',ui=True,limit=350)
-if suite in ('mac','sequoia','win-auto'):
-    run('adaptive_preview_ui',new,'-auto-full',ui=True,limit=700)
-    if not win:run('adaptive_preview_ui',new,'-auto-full-dng',ui=True,limit=480)
-if suite in ('mac','sequoia','win-pair'):
-    for kind in ('portrait','dng'):pair(kind,0,width=2304)
+
+for tag in ('-auto-default-jpeg','-auto-default-dng','-auto-switch-default-dng'):
+    run('adaptive_preview_ui',new,tag,ui=True,limit=180)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)

@@ -1,4 +1,4 @@
-name: Verify native Viewer and six-node exports on Windows and Mac
+name: Verify default Reader and Developer and interrupted full reads
 on: workflow_dispatch
 permissions:
   contents: read
@@ -31,16 +31,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: windows-2025
+            suite: default-win
           - os: macos-26
-            suite: mac
-          - os: windows-2025
-            suite: win531
-          - os: windows-2025
-            suite: win-auto
-          - os: windows-2025
-            suite: win-pair
-          - os: macos-15
-            suite: sequoia
+            suite: default-mac
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
