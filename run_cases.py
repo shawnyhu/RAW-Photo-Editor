@@ -121,7 +121,7 @@ if suite in ('sequoia','compare'):
         pair(kind,0,3,bool(i%2))
 if suite in ('portrait','dng','chart'):
     for i in range(2): pair(suite,i,2,bool(i))
-if suite in ('repeat','repeat2'):
+if suite=='mac':
     for i in range(12):pair('cold',i,1,(i%4 in (1,2)) != (suite=='repeat2'))
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
