@@ -1,4 +1,4 @@
-name: Measure six-node preview, Film latency and matched renders
+name: Compare Vulkan tile sizes on the same six-node portrait
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,18 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: mac-looks
-          - os: macos-26
-            suite: mac-tests
           - os: windows-2025
-            suite: win-looks
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-stages
-          - os: windows-2025
-            suite: win-pair
+            suite: win-tiles
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
@@ -142,7 +132,7 @@ jobs:
           }
           & "$rtDir/vulkaninfo.exe" --summary
           if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
-          python run_cases.py $blender
+          python tests/film_tile_size_compare.py $blender
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Preserve the detailed timing and regression logs
         if: always()
