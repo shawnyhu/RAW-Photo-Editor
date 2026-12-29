@@ -61,6 +61,10 @@ _mask_job = None
 _PARALLEL_PIXELS = 12_000_000
 # The child has its own 60 s orphan timeout. Keep a margin for scheduling,
 # never send keepalives, and retain only the existing serial renderer.
+# Only the host knows how many uncompressed results survived cancellation
+# and deduplication. Bound new cache files across scene and worker changes.
+_EXCHANGE_LIMIT = 2 << 30
+_exchange_bytes = 0
 _WARM_SECONDS = 45.
 _SWITCH_GRACE = 3.
 _WARM_HEADROOM = 1 << 30
@@ -759,6 +763,12 @@ def _render_timeout(scene, draft):
     return 300. if draft else min(1200., max(300., pixels / 24_000))
 
 
+def _exchange_budget():
+    if catalog.library(bpy.context).pack_cache_images:
+        return 0
+    return max(0, _EXCHANGE_LIMIT - _exchange_bytes)
+
+
 def _interactive(key, scene, node, scratch, direct, token, draft):
     folder = Path(scratch.name)
     warm_session()
@@ -777,6 +787,7 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         photo = catalog.lookup_photo(scene, scene.get('blenderraw_photo_id'))
         if photo and photo.image and photo.image.get('photo_editor_preview_limit') == 0:
             request['native_scan'] = photo.uid
+            request['exchange_budget'] = _exchange_budget()
     film_session.publish(_session.folder / 'next.json', request)
     if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
         _session.heavy = True
@@ -821,6 +832,7 @@ def _start(key, scene, node, *, draft=False):
 
 
 def _finish(job, node):
+    global _exchange_bytes
     if job.process.returncode:
         raise RuntimeError(jobs._worker_error(job.worker_dir))
     result = Path(job.snapshot_dir.name) / "result.exr"
@@ -836,6 +848,8 @@ def _finish(job, node):
         intact = False
     if not intact:
         result.replace(dest)
+        if (proof.get('receipt') or {}).get('uncompressed_rgb'):
+            _exchange_bytes += proof['stamp'][2]
     image = _bind_result(node, key, dest)
     if proof.get('receipt') and job.interactive and not job.draft:
         film_reuse.remember(proof['receipt'], dest)

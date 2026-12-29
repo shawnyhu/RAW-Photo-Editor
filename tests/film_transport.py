@@ -12,7 +12,7 @@ import bpy
 import numpy as np
 import OpenImageIO as oiio
 from bl_ext.user_default.raw_photo_editor import (
-    catalog, film_backend as backend, film_reuse as reuse, film_session as session,
+    catalog, film_backend as backend, film_preview as preview, film_reuse as reuse, film_session as session,
     spektrafilm_engine as engine,
 )
 
@@ -37,7 +37,8 @@ def check(folder):
     with (patch.object(backend, 'disk_usage', return_value=SimpleNamespace(free=8 << 30)),
           patch.object(engine, 'render_rgba', side_effect=lambda pixels, **kw: pixels)):
         backend.process(source, scan, {}, raw_exposure=-1./3., interactive=True,
-                        receipt=receipt, timings=stats)
+                        receipt=receipt, timings=stats, exchange_budget=preview._EXCHANGE_LIMIT)
+    assert receipt['uncompressed_rgb']
     assert stats['stored_channels'] == 3 and stats['rgb_strip_bytes'] <= 16 << 20
     assert receipt['pixels'] == sha256(result).hexdigest()
     with closing(oiio.ImageInput.open(str(scan))) as reader:
@@ -75,7 +76,21 @@ def check(folder):
         assert reuse.read(reuse.offers()['transport'], result, {}, engine) is None
     reuse.clear()
     with patch.object(backend, 'disk_usage', return_value=SimpleNamespace(free=10 << 20)):
-        assert not backend._quick_exchange(scan, w, h)
+        assert not backend._quick_exchange(scan, w, h, preview._EXCHANGE_LIMIT)
+    with (patch.object(backend, 'disk_usage', return_value=SimpleNamespace(free=8 << 30)),
+          patch.object(catalog, 'library', return_value=SimpleNamespace(pack_cache_images=True)) as lib,
+          patch.object(preview, '_exchange_bytes', 0)):
+        assert preview._exchange_budget() == 0
+        lib.return_value.pack_cache_images = False
+        assert backend._quick_exchange(scan, w, h, preview._exchange_budget())
+        preview._exchange_bytes = preview._EXCHANGE_LIMIT - w*h*12
+        assert not backend._quick_exchange(scan, w, h, preview._exchange_budget())
+        with patch.object(backend, '_render_pixels', return_value=(result, (w, h), True)):
+            backend.process(None, scan, {}, interactive=True, receipt={}, exchange_budget=0)
+        with closing(oiio.ImageInput.open(str(scan))) as reader:
+            assert reader.spec().nchannels == 4
+            assert reader.spec().get_string_attribute('compression') == 'zip'
+            assert np.array_equal(reader.read_image(format=oiio.FLOAT).view('u4'), result.view('u4'))
     # Even under the fast transport policy, fractional coverage stays RGBA.
     result[10, 25, 3] = .5
     with (patch.object(backend, '_render_pixels', return_value=(result, (w, h), False)),

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from bl_ext.user_default.raw_photo_editor import film_preview, jobs, preview_guard, viewport_tile as queue
+from bl_ext.user_default.raw_photo_editor import film_preview, focus_memory, jobs, preview_guard, viewport_tile as queue
 
 
 def preparation(folder):
@@ -316,6 +316,35 @@ def abrupt_exit(folder):
     print('PASS missing crash marker, retained demand, replacement worker and last publication')
 
 
+def restart_pressure(folder):
+    # A temporary file may still be locked even though its worker exited.
+    # Reap all exited workers and allow new demands through the guard.
+    exited, locked, other = Mock(), Mock(), Mock()
+    exited.poll.return_value = 0
+    locked.cleanup.side_effect = PermissionError('simulated file lock')
+    queue._retired.extend([(exited, locked), (exited, other)])
+    assert queue._reap() is None and not queue._retired
+    locked.cleanup.assert_called_once_with()
+    other.cleanup.assert_called_once_with()
+
+    # The first tile is visible but the independent worker timed out while
+    # the full renderer was still busy. Recheck memory before a new launch.
+    detail = queue._Detail((), None, (), (3600, 2400), {}, {}, 1., preview_guard.detail_revision)
+    queue._detail = detail
+    first = queue._Tile((0, 1000, 512, 1400), folder / 'uploaded.npy', texture=object())
+    detail.tiles = [first]
+    detail.worker = exited, locked
+    with (patch.object(focus_memory, 'available', return_value=128 << 20) as memory,
+          patch.object(jobs, '_start', side_effect=AssertionError('worker under memory pressure'))):
+        detail.demand = ((.8, .5), (320, 240))
+        queue._pan(detail, 2.)
+        memory.assert_called_once_with()
+        assert locked.cleanup.call_count == 2 and not detail.worker and not detail.pending
+        assert not detail.demand and detail.tiles == [first]
+    queue.clear()
+    print('PASS locked temporary files, retired queue progress and low-memory restart guard')
+
+
 def handoff(folder):
     session = queue.film_session
     slot = folder / 'detail-first.slot'
@@ -460,6 +489,9 @@ with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     large_pan(Path(root))
     acknowledge(Path(root))
     handoff(Path(root))
-    abrupt_exit(Path(root))
+    with patch.object(focus_memory, 'available', return_value=3 << 30) as memory:
+        abrupt_exit(Path(root))
+        memory.assert_called_once_with()  # Replacement only, never a live child or shared slot.
+    restart_pressure(Path(root))
     run(TemporaryDirectory(dir=root))
 print('PASS pan coalescing, in-flight request, LRU, memory guards, invalidation and async cleanup')

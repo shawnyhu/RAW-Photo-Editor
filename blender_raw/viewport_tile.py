@@ -198,12 +198,21 @@ def awaiting_first():
                                    (detail.warm_pan and detail.pending is not None))
 
 
+def _cleanup_worker(scratch):
+    # A locked temporary file must not strand an exited process in the
+    # concurrency guard or stop Blender's timer from reaping other children.
+    try:
+        scratch.cleanup()
+    except OSError as exc:
+        print('Could not clear retired detail worker files:', exc)
+
+
 def _reap():
     for worker in tuple(_retired):
         process, scratch = worker
         if process.poll() is not None:
-            scratch.cleanup()
             _retired.remove(worker)
+            _cleanup_worker(scratch)
     return .1 if _retired else None
 
 
@@ -251,6 +260,14 @@ def _can_pan(plan, *, shared=False):
     x, y, right, top = plan['padded']
     w, h = plan['size']
     return (right - x) * (top - y) <= 3_000_000 and (shared or w * h <= 24_000_000)
+
+
+def _pan_headroom(plan):
+    # Check at launch, including after an idle worker timed out. Reusing a
+    # live worker or the serial slot does not require a system memory probe.
+    from . import focus_memory
+    left, bottom, right, top = plan['padded']
+    return focus_memory.available() >= (768 << 20) + (right - left) * (top - bottom) * 256
 
 
 def _send(detail, plan, folder, process, *, first=False):
@@ -318,13 +335,15 @@ def _pan(detail, now, *, warm_only=False):
     # A later movement can arrive during a long native full-frame scan.
     # Only then start a second worker, subject to the same memory bounds.
     if detail.worker and detail.worker[0].poll() is not None:
-        detail.worker[1].cleanup()
+        _cleanup_worker(detail.worker[1])
         detail.worker = None
     if not detail.worker:
         if now < detail.cold_due:
             # A slot can have expired or a worker exited since the draw.
             # Restore the longer debounce before spawning a new process.
             detail.demand, detail.due = demand, detail.cold_due
+            return
+        if not _pan_headroom(plan):
             return
         detail.worker = jobs._start(dict(mode='film_session'))
     _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
@@ -581,7 +600,7 @@ def _current(scene, detail=None):
 def _zoom_during_scan(scene, views, now):
     """Give a late zoom one bounded pan worker, leaving the full scan in place."""
     global _detail, _at_fit
-    from . import film_preview, focus_memory, jobs
+    from . import film_preview, jobs
     detail = _at_fit
     if (detail.invalidated() or len(views) != 1 or views[0].key != detail.view.key
             or views[0].size != detail.view.size or not views[0].detail_visible
@@ -606,10 +625,7 @@ def _zoom_during_scan(scene, views, now):
         return
     span = view.width / scale, view.height / scale
     plan = film_tile.plan(detail.recipe, detail.size, view.center, span)
-    if not plan or not _can_pan(plan):
-        return
-    left, bottom, right, top = plan['padded']
-    if (focus_memory.available() < (768 << 20) + (right-left) * (top-bottom) * 256
+    if (not plan or not _can_pan(plan) or not _pan_headroom(plan)
             or not _current(scene, detail) or job.done.is_file()):
         return
     detail.started, detail.due, detail.view, detail.span = now, 0., view, span
@@ -782,7 +798,7 @@ def unregister():
         bpy.app.timers.unregister(_reap)
     for process, scratch in _retired:
         process.wait()
-        scratch.cleanup()
+        _cleanup_worker(scratch)
     _retired.clear()
     if _handle is not None:
         bpy.types.SpaceImageEditor.draw_handler_remove(_handle, 'WINDOW')

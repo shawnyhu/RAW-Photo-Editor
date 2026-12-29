@@ -143,11 +143,14 @@ def _read_rgb(reader, spec):
     return pixels
 
 
-def _quick_exchange(path, width, height):
+def _quick_exchange(path, width, height, budget):
     # Avoid a second decompression on Blender's UI thread. Keep normal ZIP
     # for small scans, very large images and constrained cache volumes.
     area = width * height
     if not 2_000_000 <= area <= 33_000_000 or width * 12 * 16 > _STRIP_BYTES:
+        return False
+    # One offset and one scanline header per row, plus a fixed header allowance.
+    if area * 12 + height * 16 + 8192 > budget:
         return False
     try:
         return disk_usage(Path(path).parent).free >= (2 << 30) + area * 96
@@ -292,7 +295,7 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
             released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None,
-            receipt=None):
+            receipt=None, exchange_budget=0):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
                                             draft_cache=draft_cache, timings=timings,
@@ -313,11 +316,12 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
     # The native result is still straight float32 with A exactly 1. Only
     # verified opaque interactive scans may use implicit unit coverage.
     compact = (interactive and not temporary and not draft and receipt is not None
-               and opaque and count == 4 and _quick_exchange(destination, width, height))
+               and opaque and count == 4 and _quick_exchange(destination, width, height, exchange_budget))
     spec = oiio.ImageSpec(width, height, 3 if compact else count, oiio.FLOAT)
     spec.attribute("oiio:ColorSpace", "Linear Rec.709")
     if compact:
         spec.attribute(_OPAQUE_SCAN, 1)
+        receipt['uncompressed_rgb'] = True
     spec.attribute("compression", "none" if temporary or compact else "zip:1" if interactive else "zip")
     writer = oiio.ImageOutput.create(str(destination))
     if writer is None or not writer.open(str(destination), spec):

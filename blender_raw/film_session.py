@@ -347,7 +347,8 @@ def serve(folder, load):
                                             raw_exposure=req.get('exposure'), draft=req['draft'],
                                             temporary=req['draft'], interactive=True,
                                             draft_cache=draft_cache if req['draft'] else None, timings=timings,
-                                            scope=scope, receipt=receipt)
+                                            scope=scope, receipt=receipt,
+                                            exchange_budget=req.get('exchange_budget', 0))
                 if not req['draft'] and req.get('verify_cache'):
                     if timings is not None:
                         verifying = time.monotonic()

@@ -495,7 +495,7 @@ def observe_rapid(area, focus, directions, draws):
     draws[-1] = scene_id in directions and visible_stripes(focus, directions[scene_id])
 
 
-def observe_detail(start, area, readings, target=None):
+def observe_detail(start, area, readings, target=None, sources=None):
     import gpu
     if bpy.context.area != area or readings:
         return
@@ -524,6 +524,8 @@ def observe_detail(start, area, readings, target=None):
     contrast = float(np.mean(abs(red[:, 2:] - red[:, :-2])))
     if contrast > .16:
         readings.append(monotonic() - start)
+        if sources is not None:
+            sources.append('viewer' if tuple(area.spaces.active.image.size) == (WIDTH, HEIGHT) else 'tile')
         print(f'1:1 drawn +{readings[0]:.3f}s line contrast {contrast:.4f}', flush=True)
 
 
@@ -820,19 +822,22 @@ def navigate_during_film(window, area, region, red, blue, look):
     response = monotonic() - start
     if zoom_in_flight:
         from bl_ext.user_default.raw_photo_editor import viewport_tile
-        paints = []
+        paints, sources = [], []
         target = tuple(frame[:2])
         probe = bpy.types.SpaceImageEditor.draw_handler_add(
-            observe_detail, (start, area, paints, target), 'WINDOW', 'POST_PIXEL')
+            observe_detail, (start, area, paints, target, sources), 'WINDOW', 'POST_PIXEL')
         area.tag_redraw()
         try:
             while not paints:
                 yield
                 assert monotonic() - start < 240, (film.status, view(region), target)
-            source = 'viewer' if tuple(area.spaces.active.image.size) == (WIDTH, HEIGHT) else 'tile'
-            print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={source}', flush=True)
+            print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={sources[0]}', flush=True)
         finally:
             bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+        final = yield from wait_frame(area, region, red, 'zoom handoff', start, full=True, look=look)
+        drift = max(abs(final[:2] - target) * (WIDTH, HEIGHT))
+        assert abs(final[2] - WIDTH) < 2 and drift < 3 and not viewport_tile.active(), (final, drift)
+        print('PERF_HANDOFF', f'drift_px={drift:.4f}', flush=True)
     switched = monotonic()
     pending = not job.done.exists() and film_preview._job is job
     look.clear()
