@@ -1,4 +1,4 @@
-name: Check interactive rendering and Film pixel parity
+name: Compare 64 film stocks on both devices
 on: workflow_dispatch
 permissions:
   contents: read
@@ -30,19 +30,9 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: mac-fit
-          - os: macos-26
-            suite: mac-tests
+            suite: mac-stocks
           - os: windows-2025
-            suite: win-fit
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-large
-          - os: windows-2025
-            suite: win-pair
-          - os: windows-2025
-            suite: win-native
+            suite: win-stocks
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

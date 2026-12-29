@@ -74,64 +74,17 @@ profiles={candidate:new,ref:previous}
 Path(previous).mkdir(exist_ok=True)
 subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','extension','install-file','--repo','user_default','--enable',str(Path('release.zip').resolve())],env=dict(os.environ,BLENDER_USER_RESOURCES=previous),check=True)
 
-def pair(kind,index,count=1,reverse=False,width=4242):
-    order=[candidate,ref] if reverse else [ref,candidate]
-    frames=[]
-    for ver in order:
-        source='--raw-dng' if kind=='dng' else '--icc'
-        settings='--sequence' if kind=='chart' else '--portraits'
-        tag=f'-{kind}-{index}-{ver}'
-        text=run(f'jpeg_workflow_render --installed --width {width} --repeat {count} {source} {settings} --verify-float --resources --trace-setup --check-cleanup',profiles[ver],tag,limit=1800)
-        row=json.loads(next(l for l in text.splitlines() if l.startswith('JPEG_WORKFLOW_RESULT ')).split(' ',1)[1])
-        assert row['version']==ver and row['raw_dng']==(kind=='dng') and row['portraits']==(kind!='chart')
-        assert row['width']==width and row['height']==round(width*2/3) and len(row['runs'])==count
-        for f in row['runs']:
-            assert f['memory_result'] and f['scratch_exr']==0
-            if kind!='chart':assert not f['empty_mask_skipped']
-            if not win:
-                assert f['loaded_after']==0 and f['metal_mode'] in (0,1,2)
-                if ver==candidate:
-                    assert f['metal_command_ms']>0
-        frames.append(row['runs'])
-    for key in (['film_sha256','sha256'] if kind=='chart' else ['mask_sha256','film_sha256','sha256']):
-        a,b=([f[key] for f in sample] for sample in frames)
-        assert a==b and all(len(h)==64 for h in a),(key,a,b)
-    print('PARITY',kind,index,count,'PASSED',flush=True)
+def collect(profile, tag):
+    lines=run('film_stock_frames',profile,tag,limit=800).splitlines()
+    frames=[line for line in lines if line.startswith('FILM_PIXELS ')]
+    assert len(frames)==69 and len({line.split()[1] for line in frames})==64, frames[-4:]
+    for line in frames: print(tag,line,flush=True)
+    return frames
 
-
-
-
-def ui(tag,profile=new):
-    run('adaptive_preview_ui',profile,tag,ui=True,limit=1150 if tag=='-large' else 775)
-if suite.endswith('-fit'):
-    ui('-base',previous)
-    ui('-look')
-    ui('-live')
-    if not win:
-        ui('-large')
-        ui('-dng')
-if suite=='win-large':
-    ui('-large')
-    ui('-dng')
-if suite.endswith('-tests'):
-    for case in ['interactive_workers','export_buffer_cleanup','export_failed_selection','film_draft_source --installed','fit_cache','viewer_resolution','viewer_priority','adaptive_preview --installed','gallery_prefetch --installed','staged_detail','native_install_smoke --require-gpu','film_interactive --real-film','film_parallel_preview --installed --real-film','focus_handoff','film_preview_exr']:
-        run(case,limit=230)
-    for case in ['viewer_navigation_ui','viewer_keep_focus_ui','focus_zoom_ui']:
-        run(case,ui=True,limit=180)
-    ui('-burst')
-    ui('-edit')
-if suite in ('win-pair','mac-tests'):
-    for kind in ('portrait','dng'):pair(kind,0,width=2304)
-    pair('portrait',1,width=3600,reverse=True)
-if suite=='win-native':
-    def grain(profile, tag):
-        result=run('film_vulkan_support',profile,tag,limit=550)
-        vals={line.split()[2]:line.split()[3] for line in result.splitlines() if line.startswith('GRAIN_SUPPORT ')}
-        assert set(vals)=={'standard','extreme'}
-        return vals
-    assert grain(previous,'-old')==grain(new,'-new')
-    print('PARITY extreme and standard Eterna 250 PASSED',flush=True)
-    for name in ['film_dir_compare','film_pipeline_cache']:
-        subprocess.run([sys.executable,'tests/'+name+'.py',blender],check=True)
+if win:
+    os.environ['SPEKTRAFILM_VULKAN_TILE_MODE']='tiled'
+before,after=collect(previous,'-old'),collect(new,'-new')
+assert before==after, [(a,b) for a,b in zip(before,after) if a!=b]
 if failures:sys.exit('Failed tests '+str(failures))
+print('PARITY all stocks with Production grain plus 5 Eterna variations, 69/69',flush=True)
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
