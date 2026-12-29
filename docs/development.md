@@ -395,6 +395,26 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 - 单独做 `--pan-grain --hold-full` 和 `--pinned-rapid` 时，测试在第一张缩略图稳定前暂停自动升档，随后恢复调度再手动放大。前者还故意延迟全图绑定，用于检查图块，不用于首屏或原尺寸计时。其余三种窗口性能测试不使用这些限制。
 - `film_transport.py` 还检查 HDR、负值、行序、不透明通道还原、半透明回退、空间不足、项目打包、文件映射失败和未标记 RGB 文件拒用。保留 beta.10 的导出复用与改参对照。用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.11.zip` 校验 Windows、macOS 26 与 macOS 15。另加 `--platform macOS-15` 可以单独核对 macOS 15。
 
+#### 整图剩余时间、提前切图与图像绑定（1.5.1-beta.12）
+
+在 beta.11 和 beta.12 两份独立配置复用上一节的 `--six-stages`、`--zoom-in-flight` 和 `--during-film`。每组跑旧→新和新→旧两个顺序。以下前三项只在新配置跑，第四项在两版分别跑。第五项只测新版，标志文件路径必须是新的。最后两条在仓库根目录校验已完成的记录。macOS 26 暂未分配到测试机。保留不带平台参数的三系统检查，缺少数据时它会明确失败。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_timing.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/preview_binding.py
+blender -b --offline-mode --python-exit-code 1 -P tests/preview_binding_benchmark.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/learn.txt --learn-scan
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.12.zip --platform Windows
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.12.zip --platform macOS-15
+```
+
+- `film_timing.py` 用可控时钟检查近期中位数、尺寸与配方隔离、无效样本、重叠、内存检查顺序及文件写入边界。进程重启会清掉统计。独立窗口首轮验证的是对应设备类别的初值。另用 `--learn-scan` 在同一会话先完成蓝色测试图，再在第二张红图的原尺寸 Film 处理中放大。检查 `PERF_TRAINING` 中的实际耗时扣除已过时间后与 `PERF_PRIORITY` 的剩余时间一致，随后按方向键返回蓝图。
+- `--zoom-in-flight` 的 `PERF_PRIORITY` 以秒记录估算的整图剩余时间和第二进程从启动到首次绘制的预算。预算含保护余量。只有前者严格大于后者才考虑并发，仍需符合尺寸、内存及视口限制。`PERF_COLD_PROCESS` 记录实际启动。未到调度点就结束的案例没有估算值。比较 `drawn_s` 时务必附上 `draw_source`，再检查 `zoom_viewer_s` 和接管时位移。
+- `film_switch.py` 校验提交前撤销、已提交回退、超时、快速 A→B→A 和改参。加 `--real-film` 在两次实际 GPU 调用之间撤销一个请求，核对设备复用及逐位相同的 RGBA。`--during-film` 区分下一张场景激活、正确 Fit 就绪、是否抢先取消、进程是否终止和下次设备复用次数。一次切图可能发生在提交之后。
+- `preview_binding.py` 检查负值、HDR、半透明、草稿覆盖和恢复、蒙版首次读取与手绘修正。可选计时脚本每组用相同内容的 1024×640 ZIP EXR 运行 10 次，报告主线程绑定中位数（毫秒）与旧图回读次数。该脚本不包含渲染、窗口重绘和磁盘冷启动。
+- macOS 15 另有 4 对同一安装包的放大实验。按 [测试分支](https://github.com/shawnyhu/RAW-Photo-Editor/tree/fbeb9b852cc83b7f67b448003ba8917fb395e04b) 在诊断组先运行 `tests/allow_cold_detail.py` 再运行 `--zoom-in-flight`，对照组只运行后者。诊断覆盖只在测试进程内生效。记录与新旧版本配对数据分开校验。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

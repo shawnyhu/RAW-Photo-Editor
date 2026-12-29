@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9 through beta.11 against the tested ZIP."""
+"""Check the six-card measurements for beta.9 through beta.12 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
+from itertools import chain
 from pathlib import Path
 import re
 import tomllib
@@ -23,8 +24,10 @@ baseline, previous_sha = {
     '1.5.1-beta.9': ('1.5.1-beta.8', '5e1c1849735ffb3d172687b6f09f14c4888b9a14bc590c8fdbab63e6f6b19b8c'),
     '1.5.1-beta.10': ('1.5.1-beta.9', 'f3934d7bc172c50e86dc894d163c6c904ba4acb2714777d58728c590475a40f7'),
     '1.5.1-beta.11': ('1.5.1-beta.10', '60b7416e6c77cb4e537d7d002b3f7c9bdfc720c15509257ae4cc9e3d8348d2c2'),
+    '1.5.1-beta.12': ('1.5.1-beta.11', 'daf2ef7fc3e1940bd9dbbaef7c1a8025b50a34560d656e523d9444b6544f9056'),
 }[candidate]
-check_resident = candidate == '1.5.1-beta.11'
+check_schedule = candidate == '1.5.1-beta.12'
+check_resident = check_schedule or candidate == '1.5.1-beta.11'
 check_reuse = check_resident or candidate == '1.5.1-beta.10'
 hashes = {baseline: previous_sha, candidate: sha256(args.installer.read_bytes()).hexdigest()}
 # Freeze the native libraries, shaders, data and notices from the tested beta.8.
@@ -74,7 +77,10 @@ for platform in platforms:
     assert float(live['zoom_pan']) > 0 and 0 < float(live['scene_switch']) < float(live['switch_fit_s'])
     kinds = ['identity', 'identity_dng', 'portrait', 'dng']
     repeat_windows = candidate == '1.5.1-beta.10' and platform == 'Windows'
-    assert len(rows) == (46 if check_resident else 41 if repeat_windows else 37)
+    expected = 41 if repeat_windows else 37
+    if check_resident:
+        expected = 60 if check_schedule else 46
+    assert len(rows) == expected
     if check_resident:
         assert {'film_transport', 'film_exchange', 'viewport_queue', 'viewer_priority'} <= cases.keys()
         new2, old2, live_old, zoom_old, zoom = [
@@ -83,10 +89,46 @@ for platform in platforms:
         assert zoom['job'] == zoom_old['job'] == new2['job'] == old2['job']
         assert new2['version'] == zoom['version'] == candidate
         assert old2['version'] == zoom_old['version'] == baseline
-        for row in (live, live_old):
+        live_pairs = [(live_old, live)]
+        zoom_samples = [zoom_old, zoom]
+        if check_schedule:
+            assert {'film_timing', 'film_switch', 'preview_binding', 'retouch_preview', 'retouch_mask'} <= cases.keys()
+            live_pairs.append((cases['adaptive_preview_ui-live-old2'], cases['adaptive_preview_ui-live-new2']))
+            zoom_old2, zoom_new2 = cases['adaptive_preview_ui-zoom-old2'], cases['adaptive_preview_ui-zoom-new2']
+            for before, after in live_pairs + [(zoom_old, zoom), (zoom_old2, zoom_new2)]:
+                assert before['job'] == after['job']
+                assert before['version'] == baseline and after['version'] == candidate
+            for before, after in live_pairs:
+                assert before['claimed'] == 'False'
+                assert after['claimed'] in ('True', 'False') and after['killed'] in ('True', 'False')
+                if after['claimed'] == 'True' and after['killed'] == 'False':
+                    assert int(after['switch_reused']) >= 1
+            learned = cases['adaptive_preview_ui-learn']
+            assert learned['version'] == candidate and learned['launched']
+            service = float(learned['training_scan_s'])
+            assert 0 < service < float(learned['training_first_s'])
+            elapsed = float(learned['scan_elapsed_s'])
+            assert elapsed > 0 and abs(max(0., service - elapsed) - float(learned['remaining_s'])) < .0001
+            for tag, version in [('old', baseline), ('new', candidate), ('new2', candidate), ('old2', baseline)]:
+                binding = cases['preview_binding_benchmark-' + tag]
+                assert binding['version'] == version and binding['job'] == learned['job']
+                assert binding['bind_trials'] == '10'
+                assert int(binding['bind_previous_reads']) == (10 if version == baseline else 0)
+                assert all(float(binding['bind_' + k + '_ms']) > 0 for k in ('replace', 'film', 'mask'))
+            zoom_samples.extend((zoom_old2, zoom_new2, learned))
+            for after in (zoom, zoom_new2, learned):
+                assert int(after['cold_processes']) in (0, 1)
+                if after['launched']:
+                    assert after['launched'] in ('True', 'False')
+                    assert int(after['cold_processes']) == (after['launched'] == 'True')
+                    if after['launched'] == 'True':
+                        assert float(after['remaining_s']) >= float(after['budget_s']) > 0
+                if after['draw_source'] == 'tile':
+                    assert after['cold_processes'] == '1'
+        for row in chain.from_iterable(live_pairs):
             assert row['still_rendering_at_keypress'] == 'True'
             assert 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
-        for row in (zoom_old, zoom):
+        for row in zoom_samples:
             assert row['draw_source'] in ('tile', 'viewer', 'viewer_pixels')
             assert 0 < float(row['drawn_s']) < float(row['process_s'])
             assert 0 <= float(row['handoff_drift_px']) < 3 and float(row['zoom_viewer_s']) > 0.
@@ -167,3 +209,21 @@ for platform in platforms:
         for field in fields:
             assert re.fullmatch('[0-9a-f]{64}', current[field]) and current[field] == previous[field], (kind, field)
     print('PASS', platform, len(rows), 'installed processes,', len(kinds), 'matched full six-card exports')
+
+
+if check_schedule and args.platform in (None, 'macOS-15'):
+    with (folder / f'{candidate}-mac-control.csv').open(newline='', encoding='utf-8') as data:
+        control = list(csv.DictReader(data))
+    assert len({r['job'] for r in control}) == 1
+    order = ['allow1', 'auto1', 'auto2', 'allow2', 'auto3', 'allow3', 'allow4', 'auto4']
+    assert [r['test'].removeprefix('adaptive_preview_ui-') for r in control] == order
+    for tag, row in zip(order, control):
+        assert row['installer_sha256'] == hashes[candidate] and row['version'] == candidate
+        assert row['platform'].startswith('macOS-15') and row['blender'] == '5.3.1'
+        assert row['exit'] == row['python_context_warnings'] == '0'
+        allowed = tag.startswith('allow')
+        assert allowed == (float(row['budget_s']) == 0)
+        assert row['launched'] == str(allowed) and int(row['cold_processes']) == allowed
+        assert 0 < float(row['drawn_s']) < float(row['zoom_viewer_s'])
+        assert 0 <= float(row['handoff_drift_px']) < 3
+    print('PASS macOS-15 same-installation parallel detail control, 4 pairs')
