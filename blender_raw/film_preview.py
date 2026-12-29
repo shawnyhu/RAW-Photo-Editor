@@ -444,13 +444,18 @@ def prepare_reader(photo):
 
 def _large_look(scene, node):
     """Only insert a quick look on a large, unzoomed direct photo input."""
-    if (bpy.app.background or scene.render.resolution_x * scene.render.resolution_y < 2_000_000
-            or jobs.export_running()):
+    pixels = scene.render.resolution_x * scene.render.resolution_y
+    if bpy.app.background or pixels < 2_000_000 or jobs.export_running():
+        return False
+    # Recreating a warm hardware renderer can cost more than finishing the
+    # original scan. On Metal and hardware Vulkan keep it for the next recipe.
+    # Continuous slider movement still gets drafts via the normal debounce.
+    software = film_node._software_vulkan(spektrafilm_engine.backend_info().vulkan_device)
+    if not software and (_job is not None or pixels <= _PARALLEL_PIXELS):
         return False
     from . import focus_memory, preview_view, viewport_tile
     # The disposable draft has the original canvas in Blender. On large
     # pictures don't compete with a full scan for the last available RAM.
-    pixels = scene.render.resolution_x * scene.render.resolution_y
     if pixels > _PARALLEL_PIXELS and focus_memory.available() < (768 << 20) + pixels * 72:
         return False
     views = preview_view.capture_views(scene)

@@ -768,7 +768,10 @@ def change_look(photo, area, region, look):
             break
     assert 'native' in look, look
     if hasattr(film_preview, '_quick'):
-        assert 0. < look.get('draft', 0.) < look['native'], look
+        if film_node._software_vulkan(spektrafilm_engine.backend_info().vulkan_device):
+            assert 0. < look.get('draft', 0.) < look['native'], look
+        else:
+            assert not old.cancelled and 'draft' not in look, look
     scan = film_preview._result_image(film)
     assert film_preview._DRAFT not in scan and scan.get('photo_editor_decode_cache')
     assert film.film == 'kodak_portra_400' and film.grain
