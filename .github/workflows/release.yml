@@ -1,4 +1,4 @@
-name: Verify actual cross-photo adaptation and measure EXR bindings
+name: Verify the same archive on macOS 26 via latest Apple Silicon runner
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,12 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: learn-mac26
-          - os: macos-15
-            suite: learn-mac15
-          - os: windows-2025
-            suite: learn-win
+          - os: macos-latest
+            suite: mac-all
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
@@ -72,6 +68,8 @@ jobs:
           curl -fsSL --retry 3 -o "$dmg" "$base/blender-$v-macos-arm64.dmg"
           printf '%s  %s\n' "$sha" "$dmg" | shasum -a 256 -c -
           sw_vers
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(uname -m)" = arm64
           mount="$RUNNER_TEMP/blender-dmg"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
           blender="$mount/Blender.app/Contents/MacOS/Blender"
