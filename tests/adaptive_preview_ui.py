@@ -1234,7 +1234,19 @@ def check(folder):
         yield from check_automatic(window, area, region, red, blue, select)
         return
 
-    initial = yield from wait_frame(area, region, red, 'first fit', select(red))
+    if hold_full or pinned_rapid:
+        # These diagnostics require a settled proxy before their explicit
+        # zoom. Automatic refinement can now replace it before the 650 ms
+        # stability check. Isolate only this fixture setup. --six-stages,
+        # --during-film and --zoom-in-flight exercise unmodified refinement.
+        from unittest.mock import patch
+        from bl_ext.user_default.raw_photo_editor import viewer_resolution
+        with patch.object(viewer_resolution, '_enough_space', return_value=False):
+            initial = yield from wait_frame(area, region, red, 'first fit', select(red))
+        assert max(red.image.size) < WIDTH
+        print('PASS diagnostic Fit held until explicit zoom', flush=True)
+    else:
+        initial = yield from wait_frame(area, region, red, 'first fit', select(red))
     check_fit(initial, region)
     if raw_dng:
         check_raw(red, 'fit')
