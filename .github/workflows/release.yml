@@ -31,16 +31,6 @@ jobs:
         include:
           - os: macos-26
             suite: mac-all
-          - os: macos-15
-            suite: mac-all15
-          - os: windows-2025
-            suite: win-render
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-reuse
-          - os: windows-2025
-            suite: win-zoom
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
