@@ -1,4 +1,4 @@
-name: Compare 1.5.1 beta 3 to 1.5.0 on Windows and Mac
+name: Check the full-size native Viewer on macOS 26 alternating versions
 on: workflow_dispatch
 permissions:
   contents: read
@@ -32,21 +32,7 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: mac
-          - os: windows-2025
-            suite: win530
-          - os: windows-2025
-            suite: win531
-          - os: windows-2025
-            suite: portrait
-          - os: windows-2025
-            suite: dng
-          - os: windows-2025
-            suite: core
-          - os: windows-2025
-            suite: chart
-          - os: macos-15
-            suite: sequoia
+            suite: large
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

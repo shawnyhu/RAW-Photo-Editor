@@ -123,5 +123,8 @@ if suite in ('portrait','dng','chart'):
     for i in range(2): pair(suite,i,2,bool(i))
 if suite in ('mac','repeat','repeat2'):
     for i in range(12):pair('cold',i,1,(i%4 in (1,2)) != (suite=='repeat2'))
+if suite=='large':
+    for i,ver in enumerate((candidate,ref,ref,candidate)):
+        run('adaptive_preview_ui',profiles[ver],'-large'+str(i),ui=True,limit=600)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
