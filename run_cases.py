@@ -103,7 +103,7 @@ def pair(kind,index,count=1,reverse=False,width=4242):
 
 def ui(tag,profile=new):
     run('adaptive_preview_ui',profile,tag,ui=True,limit=1150 if tag=='-large' else 775)
-if suite.endswith('-fit'):
+if suite.endswith('-fit') or suite=='mac15-all':
     ui('-base',previous)
     ui('-look')
     ui('-live')
@@ -113,14 +113,14 @@ if suite.endswith('-fit'):
 if suite=='win-large':
     ui('-large')
     ui('-dng')
-if suite.endswith('-tests'):
+if suite.endswith('-tests') or suite=='mac15-all':
     for case in ['interactive_workers','export_buffer_cleanup','export_failed_selection','film_draft_source --installed','fit_cache','viewer_resolution','viewer_priority','adaptive_preview --installed','gallery_prefetch --installed','staged_detail','native_install_smoke --require-gpu','film_interactive --real-film','film_parallel_preview --installed --real-film','focus_handoff','film_preview_exr']:
         run(case,limit=230)
     for case in ['viewer_navigation_ui','viewer_keep_focus_ui','focus_zoom_ui']:
         run(case,ui=True,limit=180)
     ui('-burst')
     ui('-edit')
-if suite in ('win-pair','mac-tests'):
+if suite in ('win-pair','mac-tests','mac15-all'):
     for kind in ('portrait','dng'):pair(kind,0,width=2304)
     pair('portrait',1,width=3600,reverse=True)
 if suite=='win-native':

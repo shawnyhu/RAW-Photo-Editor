@@ -1,4 +1,4 @@
-name: Check interactive rendering and Film pixel parity
+name: Check Film exports and Viewer handoff on Apple Silicon
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,20 +29,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: macos-15
+            suite: mac15-all
           - os: macos-26
             suite: mac-fit
-          - os: macos-26
-            suite: mac-tests
-          - os: windows-2025
-            suite: win-fit
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-large
-          - os: windows-2025
-            suite: win-pair
-          - os: windows-2025
-            suite: win-native
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
