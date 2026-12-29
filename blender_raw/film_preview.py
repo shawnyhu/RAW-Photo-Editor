@@ -953,7 +953,9 @@ def _poll_job(job, active, now):
         elif (job.interactive and now - _session.last > job.timeout
               and job.process.poll() is None and not job.done.is_file()):
             job.process.kill()
-    if job.process.poll() is None and not (job.interactive and job.done.is_file()):
+    # A done file can race with cancellation. Do not hand a new request
+    # to a worker that has been killed but has not finished exiting.
+    if job.process.poll() is None and (job.cancelled or not (job.interactive and job.done.is_file())):
         return job
     try:
         _complete(job, active)

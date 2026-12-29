@@ -131,6 +131,22 @@ def lifecycle(scene, film, mask):
         assert not preview.busy() and scan.cancelled and detection.cancelled
         assert all(not Path(j.snapshot_dir.name).exists() for j in (scan, detection))
         scan, detection = schedule(scene, film, mask)
+        # The old process might publish its last result as kill is sent.
+        # Never give its worker slot to a newer recipe before it exits.
+        scan.process.kill.side_effect = lambda: scan.done.write_text('{}', encoding='utf-8')
+        preview._seen[scan.key] = ('superseded', True)
+        preview._quick.add(scan.key)
+        active = {scan.key: (scene, film, ())}
+        assert preview._poll_job(scan, active, monotonic()) is scan
+        assert scan.cancelled and scan.done.is_file()
+        scan.process.kill.assert_called_once()
+        scan.process.poll.return_value = -1
+        assert preview._poll_job(scan, active, monotonic()) is None
+        assert not scan.done.exists()
+        preview._job = None
+        preview._stop()
+        assert detection.cancelled
+        scan, detection = schedule(scene, film, mask)
         with patch.object(preview.jobs, 'export_running', return_value=True):
             preview._tick()
             assert detection.cancelled and not scan.cancelled
