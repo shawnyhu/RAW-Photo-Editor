@@ -17,6 +17,8 @@ LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --zoom-in-flight to measure the first visible 1:1 detail when the automatic
 full scan is already rendering. It accepts either a verified detail tile or the native Viewer.
+Use --learn-scan to run the same zoom after settling a different photo. It
+checks the new decision against the first worker's actual service time.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -73,7 +75,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
-                         '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--zoom-in-flight', '--during-film', '--cancel-export'}
+                         '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -87,7 +89,8 @@ omit_grain = '--omit-grain' in args
 omit_film = '--omit-film' in args
 assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
 edit_look = '--edit-look' in args
-zoom_in_flight = '--zoom-in-flight' in args
+learn_scan = '--learn-scan' in args
+zoom_in_flight = '--zoom-in-flight' in args or learn_scan
 during_film = '--during-film' in args or zoom_in_flight
 cancel_export = '--cancel-export' in args
 auto_look = ('--auto-look' in args or six_stages or edit_look or during_film
@@ -869,7 +872,7 @@ def navigate_during_film(window, area, region, red, blue, look):
     elapsed = monotonic() - switched
     print('RESPONSIVE', f'zoom_pan={response:.3f}', f'scene_switch={elapsed:.3f}',
           f'still_rendering_at_keypress={pending}', flush=True)
-    yield from wait_frame(area, region, blue, 'switch in flight', switched, look=look)
+    yield from wait_frame(area, region, blue, 'switch in flight', switched, look=look, allow_native_fit=learn_scan)
     assert window.scene == blue.scene and look['fit'] > 0
     if zoom_in_flight:
         assert not viewport_tile.active(), 'Old detail survived navigation'
@@ -1014,6 +1017,8 @@ def check_automatic(window, area, region, red, blue, select):
     hold = takeover or auto_switch
     look = {} if auto_look else None
 
+    services, decisions = [], []
+
     def trace_worker_pipelines(patches):
         import json
         publish, complete = film_preview.film_session.publish, film_preview._complete
@@ -1026,6 +1031,8 @@ def check_automatic(window, area, region, red, blue, select):
         def result(job, active):
             if job.interactive and not job.cancelled and job.done.is_file():
                 record = json.loads(job.done.read_text(encoding='utf-8'))
+                if learn_scan and job.scan and look['label'] == 'seed':
+                    services.append(record['scan_seconds'])
                 if 'timings' in record:
                     print('PERF_PASS', look['label'], 'draft' if job.draft else 'scan',
                           json.dumps(dict(size=record['size'], created=record['created'], reused=record['reused'], **record['timings'])), flush=True)
@@ -1044,6 +1051,8 @@ def check_automatic(window, area, region, red, blue, select):
                     if kwargs.get('initial') and job and job.scan:
                         x, y, right, top = plan['padded']
                         remaining, budget = job.scan.window(now, (right-x) * (top-y))
+                        if learn_scan:
+                            decisions.append((now - job.scan.started, remaining))
                         print('PERF_PRIORITY', f'remaining_s={remaining:.4f}', f'budget_s={budget:.4f}',
                               f'launched={launched}', flush=True)
                     return launched
@@ -1111,6 +1120,13 @@ def check_automatic(window, area, region, red, blue, select):
             for name, index in (('_start', 2), ('_finish', 1), ('_bind_result', 0)):
                 patches.enter_context(instrument(name, index))
             bpy.app.timers.register(heartbeat, first_interval=.02)
+        if learn_scan:
+            look.update(label='seed', start=select(blue))
+            yield from wait_frame(area, region, blue, 'training scan', look['start'], full=True, look=look)
+            assert len(services) == 1 and services[0] > 0 and 'native' in look, (services, look)
+            print('PERF_TRAINING', services[0], flush=True)
+            look.clear()
+            look.update(label='first', start=monotonic())
         start = select(red)
         if auto_look:
             look['start'] = start
@@ -1122,6 +1138,11 @@ def check_automatic(window, area, region, red, blue, select):
             check_raw(red, 'fit')
         if during_film:
             yield from navigate_during_film(window, area, region, red, blue, look)
+            if learn_scan:
+                assert len(decisions) == 1, decisions
+                elapsed, remaining = decisions[0]
+                assert remaining == max(0., services[0] - elapsed), (services, decisions)
+                print('PASS previous full scan determined second zoom budget', services, decisions, flush=True)
             return
         if edit_look:
             yield from change_look(red, area, region, look)

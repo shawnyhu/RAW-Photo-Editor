@@ -1,4 +1,4 @@
-name: Check Film scheduling, switching and native float results
+name: Verify actual cross-photo adaptation and measure EXR bindings
 on: workflow_dispatch
 permissions:
   contents: read
@@ -30,17 +30,11 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: mac-all
+            suite: learn-mac26
           - os: macos-15
-            suite: mac-all15
+            suite: learn-mac15
           - os: windows-2025
-            suite: win-render
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-reuse
-          - os: windows-2025
-            suite: win-zoom
+            suite: learn-win
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
