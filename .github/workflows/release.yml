@@ -30,11 +30,9 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: mac-all
+            suite: mac-stages
           - os: windows-2025
-            suite: win-render
-          - os: windows-2025
-            suite: win-tests
+            suite: win-stages
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

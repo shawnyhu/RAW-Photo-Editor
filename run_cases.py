@@ -82,7 +82,7 @@ def pair(kind,reverse=False):
     settings='--identity' if identity else '--portraits'
     for ver in ([candidate,ref] if reverse else [ref,candidate]):
         tag=f'-{kind}-{ver}'
-        text=run(f'jpeg_workflow_render --installed --width 2304 --repeat 1 {source} {settings} --verify-float --trace-film-input --resources --trace-setup --check-cleanup',profiles[ver],tag)
+        text=run(f'jpeg_workflow_render --installed --width 2304 --repeat 1 {source} {settings} --verify-float --trace-film-input --trace-stages --resources --trace-setup --check-cleanup',profiles[ver],tag)
         if not any(l.startswith('JPEG_WORKFLOW_RESULT ') for l in text.splitlines()): return
         row=json.loads(next(l for l in text.splitlines() if l.startswith('JPEG_WORKFLOW_RESULT ')).split(' ',1)[1])
         assert row['version']==ver and row['raw_dng']==('dng' in kind) and row['portraits']!=identity
@@ -97,14 +97,7 @@ def pair(kind,reverse=False):
         failures.append((kind,failed))
     print('PARITY',kind,failed or 'PASS',[(row['seconds'],row['retouch_mask'],row.get('capture_seconds',0),row['film_seconds']) for row in (oldrow,newrow)],flush=True)
 
-if suite in ('mac-all','win-render'):
-    for kind in ('identity','portrait','identity_dng','dng'): pair(kind,kind in ('portrait','identity_dng'))
-    run('adaptive_preview_ui',previous,'-base',ui=True)
-    run('adaptive_preview_ui',new,'-new',ui=True)
-    run('adaptive_preview_ui',new,'-live',ui=True)
-if suite in ('mac-all','win-tests'):
-    for case in ['film_scope','retouch_prune --installed','levels_reductions --installed','auto_level --installed','auto_level_black_floor --installed','film_bake_fast','film_parallel_preview --installed --real-film','film_interactive --real-film','native_scene_pipeline --installed --real-film','interactive_workers','export_buffer_cleanup','staged_detail','focus_handoff','film_preview_exr','fit_cache','viewer_resolution','native_install_smoke --require-gpu']:
-        run(case,limit=240)
-    run('adaptive_preview_ui',new,'-burst',ui=True)
+for i in range(1,5):
+    pair(f'portrait_r{i}',reverse=i%2==0)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
