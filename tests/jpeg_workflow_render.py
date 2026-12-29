@@ -18,9 +18,12 @@ Use --resources to log data-block counts and macOS process peak RSS after export
 Use --trace-setup to measure how much of Film startup still blocks the first render.
 Use --trace-film-input for a separate diagnostic run with the input buffer,
 settings digest and process CPU time across the native call.
+--trace-stages separates Reader, Developer and the final Levels + file write.
+The compositor may fuse operations, so capture_seconds includes the upstream
+image operations (Retouch, Transform, etc.) and lossless intermediate I/O.
 """
 from argparse import ArgumentParser
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -144,6 +147,33 @@ def _footprint():
     return dict(rss=fields[8], footprint=fields[9], disk_read=fields[18], disk_write=fields[19])
 
 
+@contextmanager
+def stage_log(timings):
+    """Observe the real worker calls. Do not disable nodes to infer their cost."""
+    def measure(name, fn):
+        def call(*args, **kwargs):
+            start = perf_counter()
+            output = fn(*args, **kwargs)
+            timings[name] = round(perf_counter() - start, 5)
+            return output
+        return call
+
+    prepared = film_bake.prepared
+
+    @contextmanager
+    def observe_output(*args, **kwargs):
+        with prepared(*args, **kwargs) as has_film:
+            start = perf_counter()
+            yield has_film
+            timings['levels_and_write_s'] = round(perf_counter() - start, 5)
+
+    with ExitStack() as stack:
+        for method, label in (('ensure_full', 'reader_s'), ('ensure_developer_full', 'developer_s')):
+            stack.enter_context(patch.object(catalog, method, measure(label, getattr(catalog, method))))
+        stack.enter_context(patch.object(film_bake, 'prepared', observe_output))
+        yield
+
+
 def export(folder, photo, index, batch):
     dest = folder / f'out-{index}.jpg'
     report = folder / f'report-{index}.jsonl'
@@ -252,7 +282,8 @@ def export(folder, photo, index, batch):
     # Time the actual production paths. The film pass includes capturing the
     # upstream compositor result. No preview buffers or mocked pixels are used.
     before = batch.created + batch.reused
-    with (patch.object(film_bake, '_process', timed_process),
+    stages = stage_log(native) if getattr(options, 'trace_stages', False) else nullcontext()
+    with (stages, patch.object(film_bake, '_process', timed_process),
           patch.object(film_bake, '_capture', timed_capture),
           patch.object(engine, 'render_rgba', timed_render)):
         start = perf_counter()
@@ -331,6 +362,7 @@ if __name__ == '__main__':
     parser.add_argument('--verify-float', action='store_true')
     parser.add_argument('--resources', action='store_true')
     parser.add_argument('--trace-setup', action='store_true')
+    parser.add_argument('--trace-stages', action='store_true')
     parser.add_argument('--trace-film-input', action='store_true')
     parser.add_argument('--sequence', action='store_true')
     parser.add_argument('--identity', action='store_true', help='Leave the first four cards at neutral settings')
@@ -340,6 +372,8 @@ if __name__ == '__main__':
     parser.add_argument('--width', type=int, default=1536)
     parser.add_argument('--repeat', type=int, default=3)
     options = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else [])
+    if options.identity and options.portraits:
+        parser.error('--identity and --portraits select different stacks')
     assert options.width >= 192 and options.repeat >= 1
     assert not options.raw_dng or (not options.icc and not options.width % 2 and not round(options.width * 2 / 3) % 2)
     assert bpy.app.background and not catalog.library(bpy.context).photos

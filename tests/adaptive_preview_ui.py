@@ -639,8 +639,17 @@ def inspect_pans(window, area, region, start, readings, expected):
         yield
     state = viewport_tile._detail
     assert state and state.recipe['grain'] and state.recipe['grain_model'] == 1
-    original = state.tiles[0]
     initial = view(region)
+    # An immediate pan after zoom can already have settled two textures.
+    # Follow the one that painted the target, not an earlier off-centre request.
+    x, y = initial[:2] * (WIDTH, HEIGHT)
+    original = next(t for t in reversed(state.tiles) if t.texture is not None
+                    and t.box[0] <= x-24 < x+24 <= t.box[2] and t.box[1] <= y-2 < y+2 <= t.box[3])
+    texture = original.texture
+    before = {id(t) for t in state.tiles}
+    assert len(before) in (1, 2) and len({t.box for t in state.tiles}) == len(before)
+    original_boxes = [t.box for t in state.tiles]
+    print('PAN_INITIAL', original_boxes, 'visible', original.box, flush=True)
     used_viewer = False
     for step, target in enumerate((initial[0] - .30, initial[0])):
         expected[:] = [target, initial[1]]
@@ -677,7 +686,14 @@ def inspect_pans(window, area, region, start, readings, expected):
                 used_viewer = True
                 print('PAN_GRAIN Viewer at', frame[:2], 'contrast', contrast, flush=True)
         if not used_viewer:
-            assert len(state.tiles) == 2 and original in state.tiles
+            current = {id(t) for t in state.tiles}
+            assert original.texture is texture and id(original) in current
+            if step == 0:
+                assert before < current and len(current) == len(before) + 1, (original_boxes, state.tiles)
+                after_pan = current
+            else:
+                assert current == after_pan, 'Return triggered another tile'
+            assert len({t.box for t in state.tiles}) == len(current)
         print('PAN_WORKER', step, 'secondary' if state.worker else 'shared', flush=True)
         print('PAN_PAINT', step, 'visible_s', round(readings[0] - (started - start), 4),
               'source', 'viewer' if used_viewer else 'tile', flush=True)

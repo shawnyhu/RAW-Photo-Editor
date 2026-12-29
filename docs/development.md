@@ -339,6 +339,23 @@ blender -b --offline-mode --python-exit-code 1 -P tests/film_stock_frames.py
 - `film_stock_frames.py` 覆盖全部胶片和五组 Eterna 250 设置，按同一平台逐行比较两版的 `FILM_PIXELS`。Windows 测试的两个进程都设置 `SPEKTRAFILM_VULKAN_TILE_MODE=tiled`。测试后清除此环境变量。在 Windows 安装版的同一用户配置下，用外部 Python 依次执行 `python tests/film_dir_compare.py C:/path/to/blender.exe` 和 `python tests/film_pipeline_cache.py C:/path/to/blender.exe`。全幅、自动与低预算的浮点摘要要相同。若缓存只有驱动头，不能据此断言热启动加速。
 - 六节点导出运行 `blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 2304 --repeat 1 --icc --portraits --verify-float --resources --trace-setup --check-cleanup`。再替换为 `--raw-dng`，并把 JPEG 的宽度增至 3600 复测。三组均比较同机新旧版的蒙版、Film 浮点、成片解码像素。跨平台只在各自设备上比较两版，不能混用摘要。
 
+#### 六节点分段与画面验证（1.5.1-beta.9）
+
+在两个独立配置中分别启用 beta.8 和 beta.9，使用同一套脚本和同一台机器。各跑一次下列测试，保留原始 `JPEG_WORKFLOW_RESULT`。再将 `--icc` 换成 `--raw-dng`，将 `--identity` 换成 `--portraits`，交叉覆盖四种组合。可追加 `--trace-stages` 分别记录 Reader、Developer 和最终合成加文件写出。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/jpeg_workflow_render.py -- --installed --width 2304 --repeat 1 --icc --identity --verify-float --trace-film-input --trace-setup --resources --check-cleanup
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/new-marker.txt --six-stages
+```
+
+- `--identity` 保留六个节点，前四个不调整图像，Film 使用 Eterna 250 和 Production 颗粒，最后启用 Auto Level。对照组应该仍有捕获，新版跳过捕获。人像对照开启 8 级平滑、98 级纹理、−0.25 EV 和水平翻转，两版都应有非空蒙版和中间捕获。
+- 同机同输入比对原生 Film 入口 RGBA、渲染参数、出口 RGBA、解码后 JPEG 像素的 SHA-256。人像另外比对皮肤蒙版。保持 `capture_seconds` 与 `film_seconds` 分列，它们都包含在 `capture_and_film` 内。捕获涵盖上游合成和 EXR 写盘，不能归到单独的 Transform 上。硬件时间戳也不能直接与应用的墙钟时间相加。
+- `--six-stages` 在最终画面就绪后比较新版直方图快速读取和强制读取整图的结果，输出 `SCOPE`。核对最低值、最高值、样本总量和 RGB 字节。对照计时会阻塞一次主线程，分析 `HEARTBEAT` 应优先使用不含该操作的 `--during-film`。
+- 新版分别运行后台的 `tests/film_scope.py`、`tests/film_bake_fast.py`、`tests/levels_reductions.py -- --installed`、`tests/retouch_prune.py -- --installed` 和 `tests/film_parallel_preview.py -- --installed --real-film`。最后一项要检查真实快照和同源蒙版的 Film 输入，变更 EV、手绘、文件替换、打包以及历史操作的回退路径。GPU 对比可在窗口模式下运行 `tests/levels_reductions.py -- --installed --gpu` 并加 `--enable-event-simulate`。
+- 平移测试按 1:1 首次显示时覆盖中心的那块纹理检查复用。立即放大后平移时，视口居中和实际平移可能各有一块纹理。要求移出时只新增一块，返回时命中原纹理。用 `--pan-grain --hold-full` 暂缓整幅图接管来验证缓存，速度另测。
+
+归档后运行 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.9.zip`，校验安装包摘要、同机配对、分段时间、直方图数据上限、成片和中间浮点摘要。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。
