@@ -685,12 +685,13 @@ def check_automatic(window, area, region, red, blue, select):
     def poll_job(now):
         return False if hold and waiting() else poll(now)
 
-    def settled_fit(photo, start, label, initial=None):
+    def settled_fit(photo, start, label, initial, *, refitted=False):
         frame = yield from wait_frame(area, region, photo, label, start, full=True)
         check_fit(frame, region)
-        if initial is not None:
-            np.testing.assert_allclose(frame[2:], initial[2:], rtol=.002)
-            assert max(abs(frame[:2]-initial[:2])*frame[2:]) < 1., (initial, frame)
+        # A fresh Blender view_all on a cached native image uses different
+        # fit margins than on a proxy. An in-place upgrade must stay still.
+        np.testing.assert_allclose(frame[2:], initial[2:], rtol=.02 if refitted else .002)
+        assert max(abs(frame[:2]-initial[:2])*frame[2:]) < 1., (initial, frame)
         # Stay untouched beyond the normal 1.8 s zoom-out delay. A hidden
         # downshift followed by another full bind must fail this test.
         deadline = monotonic() + 2.6
@@ -750,7 +751,7 @@ def check_automatic(window, area, region, red, blue, select):
                 assert monotonic() - start < 10, ('Navigation failed', key)
                 yield
             assert frames == [p.scene.frame_current for p in (red, blue)]
-            yield from settled_fit(target, start, key, initial)
+            yield from settled_fit(target, start, key, initial, refitted=True)
             assert launches == [native[red.uid], native[blue.uid]], launches
     print('PASS full-resolution Fit, 1:1 and Down/Up with a single full decode per photo', flush=True)
 
