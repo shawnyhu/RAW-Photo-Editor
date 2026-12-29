@@ -32,7 +32,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     marker=out/(label+'.json')
     if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned-follow'] if tag=='-follow' else ['--pinned-large'] if tag.startswith('-large') else ['--pinned-sequence'] if tag=='-sequence' else ['--pinned-reuse'] if tag.startswith('-reuse') else ['--pinned-rapid'] if tag=='-burst' else ['--pinned-paint'] if tag in ('-guards','-history') or 'paint' in tag else ['--pinned'] if 'pinned' in tag else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan','-grainjpeg')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
     if test=='adaptive_preview_ui' and tag not in ('-burst','-guards','-history'):
-        stages={'-base':['--six-stages'],'-look':['--auto-look'],'-new':['--six-stages'],'-nofilm':['--six-stages','--omit-film'],'-nograin':['--six-stages','--omit-grain'],'-edit':['--edit-look'],'-oldedit':['--edit-look'],'-dng':['--six-stages','--raw-dng']}
+        stages={'-base':['--six-stages'],'-look':['--auto-look'],'-new':['--six-stages'],'-larger':['--six-stages'],'-nofilm':['--six-stages','--omit-film'],'-nograin':['--six-stages','--omit-grain'],'-edit':['--edit-look'],'-oldedit':['--edit-look'],'-dng':['--six-stages','--raw-dng']}
         cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),*stages[tag]]
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
@@ -101,27 +101,13 @@ def pair(kind,index,count=1,reverse=False,width=4242):
 
 def ui(tag,profile=new):
     run('adaptive_preview_ui',profile,tag,ui=True,limit=700)
-if suite.endswith('-looks'):
-    ui('-base',previous)
-    ui('-look')
-    if not win:
-        ui('-nofilm')
-        ui('-nograin')
-        ui('-dng')
-if suite=='win-stages':
-    ui('-nofilm')
-    ui('-nograin')
-    ui('-new')
-if suite.endswith('-tests'):
-    for case in ['film_draft_source --installed','fit_cache','viewer_resolution','viewer_priority','adaptive_preview --installed','gallery_prefetch --installed','staged_detail','native_install_smoke --require-gpu','film_interactive --real-film','film_parallel_preview --installed --real-film','focus_handoff','film_preview_exr']:
-        run(case,limit=230)
-    for case in ['viewer_navigation_ui','viewer_keep_focus_ui','focus_zoom_ui']:
-        run(case,ui=True,limit=180)
-    ui('-burst')
-    ui('-oldedit',previous)
-    ui('-edit')
-if suite in ('win-pair','mac-tests'):
-    for kind in ('portrait','dng'):pair(kind,0,width=2304)
-    if win:ui('-dng')
+
+assert win
+for n in ('WIDTH','HEIGHT','MODE'):
+    assert 'SPEKTRAFILM_VULKAN_TILE_'+n not in os.environ
+ui('-new')
+os.environ['SPEKTRAFILM_VULKAN_TILE_WIDTH']='912'
+os.environ['SPEKTRAFILM_VULKAN_TILE_HEIGHT']='800'
+ui('-larger')
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)

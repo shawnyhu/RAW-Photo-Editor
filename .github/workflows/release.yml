@@ -1,4 +1,4 @@
-name: Compare Vulkan tile sizes on the same six-node portrait
+name: Compare default and larger tiles in the installed six-card Viewer
 on: workflow_dispatch
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
       matrix:
         include:
           - os: windows-2025
-            suite: win-tiles
+            suite: win-fit
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
@@ -132,7 +132,7 @@ jobs:
           }
           & "$rtDir/vulkaninfo.exe" --summary
           if ($LASTEXITCODE) { throw 'Lavapipe probe failed' }
-          python tests/film_tile_size_compare.py $blender
+          python run_cases.py $blender
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Preserve the detailed timing and regression logs
         if: always()
