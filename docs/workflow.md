@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.5**.
+This guide covers **RAW Photo Editor 1.5.1-beta.6**.
 
 ## Originals and adjustments
 
@@ -12,31 +12,15 @@ Click **Import** in **Photo Gallery**. You can select RAW files, JPEG, PNG, TIFF
 
 Use **Add Scene Effect** above the stack to add a card. In a narrow panel the button reads **Add Effect**. Click **Compositor** beside it to open or close the selected effect’s node group.
 
-### Quick Cull
-
-For a burst or a portrait session, set any Gallery filters, then choose **Quick Cull** beside Import and Export. You can also search for it over the Viewer with **F3**. Review starts on the open photo if it matches the filters, otherwise on the first match. Your current multi-selection does not restrict the review.
-
-| To do this | Use |
-| --- | --- |
-| Step through the review without opening another scene | **←** or **→** |
-| Flag a keeper or remove the flag | **P** or **U** |
-| Assign stars or clear the rating | **1–5** or **0** |
-| Toggle automatic advance after a mark | **A**. Hold **Shift** while marking to reverse this choice once. |
-| Compare against the current photo | **C** pins the reference on the left. Rate the candidate on the right. **Tab** swaps the two. **C** returns to one photo. |
-| Check an expression | Hold the left mouse button over the face. Both previews zoom 2.5× at the same relative position. Release to fit. |
-| Undo or redo a mark | **Ctrl Z** or **Ctrl Shift Z**. On Mac you can use **Cmd**. |
-
-The list stays in order even if a new rating will hide a photo. Auto Next stops at the last candidate. Only the displayed candidate receives a mark. Hold an arrow to move quickly. Repeated rating keys are ignored until released.
-
-Choose **Done** to apply the marks and keep the original selection. **Edit** or **Enter** applies the marks and opens just the current candidate. **Select Picks** replaces the entire selection with flagged photos from this review, including previously flagged matches. A message reports if a filter now hides any of them. Use Blender Undo to reverse the completed review. **Esc** cancels the review. If any marks changed, press **Esc** again to discard them or click **Go back**.
-
-Quick Cull shows original previews up to 1600 pixels on the long edge. For RAW, these come from the camera and can differ in color or framing from your edits. **Thumbnail** indicates a smaller Gallery preview, including when a packed file has no local copy. If no preview is available, you can still choose **Edit**. Check final color, grain and focus in the regular Viewer at **1:1**.
-
 In Photo Gallery a highlighted filter icon means filters are active. Open **Filter** to see how many photos match and how many selected photos are hidden. **Select Only Visible** selects all matches, including rows outside the viewport, and deselects the rest. With zero matches it leaves the selection unchanged. **Clear Filters** or the **×** next to the filter icon restores all rows while keeping the selection.
 
 ### Viewing and checking focus
 
-Select a photo to fit it in the Viewer. The first image is sized for the editor. Zoom with the mouse wheel or trackpad and pan as usual. Once the view settles, the editor develops more detail if the screen needs it. You can keep moving while **Refining** appears. The viewer keeps your focus point when the new image arrives.
+Select a photo to fit it in the Viewer. With the sampling tool active and the pointer over the photo, press **↑** or **←** for the previous photo and **↓** or **→** for the next. The arrows follow the Gallery filters and stop at the first and last match. An existing Image Editor shortcut takes precedence.
+
+The first preview fits the editor. Pause on a photo and the Viewer automatically develops it at the original resolution, keeping your framing. Continue browsing or zoom and pan while **Refining** appears. Going to **1:1** can reuse the same full-size read, even if it is still running. At Fit the entire photo remains visible. Use **1:1** to see individual pixels.
+
+When memory or space for the preview cache is tight, the Viewer can keep a smaller preview and load the extra detail as you zoom. A full Film scan can still take time, especially on large images.
 
 With the regular image sampling tool, point at a detail in the photo Viewer and press **Z** or double-click. The editor centers it in the visible area at 1:1. Repeat to fit. If your Image Editor already uses **Z** for another command, such as Zoom Border in the Industry Compatible keymap, use double-click. The **1:1** button's tooltip lists the available gestures.
 
@@ -44,11 +28,9 @@ Click **1:1** in the Image Editor header to inspect detail at one developed pixe
 
 With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Production grain stays anchored to the same image pixels. Pan to check another area while the full scan runs. On photos up to 24 MP the editor can prepare another detail when it fits the memory budget. On larger photos the same worker can prepare one more small area before it starts the full scan. Recent areas stay sharp when you pan back. The full scan takes over automatically. Wait for it to judge automatic levels. Halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
 
-With the standard sampling tool and the pointer over the Viewer, use the **Left** and **Right** arrow keys to move through photos matching the Gallery filters. At either end, the current photo stays selected.
+For a sequence with similar framing, enable **Keep 1:1 Focus** using the pin beside the zoom button. Double-click a detail such as an eye, then press **Down** or **Right** to inspect the same position in the next shot. The pin follows the center of the visible area, including when the sidebar is open. It uses the position within the frame, so a moving subject may need a small pan. Different aspect ratios, reflected or cropped frames and paused Film scans open at Fit. Clicking a Gallery thumbnail still fits the image. The pin is off by default and is not saved in the project.
 
-For a sequence with similar framing, enable **Keep 1:1 Focus** using the pin beside the zoom button. Double-click a detail such as an eye, then press **Right** to inspect the same position in the next shot. The pin follows the center of the visible area, including when the sidebar is open. It uses the position within the frame, so a moving subject may need a small pan. Different aspect ratios, reflected or cropped frames and paused Film scans open at Fit. Clicking a Gallery thumbnail still fits the image. The pin is off by default and is not saved in the project.
-
-With the pin on, wait for the full preview to settle once, then use **Left** and **Right** to revisit the same detail. The editor can show a saved portion of the finished six-effect preview while Blender composites the photo again. This works in a single Viewer at 1:1 with Standard sRGB, linked originals and unchanged framing and edits.
+With the pin on, wait for the full preview to settle once, then use the arrow keys to revisit the same detail. The editor can show a saved portion of the finished six-effect preview while Blender composites the photo again. This works in a single Viewer at 1:1 with Standard sRGB, linked originals and unchanged framing and edits.
 
 The cache holds up to four recent crops within 64 MiB. A crop can use up to 32 MiB. Above 12 megapixels, capturing a crop requires a temporary read of the full Viewer. The editor checks available memory first and skips this step if memory is tight or the temporary buffer would exceed 1 GiB. You can keep browsing normally. The cache also skips transparent areas, active retouching, transformed frames and custom graphs. Undo, redo and opening another project clear it. Exports always use the full render.
 
@@ -56,7 +38,7 @@ When idle, the Gallery can prepare one adjacent linked 8-bit RGB JPEG up to 24 M
 
 An inactive Retouch card with its default settings can show **Skin detection on demand**. Select the card, change an adjustment, or click **Edit Skin Mask** to run the detector. The brush opens automatically when its mask is ready. Press **Esc** to cancel while waiting.
 
-Allow Film Simulation and Retouch to finish before judging grain or masking. If you pause Film with a scan already visible, it keeps that scan until you resume live preview. A crop, color sample, mask stroke or level drag can temporarily delay the next resolution change. Zooming out keeps the detailed frame briefly so a quick move back to the subject can use it again.
+Allow Film Simulation and Retouch to finish before judging grain or masking. If you pause Film with a scan already visible, it keeps that scan until you resume live preview. A crop, color sample, mask stroke or level drag can temporarily delay the next resolution change. At Fit the Viewer can keep the full frame ready for another look, releasing it under memory pressure.
 
 Keep the full original linked or packed. At high magnification a large photo may need a full decode and another film scan. A smaller image can show different grain, histogram extremes or metering. **Export** always uses full development and the effects enabled for rendering, regardless of the current zoom.
 

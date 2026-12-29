@@ -276,20 +276,27 @@ Windows 的 `native_install_smoke.py --require-gpu` 输出 `FILM_DEVICE`。面�
 
 1.5.1-beta.3 修复了颗粒平面比 DIR 缓冲区小时复用量偏高的问题。用 `python3 tests/metal_scratch.py` 验证从实际补丁生成的 3、9、12 平面分配和生存期。用 `python3 tests/portrait_records.py dist/raw_photo_editor-1.5.1-beta.4.zip` 核对安装包 SHA-256、Windows 5.3.0 与 5.3.1 工作线程探针、两平台导出记录与同机像素一致性。该脚本验证已提交的 CSV，不启动 Blender。历史超时保留原始进程结果，区别于最终安装包的验收。macOS 15 与 26 的大图回访共用延迟刷新逻辑。在相同视域、相同参数和没有发生撤销的前提下，复用的选区只用于临时显示。切换结束仍要核对原生 Viewer 的像素。
 
-#### Quick Cull 快速选片（1.5.1-beta.5）
+#### 照片视口自动细化和方向键（1.5.1-beta.6）
 
-在启用安装包的新配置里测试。窗口脚本的最后一个参数是此前不存在的文件路径，退出后核对文件内容为 `PASS`，同时检查日志和退出码。
+在启用安装包的新配置里测试。每个窗口脚本使用独立且此前不存在的标记文件，退出后核对文件内容为 `PASS`，同时检查日志和退出码。
 
 ```sh
 blender -b --offline-mode --python-exit-code 1 -P tests/gallery_filter_scope.py
-blender -b --offline-mode --python-exit-code 1 -P tests/quick_cull_state.py
-blender -b --offline-mode --python-exit-code 1 -P tests/cull_decode.py -- --installed
-blender --offline-mode --enable-event-simulate --window-geometry 30 30 1320 900 --python-exit-code 1 -P tests/quick_cull_ui.py -- /path/to/fresh-cull.txt
+blender -b --offline-mode --python-exit-code 1 -P tests/viewer_resolution.py
+blender -b --offline-mode --python-exit-code 1 -P tests/viewer_priority.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/viewer_navigation_ui.py -- /path/to/arrows.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/fit.txt --auto-full
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/dng.txt --auto-full --raw-dng
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/takeover.txt --auto-takeover --raw-dng
 ```
 
-`quick_cull.py` 负责筛选快照和会话内的撤销栈，`cull_draw.py` 只画 Viewer 覆盖层。窗口测试用仓库的 NASA 公开人像生成五张不同构图的 JPEG，检查图库和 Viewer 入口、连续输入、并排查看、临时放大、提交与取消。测试监视 `jobs.open_preview`，在评分和比较时不应调用，按 Enter 后只打开最终候选。最后再检查一次 Blender 全局撤销。另跑 `tests/viewer_navigation_ui.py` 检查普通 Viewer 的方向键。解码测试不含私人原片。
+`viewer_resolution.IdleCanvas` 等待当前照片和视图稳定，再检查可用内存、缓存卷余量、原片和调整状态。适屏细化沿用 `adaptive_preview` 的原尺寸解码与视图恢复机制。第一遍 Film 忙时只允许提前读取，等校验通过才切换。连按方向键时检查当前照片的优先级和旧任务的退出。检查筛选、首尾边界、时间轴帧号、已有快捷键和临时工具时使用真实窗口事件。
 
-使用 `python3 tests/quick_cull_records.py dist/raw_photo_editor-1.5.1-beta.5.zip` 核对发布候选包与已归档的同机验证摘要。此命令只检查 CSV 和安装包，重新测试请用上面的 Blender 命令。
+`--auto-full` 的第一步应在没有任何缩放命令时完成。检查 Reader、Viewer、目标照片颜色、两像素线对和焦点，等待超过旧的降档延时后再按 1:1、回到适屏、向下和向上切换。每张图只允许发起一次原尺寸 Reader 解码。`--auto-takeover` 暂停接收解码结果，在尚未切换时放大和平移，然后恢复接收以检查焦点和任务数量。日志中的 first 是脚本首次读到匹配像素，settled 还包含防抖和稳定观察期。两者都受测试轮询、读回和画面合成影响。
+
+默认导入时只有 Reader 和 Developer。在 `--auto-full` 后加 `--default-stack` 覆盖这条路径。用 `--auto-switch --raw-dng --default-stack` 替换 `--auto-full`，在首次原尺寸读取尚未提交时切走，验证旧任务取消、第二张图独立完成、切回后重新读取。验收包的记录可用 `python3 tests/viewer_records.py dist/raw_photo_editor-1.5.1-beta.6.zip` 核对。
+
+Quick Cull 已在 beta.6 移除。历史验证命令 `python3 tests/quick_cull_records.py dist/raw_photo_editor-1.5.1-beta.5.zip` 只检查当时归档的 CSV 和安装包。
 
 #### Windows 颗粒与分块接缝
 

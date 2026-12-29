@@ -15,13 +15,15 @@ Puget 的数据取自表中 **Raw Results (Seconds)** 区域。相同 CPU 在 22
 
 | 操作 | 公开可验证的参照 | RAW Photo Editor 的做法和缺口 |
 |---|---|---|
-| 快速选片 | Capture One 的 [Import 和 Cull](https://support.captureone.com/hc/en-us/articles/7185822431645-Culling-images) 使用内嵌预览，色彩和显影结果可能有差异。[16.9 的 Contact Sheets](https://support.captureone.com/hc/en-us/articles/39723944605725-Capture-One-16-9-release-notes) 分批显示。 | 1.5.1-beta.5 的 [Quick Cull](../workflow.md#quick-cull) 在当前筛选范围内读取原图预览，标记后可以自动前进。测量时应区分缩略图、较大的预览和 Enter 后的显影完成。 |
+| 快速选片 | Capture One 的 [Import 和 Cull](https://support.captureone.com/hc/en-us/articles/7185822431645-Culling-images) 使用内嵌预览，色彩和显影结果可能有差异。[16.9 的 Contact Sheets](https://support.captureone.com/hc/en-us/articles/39723944605725-Capture-One-16-9-release-notes) 分批显示。 | 从 1.5.1-beta.6 起在[普通视口](../workflow.md#viewing-and-checking-focus)按方向键切图，停留后资源允许时自动加载原尺寸。分别记录适屏首图、原尺寸细节和最终效果完成。 |
 | 第一次放大 | [Capture One 放大查看](https://support.captureone.com/hc/en-us/articles/360002473237-Viewing-a-magnified-image)支持双击 100%、拖动和再次双击适屏。[Adobe 查看照片](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/view-photos.html)支持以点击处为中心缩放和按住空格临时查看。[Lightroom Classic 快捷键](https://helpx.adobe.com/lightroom-classic/help/keyboard-shortcuts.html)列出在放大视图与 1:1 间切换的 Z 键。 | 双击定点和 Z 键都能切换 1:1 与适屏。beta.17 在 Image Editor 已占用 Z 时让出这个快捷键。分别记录首块可辨、整幅可辨和焦点漂移。还需缩短首次全幅解码。 |
 | 人像查焦 | [Capture One Focus Tool](https://support.captureone.com/hc/en-us/articles/360002477058-Focus-Tool-AI-Snap-to-Eye)在 100% 下提供含锐化的输出质量，支持眼睛或脸部居中。 | 本插件的图块是暂时显示层。皮肤识别按需运行，查焦点当前由用户指定。将来可利用已有且可信的脸部坐标，避免每次切图强制检测。 |
-| 反复浏览 | [Adobe 性能指南](https://helpx.adobe.com/lightroom-classic/desktop/technical-support/performance-guidelines/optimize-performance-lightroom.html)将 Library 的标准或 1:1 预览与 Develop 使用的 Camera Raw 缓存分开说明。[Capture One 缓存说明](https://support.captureone.com/hc/en-us/articles/30111725200413-The-Cache-folder-in-Capture-One)区分缩略图和中等分辨率预览。 | 普通 Viewer 复用符合条件的近期图块。Quick Cull 只在本轮保留最多五份原图预览，独立于显影图块。记录首次、反向返回及连续重复按键三个结果。 |
-| 同组对照 | [Lightroom Classic 比较视图](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html)能联动缩放和焦点。 | beta.11 支持在单个 Viewer 中用图钉保留 1:1 位置，按方向键比较同构图连拍。遇到不兼容的方向或裁切恢复适屏。1.5.1-beta.5 的 Quick Cull 支持固定参照、交换候选和按住联动放大。两张照片按相对位置对齐，未跟踪移动主体。 |
+| 反复浏览 | [Adobe 性能指南](https://helpx.adobe.com/lightroom-classic/desktop/technical-support/performance-guidelines/optimize-performance-lightroom.html)将 Library 的标准或 1:1 预览与 Develop 使用的 Camera Raw 缓存分开说明。[Capture One 缓存说明](https://support.captureone.com/hc/en-us/articles/30111725200413-The-Cache-folder-in-Capture-One)区分缩略图和中等分辨率预览。 | 普通 Viewer 复用符合条件的近期图块。适屏时可保留已经完成的原尺寸画面。记录首次、反向返回及连续重复按键三个结果。 |
+| 同组对照 | [Lightroom Classic 比较视图](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html)能联动缩放和焦点。 | beta.11 支持在单个 Viewer 中用图钉保留 1:1 位置，按方向键比较同构图连拍。遇到不兼容的方向或裁切恢复适屏。按相对位置对齐，未跟踪移动主体。 |
 
-### 2026-12-29 补充的操作用例
+### 2026-12-29 快速选片试验记录
+
+以下三个用例只适用于历史版本 1.5.1-beta.5。独立选片模式已移除。
 
 | 用户要做的事 | 公开资料 | 本插件的检查方法 |
 | --- | --- | --- |
