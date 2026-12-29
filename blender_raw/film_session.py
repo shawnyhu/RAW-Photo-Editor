@@ -17,6 +17,31 @@ def publish(path, data):
     temporary.replace(path)
 
 
+class _Superseded(Exception):
+    """The parent cancelled a direct scan before device submission."""
+
+
+def claim_native(work):
+    # Parent and renderer each attempt this exactly once per private
+    # request. Exclusive creation decides whether the scan may be skipped.
+    try:
+        (work / 'native-claim').touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    return True
+
+
+def _submit(work, *, claim=True):
+    try:
+        if claim:
+            if not claim_native(work):
+                raise _Superseded
+        elif (work / 'native-claim').is_file():
+            raise _Superseded
+    except OSError:
+        pass  # An unavailable optimization must not fail a normal render.
+
+
 def file_stamp(path):
     stat = path.stat()
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
@@ -331,7 +356,11 @@ def serve(folder, load):
             req = json.loads(inbox.read_text(encoding='utf-8'))
             inbox.unlink()
             work = Path(req['folder'])
+            started = time.monotonic()
             try:
+                direct = req.get('native_scan') and 'source' in req and not req['draft']
+                if direct:
+                    _submit(work, claim=False)
                 session.prepare(preview=True)
                 if 'snapshot' in req:
                     token = None
@@ -348,7 +377,8 @@ def serve(folder, load):
                                             temporary=req['draft'], interactive=True,
                                             draft_cache=draft_cache if req['draft'] else None, timings=timings,
                                             scope=scope, receipt=receipt,
-                                            exchange_budget=req.get('exchange_budget', 0))
+                                            exchange_budget=req.get('exchange_budget', 0),
+                                            before_render=(lambda claim: _submit(work, claim=claim)) if direct else None)
                 if not req['draft'] and req.get('verify_cache'):
                     if timings is not None:
                         verifying = time.monotonic()
@@ -358,8 +388,14 @@ def serve(folder, load):
                         timings['verify_s'] = time.monotonic() - verifying
                         timings['file_bytes'] = (work / 'result.exr').stat().st_size
                 result = dict(size=size, captured=token, created=session.created, reused=session.reused)
+                if direct:
+                    result['scan_seconds'] = time.monotonic() - started
                 if timings is not None:
                     result['timings'] = timings
+            except _Superseded:
+                # No device submission or snapshot mutation. The parent
+                # waits for this acknowledgement before reusing the session.
+                result = dict(superseded=True)
             except Exception as exc:
                 traceback.print_exc()
                 session.reset()

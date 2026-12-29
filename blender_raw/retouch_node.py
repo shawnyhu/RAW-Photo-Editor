@@ -395,7 +395,8 @@ def prepare_render(node, stack):
 
 def configure_image(image, path):
     import OpenImageIO as oiio
-    image.colorspace_settings.name = 'Non-Color'
+    if image.colorspace_settings.name != 'Non-Color':
+        image.colorspace_settings.name = 'Non-Color'
     buf = oiio.ImageBuf(str(path))
     spec = buf.spec()
     image['retouch_people'] = spec.get_string_attribute('retouch:people', '[]')

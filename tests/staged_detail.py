@@ -221,7 +221,7 @@ def first_draw(folder):
 def zoom_during_scan(folder):
     # The Reader was already rebound by automatic refinement. The serial
     # Film worker is busy and must finish even if a new zoom arrives.
-    for case in ('zoom', 'switch', 'recipe', 'revision', 'pressure', 'done', 'draft',
+    for case in ('zoom', 'finishing', 'writing', 'switch', 'recipe', 'revision', 'pressure', 'done', 'draft',
                  'input', 'previous', 'replaced', 'export', 'cancel', 'mask', 'stale'):
         with fixture(folder) as s:
             scan = film_preview._result_image(s.film)
@@ -236,9 +236,14 @@ def zoom_during_scan(folder):
             # bind() above exercised the normal 1:1 path. Remove its inbox
             # so any second request reaching that same worker is a failure.
             s.inbox.unlink(missing_ok=True)
-            job = Mock(key=key, signature=('full', True), interactive=True, draft=False, cancelled=False)
+            job = Mock(key=key, signature=('full', True), interactive=True, draft=False, cancelled=False,
+                       retire_at=0., scan=None)
             job.process.poll.return_value = None
             job.done.is_file.return_value = False
+            job.done.with_name.return_value.exists.return_value = case == 'writing'
+            if case == 'finishing':
+                job.scan = Mock()
+                job.scan.window.return_value = (.15, 2.)
             worker = Mock()
             worker.poll.return_value = None
             with (patch.dict(film_preview._seen, {key: ('fit', True)}),

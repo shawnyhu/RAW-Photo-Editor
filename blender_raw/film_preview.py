@@ -13,7 +13,7 @@ import time
 import bpy
 from bpy.app.handlers import persistent
 
-from . import catalog, film_bake, film_reuse, film_scope, film_session, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
+from . import catalog, film_bake, film_reuse, film_scope, film_session, film_timing, jobs, film_node, preview_guard, retouch_node, scene_pipeline, spektrafilm_engine
 
 
 @dataclass
@@ -30,6 +30,9 @@ class PreviewJob:
     waiting_mask: tuple = ()
     timeout: float = 300.
     mask_source: list | None = None
+    owner_scene: int = 0
+    retire_at: float = 0.
+    scan: film_timing.Scan | None = None
 
     @property
     def done(self):
@@ -524,12 +527,11 @@ def _active_nodes():
 
 
 def _clear_result(node):
-    _restore_draft(node)
-    cached = _result_image(node)
+    cached = _settled_image(_result_image(node))
     if node.bl_idname == retouch_node.TYPE:
         retouch_node.bind_preview(node, None, None)
     else:
-        film_node.invalidate(node)
+        _replace_film(node, None)
     if cached is not None and cached.get("photo_editor_decode_cache") and not cached.users and not cached.library:
         preview_guard.discard(cached)
 
@@ -546,7 +548,6 @@ def discard_scan(node):
     _seen.pop(key, None)
     _pending.pop(key, None)
     _quick.discard(key)
-    _restore_draft(node)
     if _result_image(node) or node.bl_idname == retouch_node.TYPE:
         _clear_result(node)
     stamp_key = _stamp_key(node)
@@ -641,16 +642,28 @@ def migrate_exposure_caches(*_args):
         discard_scan(node)
 
 
+def _settled_image(image):
+    """Resolve a draft's saved scan without binding it or reading its pixels."""
+    if not image or _DRAFT not in image:
+        return image
+    previous = bpy.data.images.get(image[_DRAFT]) if image[_DRAFT] else None
+    if previous and str(previous.session_uid) == image.get(_DRAFT + "_uid"):
+        return previous
+
+
+def _replace_film(node, image):
+    # Assigning an unloaded Image to the compositor synchronously reads it.
+    # Never route a replacement through the previous full-resolution scan.
+    current = _result_image(node)
+    film_node.apply_result(node, image)
+    if current and current != image and _DRAFT in current and not current.users:
+        preview_guard.discard(current)
+
+
 def _restore_draft(node):
     draft = _result_image(node)
-    if not draft or _DRAFT not in draft:
-        return
-    previous = bpy.data.images.get(draft[_DRAFT]) if draft[_DRAFT] else None
-    if previous and str(previous.session_uid) != draft.get(_DRAFT + "_uid"):
-        previous = None
-    film_node.apply_result(node, previous)
-    if not draft.users:
-        preview_guard.discard(draft)
+    if draft and _DRAFT in draft:
+        _replace_film(node, _settled_image(draft))
 
 
 @persistent
@@ -671,11 +684,11 @@ def _restore_drafts(*_args):
 
 
 def _show_draft(node, job, size):
-    _restore_draft(node)
-    previous = _result_image(node)
+    previous = _settled_image(_result_image(node))
     image = bpy.data.images.load(str(Path(job.snapshot_dir.name) / 'result.exr'), check_existing=False)
     try:
-        image.colorspace_settings.name = 'Linear Rec.709'
+        if image.colorspace_settings.name != 'Linear Rec.709':
+            image.colorspace_settings.name = 'Linear Rec.709'
         if image.alpha_mode != 'PREMUL':
             image.alpha_mode = 'PREMUL'
         image[_DRAFT] = previous.name if previous else ''
@@ -683,7 +696,7 @@ def _show_draft(node, job, size):
         # Restore the input domain for crop, translation and downstream masks.
         if tuple(image.size) != tuple(size):
             image.scale(*size)
-        film_node.apply_result(node, image)
+        _replace_film(node, image)
     except Exception:
         preview_guard.discard(image)
         raise
@@ -788,12 +801,20 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         if photo and photo.image and photo.image.get('photo_editor_preview_limit') == 0:
             request['native_scan'] = photo.uid
             request['exchange_budget'] = _exchange_budget()
+    scan = None
+    if direct and 'native_scan' in request:
+        device = 'metal' if sys.platform == 'darwin' else 'vulkan'
+        if sys.platform == 'win32' and film_node._software_vulkan(spektrafilm_engine.backend_info().vulkan_device):
+            device = 'software'
+        size = (scene.render.resolution_x, scene.render.resolution_y)
+        scan = film_timing.Scan.begin(device, recipe, size, time.monotonic())
     film_session.publish(_session.folder / 'next.json', request)
     if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
         _session.heavy = True
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
-                      interactive=True, draft=draft, input_token=token, timeout=_render_timeout(scene, draft))
+                      interactive=True, draft=draft, input_token=token, timeout=_render_timeout(scene, draft),
+                      owner_scene=scene.session_uid if scan else 0, scan=scan)
 
 
 def _start(key, scene, node, *, draft=False):
@@ -859,19 +880,18 @@ def _finish(job, node):
 
 
 def _bind_result(node, key, dest):
-    image = catalog._cached_image(dict(key=key, output=str(dest)))
-    previous = _result_image(node)
-    if node.bl_idname == retouch_node.TYPE:
+    mask = node.bl_idname == retouch_node.TYPE
+    previous = _settled_image(_result_image(node))
+    image = catalog._cached_image(dict(key=key, output=str(dest)), bound=previous,
+                                  role='mask' if mask else 'film')
+    if mask:
         retouch_node.configure_image(image, dest)
         from . import retouch_maps
         retouch_node.bind_preview(node, image, retouch_maps.preview(image, node.mask_edits))
     else:
-        _restore_draft(node)
-        previous = _result_image(node)
-        if image.alpha_mode != "PREMUL":
-            image.alpha_mode = "PREMUL"
-        image['spektrafilm_neutral_exposure'] = True
-        film_node.apply_result(node, image)
+        if not image.get('spektrafilm_neutral_exposure'):
+            image['spektrafilm_neutral_exposure'] = True
+        _replace_film(node, image)
     if previous and previous != image and previous.get("photo_editor_decode_cache") and not previous.users and not previous.library:
         preview_guard.discard(previous)
     node.status = "Ready"
@@ -945,6 +965,8 @@ def _complete(job, active):
         image = _finish(job, node)
         if job.interactive:
             _session.rendered = True
+            if job.scan and job.signature[1]:
+                job.scan.finished(record.get('size', ()), record.get('scan_seconds'))
         if pending:
             _pending.pop(job.key, None)
             _quick.discard(job.key)
@@ -1046,8 +1068,46 @@ def _launch_mask(scan, active, now):
         return _launch(key, active)
 
 
+def switching_to(scene):
+    """Let an obsolete direct scan yield before native submission."""
+    job = _job
+    if (not job or not job.owner_scene or job.owner_scene == scene.session_uid or job.retire_at
+            or not job.interactive or job.draft or job.cancelled or bpy.app.background
+            or jobs.export_running() or not _session or job.process is not _session.process):
+        return
+    windows = bpy.context.window_manager.windows
+    if len(windows) != 1 or windows[0].scene.session_uid != job.owner_scene:
+        return
+    try:
+        if job.done.is_file() or not film_session.claim_native(job.done.parent):
+            return  # Already submitted. Existing cancellation stays immediate.
+    except OSError:
+        return
+    # A claimed request can no longer reach the device. Allow a short
+    # acknowledgement window without waiting on the Blender UI thread.
+    # The worker may still be reading a large strip or finishing the input
+    # digest. Timers keep servicing input while the worker acknowledges it.
+    job.retire_at = time.monotonic() + .65
+
+
 def _poll_job(job, active, now):
     if not job:
+        return
+    if job.retire_at:
+        if job.process.poll() is None:
+            if job.cancelled:
+                return job
+            if not job.done.is_file():
+                if now >= job.retire_at or jobs.export_running():
+                    job.cancel()
+                return job
+            _session.captured = None
+            _session.last = now
+        # A -> B -> A can restore the same key before the worker replies.
+        # Never bind this result, even if the recipe looks identical again.
+        if job.key in active and _seen.get(job.key) == job.signature:
+            _pending.setdefault(job.key, now)
+        job.cleanup()
         return
     if not job.cancelled:
         # Coalesce edits while retaining a warm worker. A deleted, muted or

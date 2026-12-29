@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.12 — 2026-12-29
+
+- Zooming or panning during a Film scan now starts a separate detail renderer only when the visible region is likely to finish first. The estimate adapts to recent renders on this computer.
+- Switching photos before the previous direct scan reaches the device can reuse the warm Film renderer. The Viewer discards the old request.
+- Replacing a draft skips loading the previous full-size scan. Retouch masks use their correct color space on first load.
+
 ## 1.5.1-beta.11 — 2026-12-29
 
 - Keep a Film renderer and its GPU resources ready between eligible previews. Release it for export, memory pressure and idle timeouts.

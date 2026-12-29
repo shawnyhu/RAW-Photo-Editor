@@ -1208,6 +1208,9 @@ def open_photo(context, photo, *, await_reader=False):
             for area in window.screen.areas:
                 if area.as_pointer() in deferred and area.spaces.active.image:
                     area.spaces.active.image = None
+        if switched:
+            from . import film_preview
+            film_preview.switching_to(scene)
         window.scene = scene
         viewer = None if deferred else viewer_image()
         # Assigning even the same Viewer resets Blender's native zoom to Fit.

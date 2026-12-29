@@ -13,7 +13,7 @@ from gpu_extras.presets import draw_texture_2d
 import numpy as np
 
 from . import (compositor, crop_node, film_bake, film_display, film_node, film_session,
-               film_tile, levels_node, native_effects, native_preview, preview_guard, preview_view,
+               film_timing, film_tile, levels_node, native_effects, native_preview, preview_guard, preview_view,
                retouch_node, scene_pipeline, viewer_background)
 
 
@@ -129,6 +129,8 @@ class _Detail:
     first_paint: float = 0.
     pan_paint: float = 0.
     late_files: tuple = ()
+    cold_scan: film_timing.Scan | None = None
+    cold_area: int = 0
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
 
     def invalidated(self):
@@ -236,6 +238,8 @@ def clear():
     detail, _detail = _detail, None
     if not detail:
         return
+    if detail.cold_scan and detail.first_paint:
+        detail.cold_scan.painted(detail.cold_area, detail.first_paint - detail.started)
     if detail.worker:
         _retire(detail.worker)
     if detail.slot:
@@ -268,6 +272,36 @@ def _pan_headroom(plan):
     from . import focus_memory
     left, bottom, right, top = plan['padded']
     return focus_memory.available() >= (768 << 20) + (right - left) * (top - bottom) * 256
+
+
+def _cold_window(job, plan, now):
+    """Only race a live GPU pass. Never open or bind an unfinished EXR."""
+    if (job.cancelled or job.draft or job.retire_at or job.done.is_file()
+            or job.done.with_name('result.exr').exists()):
+        return False
+    scan = job.scan
+    if not scan:
+        return True
+    left, bottom, right, top = plan['padded']
+    remaining, budget = scan.window(now, (right-left) * (top-bottom))
+    return remaining > budget
+
+
+def _start_cold(detail, plan, job, now, *, initial=False):
+    """Cold tile and cold pan use the same admission and memory checks."""
+    from . import jobs
+    if job and not _cold_window(job, plan, now):
+        return False
+    if not _pan_headroom(plan):
+        return False
+    detail.worker = jobs._start(dict(mode='film_session'))
+    if job and job.scan:
+        job.scan.overlapped = True
+        if initial:
+            left, bottom, right, top = plan['padded']
+            detail.cold_scan = job.scan
+            detail.cold_area = (right-left) * (top-bottom)
+    return True
 
 
 def _send(detail, plan, folder, process, *, first=False):
@@ -343,9 +377,12 @@ def _pan(detail, now, *, warm_only=False):
             # Restore the longer debounce before spawning a new process.
             detail.demand, detail.due = demand, detail.cold_due
             return
-        if not _pan_headroom(plan):
+        from . import film_preview
+        job = film_preview._job
+        if job and (job.key != detail.key or not job.interactive or job.signature != detail.signature[0]):
             return
-        detail.worker = jobs._start(dict(mode='film_session'))
+        if not _start_cold(detail, plan, job, now):
+            return
     _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
 
 
@@ -625,11 +662,10 @@ def _zoom_during_scan(scene, views, now):
         return
     span = view.width / scale, view.height / scale
     plan = film_tile.plan(detail.recipe, detail.size, view.center, span)
-    if (not plan or not _can_pan(plan) or not _pan_headroom(plan)
-            or not _current(scene, detail) or job.done.is_file()):
+    if (not plan or not _can_pan(plan) or not _current(scene, detail)
+            or not _start_cold(detail, plan, job, now, initial=True)):
         return
     detail.started, detail.due, detail.view, detail.span = now, 0., view, span
-    detail.worker = jobs._start(dict(mode='film_session'))
     _detail = detail
     _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
 

@@ -873,6 +873,9 @@ def navigate_during_film(window, area, region, red, blue, look):
     assert window.scene == blue.scene and look['fit'] > 0
     if zoom_in_flight:
         assert not viewport_tile.active(), 'Old detail survived navigation'
+    else:
+        print('PERF_SWITCH', f'claimed={bool(getattr(job, "retire_at", 0))}',
+              f'killed={job.cancelled}', flush=True)
     print('PASS 1:1, pan and switch during native Film', flush=True)
 
 
@@ -1031,6 +1034,22 @@ def check_automatic(window, area, region, red, blue, select):
         patches.enter_context(patch.object(film_preview.film_session, 'publish', measure))
         patches.enter_context(patch.object(film_preview, '_complete', result))
 
+        if zoom_in_flight:
+            from bl_ext.user_default.raw_photo_editor import viewport_tile
+            if hasattr(viewport_tile, '_start_cold'):
+                start_cold = viewport_tile._start_cold
+
+                def timed_cold(detail, plan, job, now, **kwargs):
+                    launched = start_cold(detail, plan, job, now, **kwargs)
+                    if kwargs.get('initial') and job and job.scan:
+                        x, y, right, top = plan['padded']
+                        remaining, budget = job.scan.window(now, (right-x) * (top-y))
+                        print('PERF_PRIORITY', f'remaining_s={remaining:.4f}', f'budget_s={budget:.4f}',
+                              f'launched={launched}', flush=True)
+                    return launched
+
+                patches.enter_context(patch.object(viewport_tile, '_start_cold', timed_cold))
+
     def instrument(name, node_index):
         original = getattr(film_preview, name)
 
@@ -1052,6 +1071,8 @@ def check_automatic(window, area, region, red, blue, select):
             launches.append(req['key'])
             if auto_look:
                 print('PERF_READER', look['label'], 'decode', round(monotonic()-look['start'], 4), flush=True)
+        if zoom_in_flight and req.get('mode') == 'film_session' and not kwargs.get('blender'):
+            print('PERF_COLD_PROCESS', look['label'], flush=True)
         return launch(req, *args, **kwargs)
 
     def waiting():

@@ -880,7 +880,7 @@ def _trim_cache_buffers():
     return None
 
 
-def _cached_image(req, packed=None, *, bound=None):
+def _cached_image(req, packed=None, *, bound=None, role='photo'):
     image = packed
     if image is None:
         # Blender compares path spellings. Windows TEMP may use an 8.3 name,
@@ -899,11 +899,16 @@ def _cached_image(req, packed=None, *, bound=None):
             image = bpy.data.images.load(str(output), check_existing=True)
     if image.get(_CACHE_KEY) != req["key"]:
         image[_CACHE_KEY] = req["key"]
-    if image.colorspace_settings.name != "Linear Rec.709":
-        image.colorspace_settings.name = "Linear Rec.709"
+    # Image.size loads the EXR. Changing either property afterwards frees
+    # that buffer and forces the compositor's Image node to decode it again.
+    space = 'Non-Color' if role == 'mask' else 'Linear Rec.709'
+    if image.colorspace_settings.name != space:
+        image.colorspace_settings.name = space
+    if role == 'film' and image.alpha_mode != 'PREMUL':
+        image.alpha_mode = 'PREMUL'
     if not ensure_cache_pixels(image):
         raise RuntimeError(f"Could not load cached preview: {image.filepath}")
-    if 'photo_editor_wb_checked' not in image and Path(req['output']).is_file():
+    if role == 'photo' and 'photo_editor_wb_checked' not in image and Path(req['output']).is_file():
         from . import raw_backend
         profile, wb, edge = raw_backend.decode_metadata(req['output'], include_source_edge=True)
         if edge:

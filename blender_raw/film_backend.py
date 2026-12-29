@@ -128,11 +128,13 @@ def _rgb_rows(width):
     return max(16, min(256, (_STRIP_BYTES // (width * 12)) // 16 * 16))
 
 
-def _read_rgb(reader, spec):
+def _read_rgb(reader, spec, before_render=None):
     """Expand a three-channel scanline file directly into the Film input."""
     pixels = np.empty((spec.height, spec.width, 4), dtype=np.float32)
     rows = _rgb_rows(spec.width)
     for y in range(0, spec.height, rows):
+        if y and before_render is not None:
+            before_render(claim=False)
         stop = min(y + rows, spec.height)
         strip = reader.read_scanlines(0, 0, spec.y+y, spec.y+stop, spec.z, 0, 3, oiio.FLOAT)
         if strip is None:
@@ -159,7 +161,7 @@ def _quick_exchange(path, width, height, budget):
 
 
 def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None,
-                   receipt=None, reuse=False):
+                   receipt=None, reuse=False, before_render=None):
     """Keep exposure, alpha handling and validation identical across Film passes."""
     if timings is not None:
         started = monotonic()
@@ -192,7 +194,7 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         if (receipt is not None and not draft and tile is None and len(channels) == 3
                 and not spec.tile_width and spec.width * spec.height >= 2_000_000
                 and spec.width * 12 * 16 <= _STRIP_BYTES):
-            pixels = _read_rgb(reader, spec)
+            pixels = _read_rgb(reader, spec, before_render)
             if timings is not None:
                 timings['rgb_strip_bytes'] = _rgb_rows(spec.width) * spec.width * 12
         elif cached is None:
@@ -262,6 +264,8 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         else:
             import film_reuse
         if receipt is not None:
+            if before_render is not None:
+                before_render(claim=False)
             film_reuse.identify(receipt, pixels, recipe, spektrafilm_engine, timings)
         elif reuse:
             batch = spektrafilm_engine._batch.get()
@@ -273,6 +277,8 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         identified = monotonic()
         timings['identify_s'] = identified - native_start
         native_start = identified
+    if before_render is not None:
+        before_render(claim=True)
     pixels = result if result is not None else spektrafilm_engine.render_rgba(pixels, **recipe)
     del result
     if timings is not None:
@@ -295,12 +301,13 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
             released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None,
-            receipt=None, exchange_budget=0):
+            receipt=None, exchange_budget=0, before_render=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
                                             draft_cache=draft_cache, timings=timings,
                                             receipt=receipt if interactive and not temporary else None,
-                                            reuse=memory and temporary and not interactive)
+                                            reuse=memory and temporary and not interactive,
+                                            before_render=before_render)
     if timings is not None:
         writing = monotonic()
     height, width, count = pixels.shape

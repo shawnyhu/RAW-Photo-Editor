@@ -68,6 +68,4 @@ def preview(image, text):
         dest = catalog.cache_dir() / (key + '.exr')
         if not dest.exists() or dest.stat().st_size != path.stat().st_size:
             path.replace(dest)
-        result = catalog._cached_image(dict(key=key, output=str(dest)))
-        result.colorspace_settings.name = 'Non-Color'
-        return result
+        return catalog._cached_image(dict(key=key, output=str(dest)), role='mask')
