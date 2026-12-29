@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: macos-latest
             suite: mac
     env:
       SUITE: ${{ matrix.suite }}
@@ -55,6 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          sw_vers -productVersion | grep -E "^26[.]"
           dmg="$RUNNER_TEMP/blender.dmg"
           base=https://download.blender.org/release/Blender5.3
           v=5.3.1
