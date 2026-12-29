@@ -29,14 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: mac-all
           - os: windows-2025
-            suite: win-render
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-reuse
+            suite: win-viewer
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
