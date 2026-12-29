@@ -348,7 +348,8 @@ def _commit():
         return
     photo = catalog.lookup_photo(scene, token[1])
     _settled = token
-    if width * height > 12_000_000:
+    if width * height > focus_cache._THUMBNAIL_PIXELS:
+        focus_cache.confirm_fit(scene, photo, token[2], viewer)
         # A full frame can complete before the Viewer restores zoom/pan.
         # Only the idle scheduler may read it, after a matching redraw.
         return

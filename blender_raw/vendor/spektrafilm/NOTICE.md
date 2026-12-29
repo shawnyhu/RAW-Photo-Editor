@@ -1,5 +1,13 @@
 # Spektrafilm renderer for RAW Photo Editor
 
+On 2026-12-29 RAW Photo Editor changed the Windows Vulkan host. Apply
+`pipeline-cache.patch` and then `adaptive-tiles.patch` after `grain-support.patch`.
+The renderer may reuse a device-specific Vulkan pipeline cache in worker
+processes. It sizes tiles against memory headroom and restricts horizontal
+DIR dispatch to the samples required by the vertical filter. The SPIR-V,
+film profiles, Production grain coordinates and Metal renderer are unchanged.
+The cache is local runtime data and is not distributed.
+
 On 2026-12-29 RAW Photo Editor changed the Metal Production grain buffers
 to contiguous FP32 planes, one per active channel and emulsion layer.
 `metal-grain.patch` contains the corresponding host and kernel changes.

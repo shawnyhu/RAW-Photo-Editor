@@ -257,6 +257,11 @@ if __name__ == "__main__":
             if os.path.isdir(path):
                 dll_handles.append(os.add_dll_directory(path))
     try:
+        if data["mode"] in {"export", "import_thumbnails", "thumb"} and hasattr(os, 'nice'):
+            try:
+                os.nice(4)
+            except OSError:
+                pass
         if data["mode"] == "export":
             export_batch(data)
         elif data["mode"] == "smart_exposure":
@@ -292,6 +297,9 @@ if __name__ == "__main__":
                 _prune_import_thumbnails(data['cache_dir'])
         else:
             process_image(data)
+        if data.get("verify_cache") and data["mode"] in {"film_preview", "film_raw_preview", "retouch_raw_preview"}:
+            import film_session
+            film_session.verify_result(Path(data["output"]), data["verify_cache"])
     except Exception as exc:
         Path(data["error_path"]).write_text(str(exc), encoding="utf-8")
         traceback.print_exc()

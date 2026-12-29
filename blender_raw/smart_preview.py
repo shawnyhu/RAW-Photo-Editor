@@ -84,11 +84,14 @@ def tick():
     if _running:
         key, proc, scratch, started, keepalive = _running
         result = None
-        if proc.poll() is None:
-            if time.monotonic() - started < 90:
-                return True
-            jobs._terminate_worker(proc)
+        running = proc.poll() is None
+        if running and time.monotonic() - started < 90:
+            return True
         _running = None
+        if running:
+            jobs.release_worker(proc, scratch.cleanup, keepalive=keepalive)
+            _finish(key, None)
+            return bool(_pending)
         try:
             if not proc.returncode:
                 value = json.loads((Path(scratch.name) / 'reading.json').read_text(encoding='utf-8'))
@@ -130,6 +133,4 @@ def stop():
     if _running:
         _, proc, scratch, _, keepalive = _running
         _running = None
-        if proc.poll() is None:
-            jobs._terminate_worker(proc)
-        scratch.cleanup()
+        jobs.release_worker(proc, scratch.cleanup, keepalive=keepalive)

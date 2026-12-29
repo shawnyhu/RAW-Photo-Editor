@@ -16,7 +16,7 @@ import numpy as np
 from bl_ext.user_default.raw_photo_editor import edited_preview, film_preview, focus_cache, gallery
 
 
-assert not bpy.app.background and '--auto-look' in sys.argv
+assert not bpy.app.background and ('--auto-look' in sys.argv or '--large-fit' in sys.argv)
 assert any(Path(arg).name == 'adaptive_preview_ui.py' for arg in sys.argv)
 visits = []
 probe = None

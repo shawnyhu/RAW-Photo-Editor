@@ -2,7 +2,7 @@
 """Debounced film and portrait previews from an isolated copy of the user's graph."""
 from collections import defaultdict, OrderedDict
 from dataclasses import dataclass
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -40,6 +40,8 @@ class PreviewJob:
         self.snapshot_dir.cleanup()
 
     def cancel(self):
+        if self.cancelled:
+            return
         self.cancelled = True
         if self.process.poll() is None:
             self.process.kill()
@@ -663,10 +665,7 @@ class _LiveWorker:
         self.last = time.monotonic()
 
     def close(self):
-        if self.process.poll() is None:
-            self.process.kill()
-        self.process.wait()
-        self.scratch.cleanup()
+        jobs.release_worker(self.process, self.scratch.cleanup)
 
 
 def _input_key(scene, node):
@@ -716,6 +715,8 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         request.update(source=str(direct[0]), exposure=direct[1])
     elif token != _session.captured or not (_session.folder / 'input.exr').is_file():
         request.update(_snapshot(scene, node, folder))
+    if not draft:
+        request['verify_cache'] = str(catalog.cache_dir())
     film_session.publish(_session.folder / 'next.json', request)
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
@@ -748,6 +749,7 @@ def _start(key, scene, node, *, draft=False):
                 req = dict(mode="film_raw_preview", source=str(source), exposure=exposure, recipe=recipe, output=result)
         else:
             req = dict(mode="film_preview", output=result, **_snapshot(scene, node, folder))
+        req['verify_cache'] = str(catalog.cache_dir())
         process, worker_dir = jobs._start(req, blender=direct is None)
         return PreviewJob(key, process, worker_dir, scratch, _seen[key])
     except Exception:
@@ -756,17 +758,19 @@ def _start(key, scene, node, *, draft=False):
 
 
 def _finish(job, node):
-    from . import film_node
     if job.process.returncode:
         raise RuntimeError(jobs._worker_error(job.worker_dir))
     result = Path(job.snapshot_dir.name) / "result.exr"
-    with result.open("rb") as stream:
-        key = file_digest(stream, "sha256").hexdigest()
+    proof = json.loads(result.with_suffix('.verified').read_text(encoding='utf-8'))
+    key = proof['key']
+    if (not isinstance(key, str) or len(key) != 64 or any(c not in '0123456789abcdef' for c in key)
+            or film_session.file_stamp(result) != proof['stamp']):
+        raise ValueError('Film or mask result changed after verification')
     dest = catalog.cache_dir() / (key + ".exr")
-    intact = False
-    if dest.is_file() and dest.stat().st_size == result.stat().st_size:
-        with dest.open('rb') as stream:
-            intact = file_digest(stream, 'sha256').hexdigest() == key
+    try:
+        intact = proof['existing'] is not None and film_session.file_stamp(dest) == proof['existing']
+    except FileNotFoundError:
+        intact = False
     if not intact:
         result.replace(dest)
     return _bind_result(node, key, dest)
@@ -1166,9 +1170,8 @@ def _stop(*_args):
     _resized.clear()
     for job in (_job, _mask_job):
         if job:
-            job.cancel()
-            job.process.wait()
-            job.cleanup()
+            jobs.release_worker(job.process, job.cleanup, signalled=job.cancelled)
+            job.cancelled = True
     _job = _mask_job = None
     if _session:
         _session.close()

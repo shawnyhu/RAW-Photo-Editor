@@ -112,6 +112,7 @@ LITE_FILES = {
     "additional-stock-data.tar.gz", "pack_stock_data.py", "pack_stock_grain.py",
     "stock_grain.toml", "stock_grain_areas.json", "stock-tables.patch",
     "metal-grain.patch", "grain-layout.patch", "grain-support.patch", "viewport.patch", "grain_layout.py", "metal_pipelines.py", "metal_memory.hpp",
+    "pipeline-cache.patch", "adaptive-tiles.patch",
     "stock_defaults.json", "bw-stock-model.patch", "frame-resources.patch",
     "dyeworks-eterna-print-filters.json", "NOTICE.md", "CHANGELOG.txt",
 }

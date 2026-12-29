@@ -20,6 +20,8 @@ _pending = OrderedDict()
 _thumbnails = OrderedDict()
 _active = {}
 _idle = False
+_retiring = []
+_shutting_down = False
 _export = None
 _summary = ""
 _details = []
@@ -40,6 +42,8 @@ class _ExportJob:
     same_project: bool = True
     checkpoint: Path | None = None
     protected: int = 0
+    stopping: float | None = None
+    report_error: str = ""
 
     def read_updates(self):
         # A worker appends newline-terminated events. Retry an incomplete line
@@ -85,6 +89,18 @@ def _params(folder, req):
     return file
 
 
+def _worker_env():
+    # Configure only isolated children. A .blend must never choose the
+    # pipeline cache location or provide driver binaries to the host.
+    env = os.environ.copy()
+    env.pop('SPEKTRAFILM_VULKAN_CACHE_DIR', None)
+    if sys.platform == 'win32' and (local := env.get('LOCALAPPDATA')):
+        base = Path(local)
+        if base.is_absolute() and len(base.drive) == 2:
+            env['SPEKTRAFILM_VULKAN_CACHE_DIR'] = str(base / 'RAW Photo Editor' / 'Vulkan')
+    return env
+
+
 def _start(req, blender=False, *, stage_preview=False):
     scratch = tempfile.TemporaryDirectory(prefix="BlenderPhotoEditor-job-")
     folder = Path(scratch.name)
@@ -104,8 +120,11 @@ def _start(req, blender=False, *, stage_preview=False):
                 raise RuntimeError("Blender's bundled Python interpreter could not be found")
             args = [sys.executable, _worker, str(request_file)]
         with (folder / "worker.log").open("wb") as output:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if req['mode'] in {'export', 'import_thumbnails', 'thumb'}:
+                flags |= getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
             process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
-                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                       creationflags=flags, env=_worker_env())
         return process, scratch
     except Exception:
         scratch.cleanup()
@@ -423,6 +442,7 @@ def tick():
     from . import smart_preview
     _idle = False
     _poll_export()
+    _reap_workers()
     for key, (process, scratch, req) in list(_active.items()):
         done = process.poll() is not None
         if req['mode'] == 'import_thumbnails':
@@ -460,7 +480,7 @@ def tick():
     available = len(_active) + int(gallery_prefetch.running()) < 2
     interval = adaptive_preview.tick((detail or not _pending) and available and not analyzing)
     gallery_prefetch.tick(not (_pending or _active or _thumbnails or analyzing or _export))
-    if _active or _thumbnails or gallery_prefetch.running():
+    if _retiring or _active or _thumbnails or gallery_prefetch.running():
         return min(.04, interval)
     _idle = not (analyzing or _pending or _export)
     return min(interval, .5 if _idle else .12)
@@ -653,26 +673,93 @@ def _terminate_worker(proc):
         proc.wait()
 
 
-def _poll_export(cancel=False):
+def release_worker(proc, cleanup, *, keepalive=None, signalled=False):
+    """Retain the worker's files, never a Blender data block, until exit."""
+    if proc.poll() is None:
+        signalled = signalled or any(proc is other for other, *_ in _retiring)
+        if bpy.app.background or _shutting_down:
+            if signalled:
+                proc.wait()
+            else:
+                _terminate_worker(proc)
+        else:
+            if not signalled:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            if proc.poll() is None:
+                _retiring.append((proc, cleanup, keepalive))
+                return
+    cleanup()
+
+
+def _reap_workers(*, shutdown=False):
+    for entry in _retiring[:]:
+        proc, cleanup, _keepalive = entry
+        if proc.poll() is None:
+            if not shutdown:
+                continue
+            proc.wait()
+        _retiring.remove(entry)
+        try:
+            cleanup()
+        except OSError as exc:
+            print('Could not clear retired photo worker files:', exc)
+
+
+def _request_stop(job, shutdown):
+    proc = job.process
+    if shutdown or bpy.app.background:
+        _terminate_worker(proc)
+        job.stopping = time.monotonic()
+        return
+    now = time.monotonic()
+    try:
+        if job.stopping is None:
+            job.stopping = now
+            proc.terminate()
+        elif now - job.stopping >= .5:
+            proc.kill()
+            job.stopping = float('inf')
+    except ProcessLookupError:
+        pass
+
+
+def _poll_export(cancel=False, *, shutdown=False):
     global _export, _summary, _details, _failed_export_uids
     if not _export:
         return
     job = _export
     proc, total = job.process, job.total
-    cancelled = cancel and proc.poll() is None
-    if cancelled:
-        _terminate_worker(proc)
-    # Check exit first. Once the worker has exited its final report is complete.
+    if (cancel or job.stopping is not None) and proc.poll() is None:
+        _request_stop(job, shutdown)
+    # Keep the staging directory, recovery lock and progress bar until the
+    # child exits. Completed files can still be reported after cancellation.
     running = proc.poll() is None
-    try:
-        job.read_updates()
-    except (OSError, ValueError, TypeError, KeyError) as error:
-        if running:
-            _terminate_worker(proc)
+    if not job.report_error:
+        try:
+            job.read_updates()
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            job.report_error = str(error) or type(error).__name__
+            if running:
+                _request_stop(job, shutdown)
+                running = proc.poll() is None
+    cancelled = job.stopping is not None
+    if running and cancelled:
+        job.activity = 'Cancelling export'
+        if _summary != job.activity:
+            _summary = job.activity
+            redraw()
+        return
+    if job.report_error:
         _summary = "Export stopped. Cannot read the progress report."
-        _details = [str(error)]
+        _details = [job.report_error]
         _export = None
-        job.cleanup.close()
+        try:
+            job.cleanup.close()
+        except OSError as error:
+            _details.append(str(error))
         redraw()
         return
     records = job.results
@@ -749,9 +836,7 @@ def stop_previews(photo_uids=None):
                         _thumbnails[uid] = None
             elif key[0] not in photo_uids:
                 continue
-        if process.poll() is None:
-            _terminate_worker(process)
-        scratch.cleanup()
+        release_worker(process, scratch.cleanup)
         del _active[key]
 
 
@@ -785,6 +870,8 @@ def _initialize_catalog():
 
 
 def register():
+    global _shutting_down
+    _shutting_down = False
     bpy.app.handlers.load_post.append(_after_load)
     if not bpy.app.background:
         bpy.app.timers.register(_initialize_catalog, first_interval=0.1)
@@ -792,6 +879,8 @@ def register():
 
 
 def unregister():
+    global _shutting_down
+    _shutting_down = True
     if bpy.app.timers.is_registered(_initialize_catalog):
         bpy.app.timers.unregister(_initialize_catalog)
     if bpy.app.timers.is_registered(tick):
@@ -799,6 +888,7 @@ def unregister():
     if _after_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_after_load)
     stop_previews()
-    cancel_export()
+    _reap_workers(shutdown=True)
+    _poll_export(cancel=True, shutdown=True)
     export_recovery.entries.cache_clear()
     _clear_export_report()

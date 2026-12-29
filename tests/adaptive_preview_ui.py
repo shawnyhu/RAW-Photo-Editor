@@ -68,7 +68,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
-                         '--six-stages', '--omit-grain', '--omit-film', '--edit-look'}
+                         '--six-stages', '--omit-grain', '--omit-film', '--edit-look', '--large-fit', '--during-film'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -80,7 +80,8 @@ omit_grain = '--omit-grain' in args
 omit_film = '--omit-film' in args
 assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
 edit_look = '--edit-look' in args
-auto_look = '--auto-look' in args or six_stages or edit_look
+during_film = '--during-film' in args
+auto_look = '--auto-look' in args or six_stages or edit_look or during_film or '--large-fit' in args
 automatic = takeover or auto_switch or auto_look or '--auto-full' in args
 default_stack = '--default-stack' in args
 assert not default_stack or (automatic and not auto_look)
@@ -117,6 +118,8 @@ assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
+if '--large-fit' in args:
+    WIDTH, HEIGHT = 4320, 2880
 if edit_look:
     WIDTH, HEIGHT = 2304, 1536
 if large:
@@ -737,6 +740,43 @@ def check_sequence(window, area, region, point, reference, photos):
     print('PASS five-photo sequence, reverse direction and eviction', flush=True)
 
 
+def navigate_during_film(window, area, region, red, blue, look):
+    point = dict(x=region.x + region.width//2, y=region.y + region.height//2)
+    window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
+    film = native_effects.effect_node(red.scene.compositor_effects[4])
+    key = film_preview._key(film)
+    deadline = monotonic() + 180.
+    while True:
+        yield
+        job = film_preview._job
+        if (job and job.key == key and not job.draft and tuple(red.image.size) == (WIDTH, HEIGHT)
+                and not job.done.exists() and not preview_guard.busy()):
+            break
+        assert monotonic() < deadline, ('No native scan in flight', film.status)
+    start = monotonic()
+    with bpy.context.temp_override(window=window, area=area, region=region):
+        assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+        assert bpy.ops.image.view_pan(offset=(118, -79)) == {'FINISHED'}
+    yield
+    frame = view(region)
+    assert abs(frame[2]-WIDTH) < 2 and np.max(abs(frame[:2]-.5)) > .01, frame
+    switched = monotonic()
+    pending = not job.done.exists() and film_preview._job is job
+    look.clear()
+    look.update(label='switch', start=switched)
+    for value in ('PRESS', 'RELEASE'):
+        window.event_simulate(type='DOWN_ARROW', value=value, **point)
+    while window.scene != blue.scene:
+        assert monotonic() - switched < 6, 'Photo navigation timed out'
+        yield
+    elapsed = monotonic() - switched
+    print('RESPONSIVE', f'zoom_pan={switched-start:.3f}', f'scene_switch={elapsed:.3f}',
+          f'still_rendering_at_keypress={pending}', flush=True)
+    yield from wait_frame(area, region, blue, 'switch in flight', switched, look=look)
+    assert window.scene == blue.scene and look['fit'] > 0
+    print('PASS 1:1, pan and switch during native Film', flush=True)
+
+
 def change_look(photo, area, region, look):
     # Change a stock as soon as the automatic full pass has started. The
     # reference version may hold the old frame until two scans complete.
@@ -872,6 +912,7 @@ def check_automatic(window, area, region, red, blue, select):
             trace_worker_pipelines(patches)
             for name, index in (('_start', 2), ('_finish', 1), ('_bind_result', 0)):
                 patches.enter_context(instrument(name, index))
+            bpy.app.timers.register(heartbeat, first_interval=.02)
         start = select(red)
         if auto_look:
             look['start'] = start
@@ -881,6 +922,9 @@ def check_automatic(window, area, region, red, blue, select):
             assert 'fit' in look and 'native' not in look, look
         if raw_dng:
             check_raw(red, 'fit')
+        if during_film:
+            yield from navigate_during_film(window, area, region, red, blue, look)
+            return
         if edit_look:
             yield from change_look(red, area, region, look)
             assert launches == [native[red.uid]], launches
@@ -1295,6 +1339,16 @@ def check(folder):
           'Linux without Film' if skip_film else 'six live effects', flush=True)
 
 
+# Measure dispatch intervals in the Blender UI loop, independently of
+# when the test observes a completed render. Exclude setup and teardown.
+beats = []
+
+
+def heartbeat():
+    beats.append(monotonic())
+    return .02
+
+
 def tick():
     passed = False
     try:
@@ -1305,6 +1359,12 @@ def tick():
     except BaseException:
         traceback.print_exc()
     try:
+        if bpy.app.timers.is_registered(heartbeat):
+            bpy.app.timers.unregister(heartbeat)
+            if len(beats) > 1:
+                gaps = np.diff(beats) * 1000
+                print('HEARTBEAT', args[1:], len(gaps), f'p95_ms={np.percentile(gaps, 95):.1f}',
+                      f'max_ms={max(gaps):.1f}', f'over_500ms={sum(gaps > 500)}', flush=True)
         film_preview._stop()
         jobs.stop_previews()
         scratch.cleanup()

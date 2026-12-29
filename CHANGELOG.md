@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1-beta.8 — 2026-12-29
+
+- The Viewer no longer waits for cancelled preview processes to exit. Export cancellation reports its progress while keeping recovery files safe. Export and thumbnail workers run at lower scheduling priority.
+- Verify Film and mask files in their worker before handing the result to Blender. The Viewer can reuse a previously displayed six-node Fit for eligible photos above 12 MP until the native frame is ready.
+- Film Simulation on Windows adjusts Vulkan tiles to memory availability, avoids redundant diffusion work and can reuse driver pipeline data. Film recipes, grain sampling and full-resolution output settings are unchanged.
+
 ## 1.5.1-beta.7 — 2026-12-29
 
 - With Live Preview enabled, changing a film stock or exposure can now show a quick Film preview while the full scan develops. The Viewer header identifies the temporary draft. Software Vulkan can interrupt an outdated scan. Metal and hardware Vulkan reuse the warm renderer across edits.

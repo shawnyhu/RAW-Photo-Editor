@@ -229,10 +229,7 @@ class _Session:
     def stop_worker(self):
         if self.job:
             process, scratch, _ = self.job
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            scratch.cleanup()
+            jobs.release_worker(process, scratch.cleanup, keepalive=self.folder)
             self.job = None
 
     def pump(self, visible):
@@ -336,7 +333,9 @@ class _Session:
         self.stop_worker()
         self.textures.clear()
         bpy.utils.previews.remove(self.icons)
-        self.folder.cleanup()
+        # A prior directory's worker may still have staging files open.
+        # Its last reference will release the TemporaryDirectory after exit.
+        self.folder = None
 
 
 def _current(context):

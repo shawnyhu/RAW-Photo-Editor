@@ -1,3 +1,9 @@
+2026-12-29 — RAW Photo Editor Vulkan dispatch and startup
+
+Allow a bounded local pipeline cache in isolated workers. Select larger
+tiles only with memory headroom. Skip unused DIR filter regions while
+retaining the complete sampling halo. No changes to kernels or profiles.
+
 2026-12-29 — RAW Photo Editor Metal Production grain
 
 Store each active grain component in a contiguous FP32 plane. Keep layer

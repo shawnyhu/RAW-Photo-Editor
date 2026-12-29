@@ -38,7 +38,60 @@ def check_pixels():
     source[0, 0, 1] = np.nan
     assert cache._fit_pixels(source) is None
     assert np.isfinite(saved).all()
+    assert cache._fit_pixels(source[:, :1024]) is None
+    view = source[1:, :1024]
+    copy = cache._fit_pixels(view)
+    assert copy.flags.owndata and copy.flags.c_contiguous and np.array_equal(copy, view)
+    view[0, 0, 3] = 0.
+    assert cache._fit_pixels(view) is None and copy[0, 0, 3] == 1.
     print('PASS linear box sampling, independent storage, odd edges, opacity and finite pixels')
+
+
+def check_refinement():
+    def sample(edge, shared):
+        def image(key):
+            return key, (f'{key}.exr', 1, 2, 1000, 11, 12)
+
+        def record(binding):
+            return binding[0], binding[0], False, (11, 1000)
+
+        reader = image(f'reader{edge}')
+        dev = reader if shared else image(f'dev{edge}')
+        scan = image(f'scan{edge}')
+        stack = (1, 3., edge, edge, 100, 'sRGB', record(reader), record(reader),
+                 record(dev), record(scan), ('Film', 'Eterna'))
+        return (stack, 'photo', 2, reader[0], ('source', 3), reader, dev, scan,
+                f'film{edge}', .33, (0., 1.), 'CPU', 'FULL', 1., 1.)
+
+    for shared in (False, True):
+        proxy, native = sample(1024, shared), sample(4000, shared)
+        keys = native[3], native[6][0]
+        node = Obj(auto_exposure='AS_SHOT')
+        scene = Obj(compositor_effects=[None, None])
+
+        def request(photo, mode, recipe, *, preview_limit):
+            prefix = 'reader' if shared or recipe is None else 'dev'
+            return {'key': f'{prefix}{preview_limit or 4000}'}
+
+        with (patch.object(cache.focus_stamp.native_effects, 'effect_node', return_value=node),
+              patch.object(cache.focus_stamp.catalog, 'request', side_effect=request)):
+            predict = cache.focus_stamp.native_keys
+            assert predict(scene, None, proxy, 1024) == keys
+            assert not predict(scene, None, proxy, 768)
+            node.auto_exposure = 'SMART'
+            assert not predict(scene, None, proxy, 1024)
+        matches = cache.focus_stamp.same_refinement
+        assert matches(proxy, native, keys)
+        assert not matches(proxy, native, (keys[0], 'another-developer'))
+        for i in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14):
+            changed = list(native)
+            changed[i] = proxy[i] if native[i] != proxy[i] else 'changed'
+            assert not matches(proxy, tuple(changed), keys), i
+        for i in (0, 1, 4, 5, 6, 7, 8, 9, 10):
+            graph = list(native[0])
+            graph[i] = 'changed'
+            assert not matches(proxy, (tuple(graph), *native[1:]), keys), i
+    print('PASS Fit promotion requires exact source, frame, colors, controls and four EXR swaps')
 
 
 def check_return():
@@ -98,6 +151,17 @@ def check_return():
             for scene.session_uid in range(21, 28):
                 capture()
             assert list(cache._fits) == [26, 27]
+        cache._fits[27].native_keys = ('reader', 'reader')
+        assert not offer()  # A pending proxy cannot be shown before native validation.
+        cache._fits[27].native_keys = ()
+        with (patch.object(cache, '_refresh_large') as refresh,
+              patch.object(cache, '_THUMBNAIL_PIXELS', 1500)):
+            with patch.object(cache, '_MAC_LARGE_REVISIT', False):
+                assert offer()
+                refresh.assert_not_called()
+            with patch.object(cache, '_MAC_LARGE_REVISIT', True):
+                assert offer()
+                refresh.assert_called_once_with(scene, requests[1])
         state = offer()
         assert state and state.fit and requests[1].cached_fit
         view_all.assert_not_called()
@@ -150,4 +214,5 @@ def check_return():
 
 
 check_pixels()
+check_refinement()
 check_return()

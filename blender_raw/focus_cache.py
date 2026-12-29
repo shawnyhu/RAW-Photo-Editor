@@ -27,6 +27,7 @@ _MAX_PHOTOS = 4
 _entries = OrderedDict()
 _fits = OrderedDict()
 _FIT_BYTES = 32 << 20
+_THUMBNAIL_PIXELS = 12_000_000
 _overlay = None
 _handle = None
 _watch = None
@@ -43,6 +44,7 @@ class _Crop:
     stamp: tuple
     origin: tuple
     pixels: np.ndarray
+    native_keys: tuple = ()
 
 
 @dataclass
@@ -172,6 +174,12 @@ def _fit_pixels(source):
     step = ceil(max(width, height) / 1024)
     if step > 6 or min(width, height) < step * 8:
         return
+    if step == 1:
+        # Most first Fits are already 1024 px. Avoid the strip sums and
+        # retain only the visible pixels, even if the array is a slice.
+        if np.all(source[..., 3] == 1.) and np.isfinite(source).all():
+            return source.copy(order='C')
+        return
     h, w = ceil(height / step), ceil(width / step)
     pixels = np.zeros((h, w, 4), dtype=np.float32)
     for first in range(0, h, 16):
@@ -199,8 +207,17 @@ def _remember_fit(scene, photo, stack, source, viewer):
     # Reuse the thumbnail readback only. Never force another full-size read.
     from . import adaptive_preview
     if (source is None or len(scene.compositor_effects) != 6 or photo.packed
-            or adaptive_preview.bound_limit(photo) or focus_memory.available() < 512 << 20):
+            or focus_memory.available() < 512 << 20):
         return
+    proxy = adaptive_preview.bound_limit(photo)
+    if proxy:
+        # Save only the same composited Fit that the user already saw. Never
+        # read the native canvas, a screen framebuffer or another EXR for it.
+        edge = adaptive_preview.source_edge(photo)
+        height, width = source.shape[:2]
+        if (proxy > 2560 or edge <= max(width, height)
+                or edge * round(edge * min(width, height) / max(width, height)) <= _THUMBNAIL_PIXELS):
+            return
     viewers = tuple(preview_view._viewers(scene))
     if len(viewers) != 1:
         return
@@ -215,6 +232,9 @@ def _remember_fit(scene, photo, stack, source, viewer):
     stamp = focus_stamp.stamp(scene, photo, stack=stack)
     if not stamp:
         return
+    keys = focus_stamp.native_keys(scene, photo, stamp, proxy) if proxy else ()
+    if proxy and not keys:
+        return
     previous = _fits.pop(scene.session_uid, None)
     if previous and previous.stamp == stamp:
         pixels = previous.pixels
@@ -225,7 +245,40 @@ def _remember_fit(scene, photo, stack, source, viewer):
     while (len(_fits) >= _MAX_PHOTOS
            or sum(c.pixels.nbytes for c in _fits.values()) + pixels.nbytes > _FIT_BYTES):
         _fits.popitem(last=False)
-    _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), pixels)
+    _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), pixels, keys)
+
+
+def confirm_fit(scene, photo, stack, viewer):
+    """Bind a completed proxy to its native frame after automatic refinement."""
+    from . import adaptive_preview
+    item = _fits.get(scene.session_uid)
+    if not item or not item.native_keys:
+        return
+    try:
+        if (_overlay or not photo or adaptive_preview.bound_limit(photo)
+                or bpy.context.window_manager.blender_raw_keep_focus):
+            return
+        (window, area, region), = preview_view._viewers(scene)
+        if area.spaces.active.image != viewer or not _display(scene, area.spaces.active):
+            return
+        view = preview_view._snapshot(window, area, region)
+        if (item.view.key != view.key or max(view.size) <= max(item.view.size)
+                or view.size != (scene.render.resolution_x, scene.render.resolution_y)
+                or item.stamp[0][2:4] != item.view.size or stack[2:4] != view.size
+                or not preview_view._same_aspect(item.view.size, view.size)):
+            return
+        stamp = focus_stamp.stamp(scene, photo, stack=stack)
+        if not stamp:  # Reader can settle before the new Film scan is bound.
+            return
+        if not focus_stamp.same_refinement(item.stamp, stamp, item.native_keys):
+            _fits.pop(scene.session_uid, None)
+            return
+        # Future visits require the full stamp, including the original-size
+        # scan, decode key and file identities, just like an ordinary Fit.
+        _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), item.pixels)
+    except (AttributeError, IndexError, KeyError, MemoryError, OSError, ReferenceError, RuntimeError,
+            TypeError, ValueError):
+        return
 
 
 def remember(scene, photo, stack, source, viewer):
@@ -278,7 +331,8 @@ def remember(scene, photo, stack, source, viewer):
             _entries.popitem(last=False)
         # A contiguous slice can still hold the whole photograph alive.
         _entries[uid] = _Crop(view, stamp, (x, y), crop if source is None else crop.copy(order='C'))
-    except (AttributeError, IndexError, KeyError, MemoryError, ReferenceError, RuntimeError, TypeError, ValueError):
+    except (AttributeError, IndexError, KeyError, MemoryError, OSError, ReferenceError, RuntimeError,
+            TypeError, ValueError):
         return  # A thumbnail must never depend on successful caching.
 
 
@@ -331,7 +385,8 @@ def show_fit(context, photo):
         request = edited_preview._fit_requests.get(window.as_pointer())
         scene = window.scene
         item = _fits.get(scene.session_uid)
-        if (not item or not request or request.focus or request.decode_key or not request.matches(window)
+        if (not item or item.native_keys or not request or request.focus or request.decode_key
+                or not request.matches(window)
                 or request.uid != photo.uid or context.window_manager.blender_raw_keep_focus
                 or len(context.window_manager.windows) != 1 or not window.workspace.get('blender_raw_workspace')
                 or bpy.app.is_job_running('RENDER') or jobs.export_running() or photo.status != 'Ready'):
@@ -358,6 +413,8 @@ def show_fit(context, photo):
             with context.temp_override(window=window, area=area, region=region):
                 if not bpy.ops.image.view_all.poll() or bpy.ops.image.view_all(fit_view=True) != {'FINISHED'}:
                     return
+        if w*h > _THUMBNAIL_PIXELS and _MAC_LARGE_REVISIT:
+            _refresh_large(scene, request)
         _fits.move_to_end(scene.session_uid)
         _overlay = _Overlay(item, request, preview_guard.focus_revision, _controls(scene),
                             time.monotonic() + 8., fit=True)

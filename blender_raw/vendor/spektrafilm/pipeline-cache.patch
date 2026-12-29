@@ -1,0 +1,230 @@
+--- a/src/SpektraVulkanRenderer.cpp
++++ b/src/SpektraVulkanRenderer.cpp
+@@ -13,6 +13,9 @@
+ #  include <windows.h>
+ #elif defined(__linux__)
+ #  include <dlfcn.h>
++#  include <fcntl.h>
++#  include <sys/stat.h>
++#  include <unistd.h>
+ #endif
+
+ #include <algorithm>
+@@ -1469,6 +1472,10 @@
+   std::vector<std::unique_ptr<QueueSlot>> queueSlots;
+   std::atomic<uint32_t> nextQueueSlot{0};
+
++  // Used exclusively during backend initialization, never by the UI probe.
++  VkPipelineCache pipelineCache = VK_NULL_HANDLE;
++  std::filesystem::path pipelineFile;
++  uint64_t loadedFingerprint = 0;
+   VkShaderModule copyShaderModule = VK_NULL_HANDLE;
+   VkShaderModule formatConvertShaderModule = VK_NULL_HANDLE;
+   VkDescriptorSetLayout copyDescriptorSetLayout = VK_NULL_HANDLE;
+@@ -1603,8 +1610,192 @@
+     return selectPhysicalDevice() && createLogicalDevice();
+   }
+
++  // A single bounded slot avoids accumulating driver and shader revisions.
++  // Only the worker supplies a private local directory. No project paths.
++  static constexpr size_t kMaxCacheBytes = 16u << 20;
++  struct CachePrefix {
++    uint32_t version;
++    uint32_t driver;
++    uint64_t fingerprint;
++  };
++
++  static uint64_t fingerprint(const std::vector<uint8_t> &data) {
++    // Corruption check for local cache data, not authentication.
++    uint64_t value = 14695981039346656037ull;
++    for (uint8_t byte : data) {
++      value = (value ^ byte) * 1099511628211ull;
++    }
++    return value;
++  }
++
++  bool matchesDevice(const std::vector<uint8_t> &data) const {
++    VkPipelineCacheHeaderVersionOne header{};
++    if (data.size() < sizeof(header)) {
++      return false;
++    }
++    std::memcpy(&header, data.data(), sizeof(header));
++    const auto &gpu = physicalDeviceProperties;
++    return header.headerSize == sizeof(header) &&
++           header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
++           header.vendorID == gpu.vendorID && header.deviceID == gpu.deviceID &&
++           std::memcmp(header.pipelineCacheUUID, gpu.pipelineCacheUUID, VK_UUID_SIZE) == 0;
++  }
++
++  static bool localEntry(const std::filesystem::path &path, bool directory) {
++#if defined(_WIN32)
++    const DWORD attrs = GetFileAttributesW(path.c_str());
++    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT) &&
++           bool(attrs & FILE_ATTRIBUTE_DIRECTORY) == directory;
++#else
++    struct stat info{};
++    return ::lstat(path.c_str(), &info) == 0 && info.st_uid == ::geteuid() &&
++           !(info.st_mode & (S_IWGRP | S_IWOTH)) &&
++           (directory ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode));
++#endif
++  }
++
++  void beginPipelineCache() noexcept {
++    try {
++#if defined(_WIN32)
++      const wchar_t *setting = _wgetenv(L"SPEKTRAFILM_VULKAN_CACHE_DIR");
++#else
++      const char *setting = std::getenv("SPEKTRAFILM_VULKAN_CACHE_DIR");
++#endif
++      if (!setting || !*setting) {
++        return;
++      }
++      const std::filesystem::path dir(setting);
++      if (!dir.is_absolute()) {
++        return;
++      }
++#if defined(_WIN32)
++      if (dir.root_name().native().size() != 2 || GetDriveTypeW(dir.root_path().c_str()) != DRIVE_FIXED) {
++        return;
++      }
++#endif
++      // Do not follow junctions into a different cache location.
++#if defined(_WIN32)
++      for (auto path = dir; path.has_relative_path(); path = path.parent_path()) {
++        const auto attrs = GetFileAttributesW(path.c_str());
++        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
++          return;
++        }
++      }
++#endif
++      std::filesystem::create_directories(dir);
++      if (!localEntry(dir, true)) {
++        return;
++      }
++      pipelineFile = dir / "film-pipeline-v1.bin";
++      std::vector<uint8_t> data;
++      CachePrefix saved{};
++      if (std::filesystem::exists(std::filesystem::symlink_status(pipelineFile))) {
++        if (!localEntry(pipelineFile, false) || std::filesystem::hard_link_count(pipelineFile) != 1) {
++          pipelineFile.clear();
++          return;
++        }
++        const auto bytes = std::filesystem::file_size(pipelineFile);
++        if (bytes > sizeof(saved) && bytes <= kMaxCacheBytes + sizeof(saved)) {
++          std::ifstream in(pipelineFile, std::ios::binary);
++          if (in.read(reinterpret_cast<char *>(&saved), sizeof(saved)) &&
++              saved.version == 1 && saved.driver == physicalDeviceProperties.driverVersion) {
++            data.resize(bytes - sizeof(saved));
++            if (!in.read(reinterpret_cast<char *>(data.data()), data.size()) ||
++                in.peek() != std::char_traits<char>::eof() || !matchesDevice(data) ||
++                saved.fingerprint != fingerprint(data)) {
++              data.clear();
++            }
++          }
++        }
++      }
++      VkPipelineCacheCreateInfo info{};
++      info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
++      info.initialDataSize = data.size();
++      info.pInitialData = data.empty() ? nullptr : data.data();
++      if (vkCreatePipelineCache(device, &info, nullptr, &pipelineCache) != VK_SUCCESS) {
++        pipelineCache = VK_NULL_HANDLE;
++      } else if (!data.empty()) {
++        loadedFingerprint = saved.fingerprint;
++      }
++    } catch (...) {
++      // A missing, read-only or invalid cache must never prevent rendering.
++    }
++  }
++
++  void savePipelineCache() noexcept {
++    if (!pipelineCache) {
++      return;
++    }
++    try {
++      size_t bytes = 0;
++      if (vkGetPipelineCacheData(device, pipelineCache, &bytes, nullptr) != VK_SUCCESS ||
++          bytes <= sizeof(VkPipelineCacheHeaderVersionOne) || bytes > kMaxCacheBytes) {
++        return;
++      }
++      std::vector<uint8_t> data(bytes);
++      if (vkGetPipelineCacheData(device, pipelineCache, &bytes, data.data()) != VK_SUCCESS ||
++          bytes != data.size() || !matchesDevice(data)) {
++        return;
++      }
++      const CachePrefix prefix{1u, physicalDeviceProperties.driverVersion, fingerprint(data)};
++      if (prefix.fingerprint == loadedFingerprint) {
++        return;
++      }
++      // Publish only complete data. A second renderer may lose a write race.
++      // Never truncate a file another process may already be reading.
++      auto temp = pipelineFile;
++      temp += ".tmp";
++#if defined(_WIN32)
++      DeleteFileW(temp.c_str());  // Stale temporary after an interrupted worker.
++      HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
++                                FILE_ATTRIBUTE_NORMAL, nullptr);
++      if (file == INVALID_HANDLE_VALUE) {
++        return;
++      }
++      DWORD written = 0;
++      const bool ok = WriteFile(file, &prefix, sizeof(prefix), &written, nullptr) &&
++                      written == sizeof(prefix) &&
++                      WriteFile(file, data.data(), DWORD(bytes), &written, nullptr) &&
++                      written == bytes;
++      if (!CloseHandle(file) || !ok ||
++          !MoveFileExW(temp.c_str(), pipelineFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
++        DeleteFileW(temp.c_str());
++      }
++#else
++      const int file = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
++      if (file < 0) {
++        return;
++      }
++      const bool ok = ::write(file, &prefix, sizeof(prefix)) == sizeof(prefix) &&
++                      ::write(file, data.data(), bytes) == ssize_t(bytes);
++      if (::close(file) || !ok || ::rename(temp.c_str(), pipelineFile.c_str())) {
++        ::unlink(temp.c_str());
++      }
++#endif
++    } catch (...) {
++      // Serialization is optional even after successful pipeline creation.
++    }
++  }
++
++  void releasePipelineCache() {
++    if (pipelineCache) {
++      vkDestroyPipelineCache(device, pipelineCache, nullptr);
++      pipelineCache = VK_NULL_HANDLE;
++    }
++  }
++
+   void initialize() {
+-    if (!initializeDevice() || !createCopyPipeline() || !createCorePipelines()) {
++    if (!initializeDevice()) {
++      cleanup();
++      return;
++    }
++    beginPipelineCache();
++    const bool ready = createCopyPipeline() && createCorePipelines();
++    if (ready) {
++      savePipelineCache();
++    }
++    releasePipelineCache();
++    if (!ready) {
+       cleanup();
+       return;
+     }
+@@ -1766,7 +1957,11 @@
+     pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+     pipelineInfo.stage = stageInfo;
+     pipelineInfo.layout = layout;
+-    const VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
++    VkResult result = vkCreateComputePipelines(device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
++    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST && pipelineCache) {
++      releasePipelineCache();
++      result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
++    }
+     if (result != VK_SUCCESS) {
+       lastError = vkError("vkCreateComputePipelines", result);
+       return false;

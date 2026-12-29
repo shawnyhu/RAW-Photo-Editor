@@ -85,3 +85,45 @@ def stamp(scene, photo, *, stack=None):
                 render.pixel_aspect_x, render.pixel_aspect_y)
     except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
         return None  # Missing files and hand-edited cards stay on the native Viewer.
+
+
+def native_keys(scene, photo, saved, limit):
+    """Predict both native decodes while the proxy's recipe is still active."""
+    developer = native_effects.effect_node(scene.compositor_effects[1])
+    if developer.auto_exposure != 'AS_SHOT':
+        return
+    keys = []
+    for recipe, binding in ((None, saved[5]), (developer, saved[6])):
+        if catalog.request(photo, 'preview', recipe, preview_limit=limit)['key'] != Path(binding[1][0]).stem:
+            return
+        keys.append(catalog.request(photo, 'preview', recipe, preview_limit=0)['key'])
+    return tuple(keys)
+
+
+def _entry(binding):
+    # Exact scene_pipeline.stack_signature image record, with the decoded
+    # path and stat fields supplied by _image. A format change fails closed.
+    uid, (path, _, _, size, modified, _) = binding
+    return uid, Path(path).stem, False, (modified, size)
+
+
+def same_refinement(before, after, keys):
+    """Require the same complete graph except the four verified EXR rebinds.
+
+    Each stamp already checked the Film signature against its *own* decode.
+    The frame, all links, controls, render and color settings remain exact.
+    """
+    a, b = before[0], after[0]
+    if (len(a) != len(b) or a[:2] != b[:2] or before[1:3] != after[1:3]
+            or before[4] != after[4] or before[9:] != after[9:]
+            or keys != (after[3], _entry(after[6])[1])):
+        return False
+    # Reader, Developer baseline, developed image, completed Film result.
+    # A shared Reader and Developer contribute three instances of the same ID.
+    changes = [(_entry(before[i]), _entry(after[i])) for i in (5, 5, 6, 7)]
+    for old, new in zip(a[4:], b[4:]):  # Canvas dimensions occupy slots 2 and 3.
+        if old != new:
+            if (old, new) not in changes:
+                return False
+            changes.remove((old, new))
+    return not changes

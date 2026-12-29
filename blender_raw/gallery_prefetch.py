@@ -59,9 +59,7 @@ def stop(uids=None):
         _intent = None
     if _work and (uids is None or _work.uid in uids or _work.owner in uids):
         work, _work = _work, None
-        if work.process.poll() is None:
-            jobs._terminate_worker(work.process)
-        work.folder.cleanup()
+        jobs.release_worker(work.process, work.folder.cleanup)
 
 
 def awaiting(photo, req):

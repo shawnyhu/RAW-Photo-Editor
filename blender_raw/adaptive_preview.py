@@ -364,6 +364,9 @@ def reset(*_args):
 def stop(uids=None):
     global _worker
     from . import jobs
+    if _worker and (uids is None or _worker.uid in uids):
+        work, _worker = _worker, None
+        jobs.release_worker(work.process, work.cleanup, signalled=work.cancelled)
     if uids is None:
         reset()
         _initial.clear()
@@ -372,11 +375,6 @@ def stop(uids=None):
             reset()
         for uid in uids:
             _initial.pop(uid, None)
-    if _worker and (uids is None or _worker.uid in uids):
-        work, _worker = _worker, None
-        if work.process.poll() is None:
-            jobs._terminate_worker(work.process)
-        work.cleanup()
 
 
 def wants_decode(uid):

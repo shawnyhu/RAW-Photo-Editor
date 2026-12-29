@@ -4,6 +4,7 @@
 Only filenames cross the process boundary. The parent owns both the session
 folder and each request's scratch directory, including on native crashes.
 """
+from hashlib import file_digest
 import json
 from pathlib import Path
 import time
@@ -14,6 +15,35 @@ def publish(path, data):
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(data), encoding='utf-8')
     temporary.replace(path)
+
+
+def file_stamp(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def _checked_digest(path):
+    before = file_stamp(path)
+    with path.open('rb') as stream:
+        digest = file_digest(stream, 'sha256').hexdigest()
+    if before != file_stamp(path):
+        raise OSError('Preview changed during verification')
+    return digest, before
+
+
+def verify_result(path, cache):
+    """Do all full-file reads on the rendering process, before signalling done."""
+    digest, stamp = _checked_digest(path)
+    dest = Path(cache) / (digest + '.exr')
+    existing = None
+    try:
+        if dest.is_file() and dest.stat().st_size == stamp[2]:
+            other, prior = _checked_digest(dest)
+            if other == digest:
+                existing = prior
+    except FileNotFoundError:
+        pass  # A cache entry can be evicted independently of the scan.
+    publish(path.with_suffix('.verified'), dict(key=digest, stamp=stamp, existing=existing))
 
 
 def _capture(req, path, load):
@@ -285,6 +315,8 @@ def serve(folder, load):
                                             raw_exposure=req.get('exposure'), draft=req['draft'],
                                             temporary=req['draft'], interactive=True,
                                             draft_cache=draft_cache if req['draft'] else None, timings=timings)
+                if not req['draft'] and req.get('verify_cache'):
+                    verify_result(work / 'result.exr', req['verify_cache'])
                 result = dict(size=size, captured=token, created=session.created, reused=session.reused)
                 if timings is not None:
                     result['timings'] = timings
