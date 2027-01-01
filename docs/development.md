@@ -613,9 +613,28 @@ blender --offline-mode --enable-event-simulate --python-exit-code 1 -P tests/ada
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.25.zip
 ```
 
-`metal_preview_groups.py` 仅用于 Apple Silicon。DNG 试验命令末尾可加 `--trace-draw`。同一视口的 `PRE_VIEW`、`POST_VIEW` 和 `POST_PIXEL` 给出两段主机墙钟时间，记录为 `PERF_DRAW`，长心跳中的交集记在 `PERF_GAP`。这些区间可能嵌套其他回调，不代表 GPU 执行时长。移除第一个 `-P tests/film_decode_trial.py` 即可获得相同测量下的默认行为。
+`metal_preview_groups.py` 仅用于 Apple Silicon。`film_decode_trial.py` 对应 beta.25 的实验，复现该版时在 DNG 试验命令末尾可加 `--trace-draw`。同一视口的 `PRE_VIEW`、`POST_VIEW` 和 `POST_PIXEL` 给出两段主机墙钟时间，记录为 `PERF_DRAW`，长心跳中的交集记在 `PERF_GAP`。这些区间可能嵌套其他回调，不代表 GPU 执行时长。移除第一个 `-P tests/film_decode_trial.py` 即可获得相同测量下的默认行为。
 
 相机文件模式只在本机复制样片，宽高改为实际解码后的方向和尺寸。它在适屏和原图绘制计时结束后核验有限值、有效细节和两个浮点摘要。比较同平台同图两版的摘要。保留日常合成图测试对颜色、构图和切图的断言。不要把私有样片、衍生缓存或绝对路径加入公开测试包。
+
+#### 原图预读与 Reader 交换（1.5.1-beta.26）
+
+**调度。** `film_preview._interactive` 在 Mac 首次提交适屏直接扫描后调用 `adaptive_preview.offer_original`。六个效果槽位、可直通的上游、Reader 与 Developer 使用相同解码键、按拍摄曝光且预计 200 万至 1200 万像素才会产生提示。提示只包含标识、时间、文件状态和请求数据，2 秒后过期。它不会读取 Viewer 或改变显示尺寸。`jobs.tick` 分配空闲时隙后 `_read_original` 复查当前选择、修改版本、视口交互、其他作业及空间。低优先级进程只写原有缓存键对应的文件，结束后仍由正常预览逻辑按当前意图决定是否绑定。换片、撤销或导出时沿用已有取消和清理路径。
+
+**磁盘。** `reader_exchange.offer` 只对 Mac 自适应原尺寸 JPEG 和相机 AUTO 路径报价。Film 和 Reader 在同一 Blender 会话内累计新发布的无压缩文件大小，额度 2 GiB。Reader 申请 400 MiB 前需要至少 1200 MiB 剩余额度，活动预约从后续 Film 申请中扣除。解码进程在私有 `.refine-` 目录检查实际 RGB 大小、条带宽度、200 万至 3300 万像素和空闲磁盘至少 2 GiB 加每像素 96 字节。条件不足、含透明度、打包缓存或普通代理使用 ZIP。普通缓存和旧文件另计。两种 EXR 都保留 32 位浮点。缓存键、测光元数据、Film 配方、输出流程不变。
+
+**复测。** 安装同一个扩展包后运行下列命令。大图交换测试仅在 Mac 上运行。窗口测试使用全新配置和互不相同的完成标记，并按旧、新、新、旧的顺序交替启动。Windows 测试窗口可另加 `--gpu-backend opengl`，该选项只选择 Blender 显示后端。记录 Film 在独立进程实际报告的设备。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/original_overlap.py
+blender -b --offline-mode --python-exit-code 1 -P tests/reader_exchange.py
+blender -b --offline-mode --python-exit-code 1 -P tests/reader_transport_benchmark.py -- --large-original
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/large-ok --six-stages --native-large --large-zoom --trace-gaps --trace-passive --trace-draw
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/detail-ok --reader-zoom --raw-dng --trace-gaps --trace-draw
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.26.zip
+```
+
+`PERF_OVERLAP` 表示后台解码请求在首轮适屏扫描期间提交，不能由此推算设备并行时长。`PERF_READER_BUDGET` 仅表示预留，`PERF_READER_PLAIN` 才表示成功计入磁盘用量。`PERF_LARGE_LOAD` 在大图窗口测试记录原尺寸 `catalog._cached_image` 调用。单独核对从选片到首个适屏画面、可见细节及完整原图的总时长。只看放大触发后的耗时会漏掉触发时机的变化。
 
 #### Windows 颗粒与分块接缝
 

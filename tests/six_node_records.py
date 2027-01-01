@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–25 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–26 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -37,8 +37,10 @@ baseline, previous_sha = {
     '1.5.1-beta.23': ('1.5.1-beta.22', 'be294f0c542e5c9c2e52bab19f99692b4c235e0a278377557b4c95184cb81ce2'),
     '1.5.1-beta.24': ('1.5.1-beta.23', 'e63b8898447d24a7c5858a1b13b111e44f60d857e50393a220666cc68428a5b1'),
     '1.5.1-beta.25': ('1.5.1-beta.24', 'c117df2d5f307f95ace89db78eabce05490615b89a58bec5c6682fc863fd06af'),
+    '1.5.1-beta.26': ('1.5.1-beta.25', '0ed8f252663650e721622648da1086c7d2e85eb27c983d0d7d2d744135065d73'),
 }[candidate]
-check_direct = candidate == '1.5.1-beta.25'
+check_original = candidate == '1.5.1-beta.26'
+check_direct = check_original or candidate == '1.5.1-beta.25'
 check_geometry = check_direct or candidate in ('1.5.1-beta.23', '1.5.1-beta.24')
 check_deferred = check_geometry or candidate == '1.5.1-beta.22'
 check_adapter = check_deferred or candidate == '1.5.1-beta.21'
@@ -134,11 +136,36 @@ def check_metal_groups(platform):
     print('PASS', platform, 'Metal workgroup comparison, 24 native calls')
 
 
+def check_original_read(row):
+    """The overlap marker records a request, not a second Reader or an early bind."""
+    start, end = float(row['proxy_submit_s']), float(row['proxy_delivered_s'])
+    decode = float(row['reader_start_s'])
+    assert 0 < decode < inf and 0 < start < end < inf
+    assert int(row['reader_during_proxy']) == int(start <= decode < end)
+    if row['version'] == baseline or row['platform'].startswith('Windows'):
+        assert not row['reader_budget'] and not row['reader_plain_bytes']
+        assert row['overlap_count'] == '0'
+    assert row['overlap_count'] in ('0', '1')
+    if row['overlap_count'] == '1':
+        assert float(row['overlap_s']) == decode
+        assert row['reader_during_proxy'] == row['overlap_during_proxy'] == '1'
+    else:
+        assert not row['overlap_s'] and not row['overlap_during_proxy']
+    if row['reader_plain_bytes']:
+        assert 3600 * 2400 * 12 <= int(row['reader_plain_bytes']) <= int(row['reader_budget']) <= 400 << 20
+    if 'from_selection_detail_s' in row:
+        for target, offset in (('detail', 'drawn_s'), ('native', 'zoom_viewer_s')):
+            total = float(row['trigger_elapsed']) + float(row[offset])
+            assert abs(float(row[f'from_selection_{target}_s']) - total) < .00001
+
+
 def check_session(row):
+    if check_original:
+        check_original_read(row)
     assert row['session_kind'] in ('direct', 'blender') and int(row['session_count']) >= 1
     assert 0 <= float(row['session_s']) < inf
     assert 0 < float(row['proxy_submit_s']) < float(row['proxy_delivered_s']) < inf
-    current = row['version'] == candidate
+    current = check_original or row['version'] == candidate
     assert row['session_kind'] == ('direct' if current else 'blender')
     if row.get('post_committed'):
         assert current and row['post_painted'] == '1'
@@ -313,6 +340,8 @@ def check_retest():
             assert (row['width'], row['height']) == ('3600', '2400')
             assert 0 <= float(row['handoff_drift_px']) < 3
             if test == 'dng':
+                if check_original:
+                    check_original_read(row)
                 assert row['draw_source'] == 'region'
                 assert 0 < float(row['drawn_s']) < float(row['zoom_viewer_s']) < inf
                 assert 0 < float(row['renderer_s']) < inf
@@ -510,16 +539,56 @@ def check_native_overlap(cases):
                    for tag in (f'zoom-{version}', f'zoom-{version}2', f'inspect-{version}-dng'))
 
 
-def check_transport(process):
-    assert process['version'] == candidate
+def check_large_preview(platform, *, idle=False):
+    """24.4 MP bypasses the 12 MP scheduler and still exercises full Reader transport."""
+    suffix = 'idle-large' if idle else 'large'
+    with (folder / f'{candidate}-{suffix}.csv').open(newline='', encoding='utf-8') as stream:
+        samples = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    assert len(samples) == 4 and len({(s['run'], s['job']) for s in samples}) == 1
+    assert [s['version'] for s in samples] == [baseline, candidate, candidate, baseline]
+    for i, row in enumerate(samples):
+        assert row['test'] == f'adaptive_preview_ui-big-{i}'
+        assert row['installer_sha256'] == hashes[row['version']] and row['blender'] == '5.3.1'
+        assert row['exit'] == row['python_context_warnings'] == row['overlap_count'] == '0'
+        assert (row['width'], row['height']) == ('6048', '4032')
+        fit, full = float(row['fit_draw_s']), float(row['native_draw_s'])
+        assert 0 < fit < full < float(row['process_s'])
+        if not idle:
+            assert row['idle_space'] in ('0', '1')
+            assert int(row['available_bytes']) >= 0 and int(row['disk_free_bytes']) > 0
+            assert fit <= float(row['zoom_s']) < full
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms']) < inf
+        for role in ('reader', 'film'):
+            assert int(row[role + '_loads']) > 0 and 0 < float(row[role + '_load_ms']) < inf
+        assert 0 < float(row['native_renderer_s']) < float(row['native_draw_s'])
+        if row['version'] == candidate:
+            assert 6048 * 4032 * 12 <= int(row['reader_plain_bytes']) <= int(row['reader_budget']) <= 400 << 20
+        check_session(row)
+    for left, right in (samples[:2], samples[2:]):
+        for key in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[a-f0-9]{64}', left[key]) and left[key] == right[key]
+    print('PASS', platform, '24.4 MP Film and Viewer frames', suffix)
+
+
+def check_transport(process=None, *, mac=None):
+    dimensions = ('7008', '4672') if mac else ('3600', '2400')
     with (folder / f'{candidate}-reader.csv').open(newline='', encoding='utf-8') as stream:
-        rows = [r for r in csv.DictReader(stream) if r['platform'] == process['platform']]
+        rows = [r for r in csv.DictReader(stream)
+                if (r['platform'].startswith(mac) if mac else r['platform'] == process['platform'])]
     assert len(rows) == 8
+    if mac:
+        process = rows[0]
+        assert int(process['job']) > 0 and int(process['run']) > 0
+        assert process['installer_sha256'] == hashes[candidate]
+    assert process['version'] == candidate
     for row in rows:
-        for key in ('job', 'run', 'installer_sha256'):
+        if mac:
+            assert row['version'] == candidate and row['blender'] == '5.3.1'
+            assert row['python_context_warnings'] == row['exit'] == '0'
+        for key in ('job', 'run', 'installer_sha256', 'platform'):
             assert row[key] == process[key]
-        assert (row['width'], row['height']) == ('3600', '2400')
-        assert all(float(row[k]) > 0 for k in ('write_ms', 'load_ms', 'reload_ms', 'file_bytes'))
+        assert (row['width'], row['height']) == dimensions
+        assert all(0 < float(row[k]) < inf for k in ('write_ms', 'load_ms', 'reload_ms', 'file_bytes'))
         assert re.fullmatch('[0-9a-f]{64}', row['rgba_sha256'])
     for kind in ('jpeg', 'camera_rgb'):
         group = [r for r in rows if r['source'] == kind]
@@ -536,13 +605,29 @@ for platform in platforms:
         raise SystemExit(f'No installed-package measurements for {platform} in the archive')
     cases = {r['test']: r for r in rows}
     assert len(rows) == len(cases)
-    if check_direct:
+    if check_direct and not check_original:
         check_fit_retests(platform, cases)
         if platform.startswith('macOS'):
             check_metal_groups(platform)
+    if check_direct:
         for tag in ('base', 'base_2', 'new', 'new_2', 'region-ref-dng', 'native-new-dng',
                     'idle-old', 'idle-new', 'idle-new2', 'idle-old2', 'inspect-old-dng', 'inspect-new-dng'):
             check_session(cases['adaptive_preview_ui-' + tag])
+    if check_original:
+        assert all(cases[tag]['version'] == candidate for tag in ('reader_exchange', 'original_overlap'))
+        if platform.startswith('macOS'):
+            check_transport(mac=platform)
+            check_large_preview(platform)
+            if platform == 'macOS-15':
+                check_large_preview(platform, idle=True)
+            eligible = [cases['adaptive_preview_ui-' + tag] for tag in
+                        ('new', 'new_2', 'native-new-dng', 'idle-new', 'idle-new2', 'inspect-new-dng')]
+            plain = sum(bool(r['reader_plain_bytes']) for r in eligible)
+            early = sum(int(r['overlap_count']) for r in eligible)
+            assert plain and early, 'The Mac tests did not exercise both Reader optimizations'
+            print('PASS', platform, f'{plain}/6 uncompressed Reader files, {early}/6 early reads')
+        else:
+            assert not any(int(r['overlap_count']) or r['reader_budget'] or r['reader_plain_bytes'] for r in rows)
     if check_geometry:
         check_idle_previews(cases)
         if platform == 'macOS-26':
@@ -551,7 +636,7 @@ for platform in platforms:
             check_retest()
             if check_direct or candidate == '1.5.1-beta.24':
                 check_dng_blocks()
-            if check_direct:
+            if check_direct and not check_original:
                 check_dng_blocks('trial')
                 check_dng_blocks('draw')
     elif check_deferred:
@@ -595,6 +680,8 @@ for platform in platforms:
                 check_native_overlap(cases)
         else:
             check_transport(cases['reader_transport_benchmark'])
+    if check_original:
+        expected += 2
     assert len(rows) == expected, (platform, len(rows), expected)
     if check_resident:
         assert {'film_transport', 'film_exchange', 'viewport_queue', 'viewer_priority'} <= cases.keys()
