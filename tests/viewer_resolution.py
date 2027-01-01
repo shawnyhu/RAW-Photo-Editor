@@ -29,12 +29,21 @@ def viewer_size():
     header = Obj(type='HEADER')
     area = Obj(type='IMAGE_EDITOR', spaces=Obj(active=space), regions=[header, region])
 
-    def geometry(buffer, drawn=old, zoom=.65):
+    def geometry(buffer, drawn=old, zoom=.65, mask=None):
         # Model ED_space_image_get_zoom independently from the pending zoom setter.
         w, h = drawn[0] * zoom, drawn[1] * zoom
-        region.view2d = Obj(region_to_view=lambda x, y: (.6 + (x - region.width / 2) / w,
-                                                       .4 + (y - region.height / 2) / h))
-        space.zoom = w / buffer[0], h / buffer[1]
+        mw, mh = mask or (region.width, region.height)
+
+        def project(x, y, *, clip):
+            x, y = (x - .6) * w + mw / 2, (y - .4) * h + mh / 2
+            if clip and not (0 <= x <= mw and 0 <= y <= mh):
+                return (12000, 12000)
+            return int(x), int(y)
+
+        region.view2d = Obj(region_to_view=lambda x, y: (.6 + (x - mw / 2) / w,
+                                                       .4 + (y - mh / 2) / h),
+                            view_to_region=project)
+        space.zoom = region.width / mw * w / buffer[0], region.height / mh * h / buffer[1]
 
     with patch.object(preview, '_read_size', wraps=preview._read_size) as read:
         def fallback():
@@ -50,6 +59,15 @@ def viewer_size():
         for buffer in old, (3599, 2400), (3600, 2401), (256, 256):
             geometry(buffer)
             fallback()
+        # During header layout, ED_space_image_get_zoom uses winrct, but
+        # region_to_view uses the previous mask until the main region draws.
+        # The old extent can exactly cancel a changed buffer on either axis.
+        with patch.multiple(render, resolution_x=973, resolution_y=707):
+            for width, height in ((974, 707), (972, 707), (973, 708), (973, 706)):
+                with (patch.multiple(region, width=width, height=height),
+                      patch.object(image, 'size', (width, height))):
+                    geometry(image.size, mask=(973, 707))
+                    fallback()
         # Even perfect agreement is unsafe at Blender's missing-buffer size
         # or at extreme zoom, where float32 precision can obscure a pixel.
         for w, h in (256, 256), (641, 256):

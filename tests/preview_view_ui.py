@@ -53,6 +53,10 @@ def test():
     def assert_fast_size(size):
         with patch.object(preview_view, '_read_size', side_effect=AssertionError('Viewer CPU read')):
             for area in large, small:
+                region = next(r for r in area.regions if r.type == 'WINDOW')
+                w, h = region.width, region.height
+                for changed in ((w - 1, h), (w + 1, h), (w, h - 1), (w, h + 1)):
+                    assert not preview_view._current_bounds(region.view2d, *changed)
                 assert preview_view.viewer_size(scene, area) == size
             assert preview_view.completed_size(scene, viewer) == size
             assert [v.size for v in capture()] == [size, size]

@@ -37,6 +37,21 @@ def _read_size(image):
     return tuple(image.size)
 
 
+def _current_bounds(view, w, h):
+    """Reject the previous View2D mask during an Image Editor resize.
+
+    The header can draw with a new region width but the old mask. One
+    pixel of window growth could then hide a one-pixel buffer mismatch.
+    Probe just inside both edges and just outside each edge separately.
+    """
+    project = view.view_to_region
+    unproject = view.region_to_view
+    clipped = (12000, 12000)  # Blender's V2D_IS_CLIPPED on both axes.
+    return (tuple(project(*unproject(w - .5, h - .5), clip=True)) == (w - 1, h - 1)
+            and tuple(project(*unproject(w + .5, h * .5), clip=True)) == clipped
+            and tuple(project(*unproject(w * .5, h + .5), clip=True)) == clipped)
+
+
 def viewer_size(scene, area, region=None):
     """Confirm the actual Viewer buffer without asking for its CPU pixels.
 
@@ -64,7 +79,8 @@ def viewer_size(scene, area, region=None):
                 # Leave room for float32 rounding without accepting even
                 # a one-pixel difference. Resize and stale views fall back.
                 if (0. < zx <= 256. and 0. < zy <= 256. and dx > 0. and dy > 0.
-                        and abs(w / dx - width) < .05 and abs(h / dy - height) < .05):
+                        and abs(w / dx - width) < .05 and abs(h / dy - height) < .05
+                        and _current_bounds(region.view2d, w, h)):
                     return width, height
     except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError, OverflowError):
         pass
