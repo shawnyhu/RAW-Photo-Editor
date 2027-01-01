@@ -120,13 +120,18 @@ def record_metal_timings(timings):
         return
     for name, kind in (("command_ms", ct.c_double), ("gpu_ms", ct.c_double), ("setup_ms", ct.c_double),
                        ("scratch_allocated_bytes", ct.c_uint64), ("scratch_saved_bytes", ct.c_uint64),
-                       ("memory_mode", ct.c_int)):
+                       ("memory_mode", ct.c_int), ("grain_dispatches", ct.c_int), ("final_dispatches", ct.c_int),
+                       ("max_command_ms", ct.c_double), ("max_gpu_ms", ct.c_double),
+                       ("max_grain_command_ms", ct.c_double), ("max_grain_gpu_ms", ct.c_double),
+                       ("slowest_pass", ct.c_char_p)):
         try:
             getter = getattr(lib, "photo_film_last_" + name)
             getter.argtypes, getter.restype = [], kind
             value = getter()
         except (AttributeError, OSError, RuntimeError, TypeError, ct.ArgumentError):
             continue  # Older libraries can lack individual diagnostic symbols.
+        if name == "slowest_pass" and isinstance(value, bytes) and value:
+            timings["metal_slowest_pass"] = value.decode('ascii', errors='replace')
         # A zero GPU duration means the device supplied no timestamps.
         if isinstance(value, (float, int)) and isfinite(value) and value >= 0:
             timings["metal_mode" if name == "memory_mode" else "metal_" + name] = value

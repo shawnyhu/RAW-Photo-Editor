@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 and beta.35–39 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 beta.35–40 and beta.43 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -52,8 +52,10 @@ baseline, previous_sha = {
     '1.5.1-beta.38': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
     '1.5.1-beta.39': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
     '1.5.1-beta.40': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
+    '1.5.1-beta.43': ('1.5.1-beta.40', '99b311213d2ae68d3c44101f81681dbea4722c16e8d05ce6eb6ca8b1885f8b9a'),
 }[candidate]
-check_movement = candidate in ('1.5.1-beta.37', '1.5.1-beta.38', '1.5.1-beta.39', '1.5.1-beta.40')
+check_native = candidate == '1.5.1-beta.43'
+check_movement = check_native or candidate in ('1.5.1-beta.37', '1.5.1-beta.38', '1.5.1-beta.39', '1.5.1-beta.40')
 check_header = check_movement or candidate == '1.5.1-beta.36'
 check_overlay = check_header or candidate == '1.5.1-beta.35'
 check_scan = check_overlay or candidate == '1.5.1-beta.33'
@@ -77,7 +79,7 @@ check_schedule = check_regions or candidate == '1.5.1-beta.12'
 check_resident = check_schedule or candidate == '1.5.1-beta.11'
 check_reuse = check_resident or candidate == '1.5.1-beta.10'
 hashes = {baseline: previous_sha, candidate: sha256(args.installer.read_bytes()).hexdigest()}
-# Freeze the native libraries, shaders, data and notices from the tested beta.8.
+# Freeze the native libraries, shaders, data and notices for each tested backend.
 with ZipFile(args.installer) as archive:
     digest = sha256()
     names = sorted(name for name in archive.namelist() if name.startswith('vendor/spektrafilm/'))
@@ -85,7 +87,9 @@ with ZipFile(args.installer) as archive:
         digest.update(name.encode() + bytes(1))
         digest.update(sha256(archive.read(name)).digest())
     assert len(names) == 49
-    assert digest.hexdigest() == 'b67e4a17bb81b0863090878cdb788844834d98881197c187344767739f5d3d55'
+    expected = ('c6c9d97511f47764123df6bd70f080179ff1042c63795fedd2957ee79a7be6c3' if check_native
+                else 'b67e4a17bb81b0863090878cdb788844834d98881197c187344767739f5d3d55')
+    assert digest.hexdigest() == expected
 
 folder = Path(__file__).resolve().parents[1] / 'docs' / 'benchmarks'
 with (folder / f'{candidate}-pipeline.csv').open(newline='', encoding='utf-8') as data:
@@ -172,7 +176,8 @@ def check_original_read(row):
     assert 0 < decode < inf and 0 < start < end < inf
     assert int(row['reader_during_proxy']) == int(start <= decode < end)
     # Windows can overlap the first Fit and Reader starting with beta.37.
-    windows_control = row['platform'].startswith('Windows') and not (check_movement and row['version'] == candidate)
+    windows_control = (row['platform'].startswith('Windows') and not check_native
+                       and not (check_movement and row['version'] == candidate))
     if row['version'] == '1.5.1-beta.25' or windows_control:
         assert not row['reader_budget'] and not row['reader_plain_bytes']
         assert row['overlap_count'] == '0'
@@ -891,7 +896,7 @@ def check_precision(platform):
             limits = json.loads(reference[key])
             assert len(limits) == count and all(v <= upper for v, upper in zip(samples, limits)), (
                 platform, key, samples, limits)
-        if candidate == '1.5.1-beta.40' or (candidate == '1.5.1-beta.39' and key == 'grain_error'):
+        if check_native or candidate == '1.5.1-beta.40' or (candidate == '1.5.1-beta.39' and key == 'grain_error'):
             # Aligned Eterna grain and, since beta.40, grain-free detail must match every
             # sample exactly, including the previously nonzero Metal cases.
             assert all(v == 0 for v in samples), (platform, key, samples)
@@ -1034,6 +1039,13 @@ def check_painted_zoom(platform):
         assert row['exit'] == row['python_context_warnings'] == '0'
         assert (row['width'], row['height']) == ('6048', '4032')
         assert row['decode_count'] == row['submits'] == row['binds'] == '1'
+        if check_native and row['version'] == candidate:
+            assert row['native_metal_grain_dispatches'] == row['native_metal_final_dispatches'] == '13'
+            assert row['native_metal_slowest_pass'].startswith('spektrafilm_')
+            for key in ('command_ms', 'gpu_ms'):
+                peak = float(row['native_metal_max_' + key])
+                assert 0 < float(row['native_metal_max_grain_' + key]) <= peak
+                assert peak <= float(row['native_metal_' + key]) + .001
         check_limited_memory(row)
         for field in ('film_sha256', 'viewer_sha256'):
             assert re.fullmatch('[0-9a-f]{64}', row[field]) and row[field] == reference[field]
@@ -1246,7 +1258,12 @@ def check_retry_suite(platform, cases):
     if platform.startswith('macOS') or windows_pan:
         assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
                    if r['version'] == candidate)
-    if platform == 'Windows':
+    if check_native and windows_pan:
+        assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
+                   if r['version'] == baseline)
+        assert any(r['defer_start'] and float(r['defer_start']) < float(r['reader_bind_start'])
+                   for r in samples if r['version'] == candidate and '-idle-' in r['test'])
+    elif platform == 'Windows':
         assert not any(int(r['overlap_count']) or r['reader_budget'] or r['reader_plain_bytes']
                        for r in cases.values() if not windows_pan or r['version'] == baseline)
     print('PASS', platform, len(cases), 'installed processes, retry and 4 matched full six-card exports')

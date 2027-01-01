@@ -266,6 +266,9 @@ extern "C" int photo_film_render_portrait(PhotoFilmSession **slot, float *source
 extern "C" int photo_film_render_preview(PhotoFilmSession **slot, float *source, float *result,
                                         int width, int height, const PhotoFilmParameter *parameters,
                                         size_t count, double frame, char *error, size_t error_size) {
+#ifdef __APPLE__
+  photo_film::FullPreviewScope scope;
+#endif
   return render_session(true, slot, source, result, width, height, parameters, count, frame, error, error_size);
 }
 

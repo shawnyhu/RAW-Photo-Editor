@@ -11,6 +11,24 @@ namespace photo_film {
 // One synchronous call per thread. Expose the actual path to installed tests.
 inline thread_local int lastMemoryMode = 0;
 
+// Scope a full preview to this call, never to the shared renderer.
+// Keep detail crops and exports on their original dispatch paths.
+inline thread_local bool fullPreview = false;
+struct FullPreviewScope {
+  const bool previous = fullPreview;
+  FullPreviewScope() { fullPreview = true; }
+  ~FullPreviewScope() { fullPreview = previous; }
+};
+
+// Align both buffer offsets to 256 bytes even with odd image widths.
+// Keep the original threadgroup phase for all supported shapes.
+inline uint32_t grainRows(uint32_t width) {
+  constexpr uint32_t alignment = 64u;
+  constexpr uint32_t target = 2000000u;
+  return width && target / width >= alignment
+    ? target / width / alignment * alignment : alignment;
+}
+
 // Only the synchronous export of an already captured, masked portrait
 // may include compositor memory in the scratch decision. Never persist
 // this hint in a renderer shared by consecutive photographs.

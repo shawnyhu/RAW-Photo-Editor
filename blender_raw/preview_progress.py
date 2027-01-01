@@ -234,6 +234,20 @@ def _paint(context, label, elapsed, counts):
     _rectangles(rects)
 
 
+def _caption_key(context, stage, elapsed, split):
+    # The running strip lives in the header. Redrawing WINDOW for a
+    # seconds counter also asks Blender to present the entire photo.
+    # During a native scan show its actual target size instead. Only a
+    # node, size or coverage change should invalidate the photo caption.
+    if split and stage[0] == 'Film Simulation':
+        job = film_preview._job
+        if (job and job.scan and job.owner_scene == context.scene.session_uid
+                and not job.cancelled and not job.switch_requested and not job.retire_at):
+            width, height = job.scan.size
+            return stage, f'{width}×{height}'
+    return stage, f'{int(elapsed)} s'
+
+
 def _caption(context, label, elapsed, counts):
     region = context.region
     session = _sessions[_key(context.window, region)]
@@ -256,7 +270,11 @@ def _caption(context, label, elapsed, counts):
     _rectangles([(x, y, width, height, (.035, .042, .052, .88))])
     size = max(8, round(12 * scale))
     blf.size(0, size)
-    info = (f'{counts[0]}/{counts[1]}   ' if counts else '') + f'{int(elapsed)} s'
+    count = f'{counts[0]}/{counts[1]}' if counts else ''
+    info = (count + '   ' if count else '') + session.caption[1]
+    # Prioritize the node name in narrow editors.
+    if blf.dimensions(0, info)[0] + blf.dimensions(0, label)[0] > width - 3 * pad:
+        info = count
     available = width - 2 * pad - blf.dimensions(0, info)[0]
     gallery._label(label, x + pad, y + pad, size, (.98, .98, 1., 1.), width=available - pad)
     gallery._label(info, x + pad + available, y + pad, size, (.74, .83, .96, 1.))
@@ -281,7 +299,7 @@ def _draw_header():
         return
     stage = _stage(context, region)
     elapsed = now - session.started
-    if not stage or session.caption != (stage, int(elapsed)):
+    if not stage or session.caption != _caption_key(context, stage, elapsed, True):
         session.refresh_caption(region, now)
     if stage:
         _paint(context, stage[0], elapsed, stage[1])
@@ -312,7 +330,7 @@ def _draw():
         session.requested = session.sample = session.due = 0.
         session.interval = _INTERVAL
     session.caption_requested = 0.
-    session.caption = stage, int(elapsed)
+    session.caption = _caption_key(context, stage, elapsed, session.split)
     _caption(context, stage[0], elapsed, stage[1])
     if not session.split:
         session.painted(now)

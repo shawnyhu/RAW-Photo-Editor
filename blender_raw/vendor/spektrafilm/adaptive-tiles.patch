@@ -123,10 +123,11 @@
      dispatchDir(coreFrame.dirDescriptorSets[6], kDirOpRedevelop, 0u);
    }
 
-@@ -7559,6 +7627,20 @@
+@@ -7559,6 +7627,45 @@
      ? diffusionGroupSize : 1u;
    const uint64_t pixelsPerBuffer = physicalDeviceProperties.limits.maxStorageBufferRange /
      (4u * sizeof(float) * std::max(grainPlanes, diffusionPlanes));
++  uint32_t borderX = 0u, borderY = 0u;
 +  if (overlap && params.dirCouplersAmount > 0.0f && !params.halationEnabled &&
 +      !params.cameraDiffusionEnabled && !params.printDiffusionEnabled && !params.scannerEnabled &&
 +      !std::getenv("SPEKTRAFILM_VULKAN_TILE_WIDTH") && !std::getenv("SPEKTRAFILM_VULKAN_TILE_HEIGHT")) {
@@ -140,7 +141,62 @@
 +      centerTileWidth = wider;
 +      centerTileHeight = taller;
 +    }
++
++    // Balance the *working* areas. At the frame edges no outer halo is
++    // read, so each edge tile can own one more overlap of output. Keep
++    // the shader's 16-pixel grid and the original filter support intact.
++    auto ceilDiv = [](uint32_t n, uint32_t step) { return (n + step - 1u) / step; };
++    const uint32_t cols = ceilDiv(fullWidth, 1200u);
++    const uint32_t rows = ceilDiv(fullHeight, 1200u);
++    if (overlap == kVulkanSpatialEffectRadiusPx + kVulkanGrainSpatialRadiusPx &&
++        (cols < ceilDiv(fullWidth, centerTileWidth) || rows < ceilDiv(fullHeight, centerTileHeight))) {
++      const uint32_t bx = cols > 1 ? overlap : 0u;
++      const uint32_t by = rows > 1 ? overlap : 0u;
++      const uint32_t dx = (ceilDiv(fullWidth - 2u * bx, cols) + 15u) & ~15u;
++      const uint32_t dy = (ceilDiv(fullHeight - 2u * by, rows) + 15u) & ~15u;
++      const uint64_t balancedWork = static_cast<uint64_t>(std::min<uint32_t>(fullWidth, dx + 2u * bx)) *
++                                    std::min<uint32_t>(fullHeight, dy + 2u * by);
++      if (balancedWork <= pixelsPerBuffer && backend &&
++          tileHeadroom(physicalDevice, physicalDeviceProperties, backend->transientBudgetBytes,
++                       balancedWork, static_cast<uint64_t>(fullWidth) * fullHeight)) {
++        centerTileWidth = std::min<uint32_t>(fullWidth, dx);
++        centerTileHeight = std::min<uint32_t>(fullHeight, dy);
++        borderX = bx;
++        borderY = by;
++      }
++    }
 +  }
    const uint32_t workingWidthLimit = std::min<uint32_t>(fullWidth, centerTileWidth + 2u * overlap);
    const uint32_t workingHeightLimit = std::min<uint32_t>(fullHeight, centerTileHeight + 2u * overlap);
    if (static_cast<uint64_t>(workingWidthLimit) * workingHeightLimit > pixelsPerBuffer) {
+@@ -7584,9 +7691,9 @@
+     }
+   }
+   const uint32_t tileColumns =
+-    (static_cast<uint32_t>(fullWidth) + centerTileWidth - 1u) / centerTileWidth;
++    (static_cast<uint32_t>(fullWidth) - 2u * borderX + centerTileWidth - 1u) / centerTileWidth;
+   const uint32_t tileRows =
+-    (static_cast<uint32_t>(fullHeight) + centerTileHeight - 1u) / centerTileHeight;
++    (static_cast<uint32_t>(fullHeight) - 2u * borderY + centerTileHeight - 1u) / centerTileHeight;
+   const uint32_t plannedTileCount = tileColumns * tileRows;
+   const bool halationBoostMilestoneEnabled =
+     envFlagEnabledOrDefault("SPEKTRAFILM_VULKAN_HALATION_PASS", true) &&
+@@ -7670,10 +7777,14 @@
+   uint32_t tileIndex = 0u;
+   for (uint32_t tileY = 0u; tileY < tileRows; ++tileY) {
+     for (uint32_t tileX = 0u; tileX < tileColumns; ++tileX, ++tileIndex) {
+-      const int32_t centerX0 = window.x1 + static_cast<int32_t>(tileX * centerTileWidth);
+-      const int32_t centerY0 = window.y1 + static_cast<int32_t>(tileY * centerTileHeight);
+-      const int32_t centerX1 = std::min(window.x2, centerX0 + static_cast<int32_t>(centerTileWidth));
+-      const int32_t centerY1 = std::min(window.y2, centerY0 + static_cast<int32_t>(centerTileHeight));
++      const int32_t centerX0 = tileX == 0 ? window.x1 :
++        window.x1 + static_cast<int32_t>(borderX + tileX * centerTileWidth);
++      const int32_t centerY0 = tileY == 0 ? window.y1 :
++        window.y1 + static_cast<int32_t>(borderY + tileY * centerTileHeight);
++      const int32_t centerX1 = tileX + 1u == tileColumns ? window.x2 :
++        window.x1 + static_cast<int32_t>(borderX + (tileX + 1u) * centerTileWidth);
++      const int32_t centerY1 = tileY + 1u == tileRows ? window.y2 :
++        window.y1 + static_cast<int32_t>(borderY + (tileY + 1u) * centerTileHeight);
+       const int32_t centerWidth = centerX1 - centerX0;
+       const int32_t centerHeight = centerY1 - centerY0;
+       if (centerWidth <= 0 || centerHeight <= 0) {

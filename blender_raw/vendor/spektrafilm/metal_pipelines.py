@@ -104,6 +104,95 @@ def reuse_dir_scratch(body):
     return body
 
 
+def preview_grain_rows(body):
+    """Split the pointwise Production layer kernel, never the full-frame filters."""
+    start = body.index('    auto dispatch3DDepth =')
+    end = body.index('    auto dispatch3D =', start)
+    dispatch = body[start:end]
+    signature = 'uint64_t estimatedBytes = 0u) {'
+    if dispatch.count(signature) != 1 or dispatch.count('(height)') != 3:
+        raise ValueError('Unexpected Metal 3D dispatch layout')
+    dispatch = dispatch.replace('(height)', '(rows)').replace(signature, '''uint64_t estimatedBytes = 0u,
+                               uint32_t rowCount = 0u) {
+      const uint32_t rows = rowCount ? rowCount : static_cast<uint32_t>(height);''')
+    body = body[:start] + dispatch + body[end:]
+
+    kernel = '    auto encodeProductionGrainLayersFromDensity = [&](id<MTLBuffer> densityBuffer) {'
+    submit = 'splitCommandMs += passMs;'
+    if body.count(kernel) != 1 or body.count(submit) != 3:
+        raise ValueError('Unexpected Production grain or split command layout')
+    body = body.replace(kernel, kernel + '''
+      // This dispatch reads only its own density and writes the same pixel
+      // in each full-frame plane. Keep dims (the plane stride), lens pitch
+      // and original constants. Only the grid, buffer bases and absolute
+      // seed origin change. All spatial filters still run on the full image.
+      if (photo_film::fullPreview && reuseDir && useSplitPassTiming &&
+          pixels > 16000000u && !source.frameWidth && !source.frameHeight) {
+        static_assert(sizeof(KernelParams) <= 4096, "Metal inline constant limit");
+        const uint32_t step = photo_film::grainRows(dims[0]);
+        auto pipeline = impl_->productionGrainLayersFromDensityPipeline;
+        for (uint32_t top = 0; top < dims[1] && !encodeFailed; top += step) {
+          const uint32_t rows = std::min(step, dims[1] - top);
+          const NSUInteger offset = static_cast<NSUInteger>(top) * dims[0] * sizeof(float);
+          KernelParams chunk = kernelParams;
+          chunk.frameY += top;
+          [encoder setComputePipelineState:pipeline];
+          [encoder setBuffer:densityBuffer offset:(4u * offset) atIndex:0];
+          [encoder setBuffer:grainLayerBufferA offset:offset atIndex:1];
+          [encoder setBytes:&chunk length:sizeof(chunk) atIndex:2];
+          [encoder setBytes:dims length:sizeof(dims) atIndex:3];
+          [encoder setBuffer:curveInfoBuffer offset:0 atIndex:4];
+          [encoder setBuffer:densityCurvesBuffer offset:0 atIndex:5];
+          [encoder setBuffer:spectralInfoBuffer offset:0 atIndex:6];
+          [encoder setBuffer:paperScanDensityDataBuffer offset:0 atIndex:7];
+          dispatch3DDepth(pipeline, grainPlanes, 0u, rows);
+        }
+        return;
+      }''')
+    # The split submit sites cover both compute and MPS. Report GPU time
+    # separately, as a zero timestamp is not the same as the CPU wait.
+    return re.sub(r'^( +)splitCommandMs \+= passMs;', r'''\g<0>
+\1photo_film::dispatchStats.add(impl_->diagnostics.passes[passIndex].name, passMs, passGpuMs);''',
+                  body, flags=re.MULTILINE)
+
+
+def preview_final_rows(body):
+    """Submit the pointwise final print or scan pass in complete rows."""
+    kernel = '    auto encodeFinalFromFilmDensity ='
+    first = '      [encoder setComputePipelineState:impl_->finalFromFilmDensityPipeline];'
+    submit = '      dispatch2D(impl_->finalFromFilmDensityPipeline);'
+    if any(body.count(k) != 1 for k in (kernel, first, submit)):
+        raise ValueError('Unexpected Metal final density kernel')
+    start = body.index(first, body.index(kernel))
+    stop = body.index(submit, start)
+    bindings = body[start:stop]
+    # Only the two float4 image buffers are per-pixel. Keep all 29
+    # remaining bindings, including the original full-frame dimensions.
+    if (bindings.count('atIndex:') != 31 or 'filmDensityBuffer offset:0 atIndex:0];' not in bindings
+            or 'dstBuffer : scannerRgbBufferA) offset:0 atIndex:1];' not in bindings):
+        raise ValueError('Unexpected Metal final density bindings')
+    bindings = bindings.replace('offset:0 atIndex:0]', 'offset:offset atIndex:0]').replace(
+        'offset:0 atIndex:1]', 'offset:offset atIndex:1]')
+    bind = ''.join('  ' + line for line in bindings.splitlines(keepends=True))
+    # The original scanner post-process must see all finished rows exactly once.
+    return body[:start] + '''      auto bindFinalDensity = [&](NSUInteger offset) {
+''' + bind + '''      };
+      if (photo_film::fullPreview && protect && useSplitPassTiming &&
+          pixels > 16000000u && !source.frameWidth && !source.frameHeight) {
+        const uint32_t step = photo_film::grainRows(dims[0]);
+        for (uint32_t top = 0; top < dims[1] && !encodeFailed; top += step) {
+          // The kernel uses gid only for the local flat index. Both
+          // image bases advance identically, without resampling or halos.
+          bindFinalDensity(static_cast<NSUInteger>(top) * dims[0] * 4u * sizeof(float));
+          dispatch2DSize(impl_->finalFromFilmDensityPipeline, dims[0], std::min(step, dims[1] - top));
+        }
+        if (encodeFailed) return;
+      } else {
+        bindFinalDensity(0);
+        dispatch2D(impl_->finalFromFilmDensityPipeline);
+      }''' + body[stop + len(submit):]
+
+
 def memory_guard(source, body):
     """Scope Metal residency limits to one synchronous render under the render mutex."""
     member = '  bool preferPrivateScratch = true;'
@@ -123,7 +212,8 @@ def memory_guard(source, body):
               error.code == MTLCommandBufferErrorOutOfMemory) exhausted = true;''')
     # A failed split dispatch must not leave a closed encoder bound.
     body = body.replace(split, split.replace('      [commandBuffer', '      encoder = nil;\n      [commandBuffer'))
-    body = reuse_dir_scratch(body)
+    body = preview_grain_rows(reuse_dir_scratch(body))
+    body = preview_final_rows(body)
     body = '''
     // The MPS cache indexes rounded sigma but constructs a blur from its
     // exact value. Never inherit a different frame size's approximation.
@@ -139,6 +229,7 @@ def memory_guard(source, body):
     const uint64_t footprint = portrait && budget ? photo_film::processFootprint() : 0;
     return impl_->memoryPolicy.run(pixels, budget, external, impl_->preferPrivateScratch,
       impl_->lastError, [&](bool protect, bool &exhausted) -> bool {
+      photo_film::dispatchStats = {};
       photo_film::scratchSaved = 0;
       photo_film::scratchAllocated = 0;''' + body + '''
       }, [&]() { impl_->releaseTransientResources(); }, footprint);'''
@@ -191,12 +282,39 @@ def transform(source):
         raise ValueError("Unexpected Metal pipeline references")
     prefix, body = memory_guard(source[:start], body)
     body = re.sub(r'impl_->(\w+Pipeline)\b', r'impl_->get_\1()', body)
-    return '''#include <stdexcept>
+    return '''#include <cstdio>
+#include <stdexcept>
 #include "metal_memory.hpp"
 namespace photo_film {
+  struct DispatchStats {
+    double maxCommand = 0, maxGpu = 0, maxGrainCommand = 0, maxGrainGpu = 0;
+    int grainDispatches = 0, finalDispatches = 0;
+    char slowest[128] = {};
+    void add(const std::string &name, double ms, double gpu) {
+      if (ms > maxCommand) {
+        maxCommand = ms;
+        std::snprintf(slowest, sizeof(slowest), "%s", name.c_str());
+      }
+      if (gpu > maxGpu) maxGpu = gpu;
+      if (name == "spektrafilm_final_from_film_density") ++finalDispatches;
+      if (name == "spektrafilm_production_grain_layers_from_density") {
+        ++grainDispatches;
+        if (ms > maxGrainCommand) maxGrainCommand = ms;
+        if (gpu > maxGrainGpu) maxGrainGpu = gpu;
+      }
+    }
+  };
+  static thread_local DispatchStats dispatchStats;
   static thread_local uint64_t scratchSaved = 0, scratchAllocated = 0;
   static thread_local double commandMs = 0, gpuMs = 0, setupMs = 0;
 }
+extern "C" int photo_film_last_final_dispatches() { return photo_film::dispatchStats.finalDispatches; }
+extern "C" int photo_film_last_grain_dispatches() { return photo_film::dispatchStats.grainDispatches; }
+extern "C" const char *photo_film_last_slowest_pass() { return photo_film::dispatchStats.slowest; }
+extern "C" double photo_film_last_max_command_ms() { return photo_film::dispatchStats.maxCommand; }
+extern "C" double photo_film_last_max_gpu_ms() { return photo_film::dispatchStats.maxGpu; }
+extern "C" double photo_film_last_max_grain_command_ms() { return photo_film::dispatchStats.maxGrainCommand; }
+extern "C" double photo_film_last_max_grain_gpu_ms() { return photo_film::dispatchStats.maxGrainGpu; }
 extern "C" double photo_film_last_command_ms() { return photo_film::commandMs; }
 extern "C" double photo_film_last_gpu_ms() { return photo_film::gpuMs; }
 extern "C" double photo_film_last_setup_ms() { return photo_film::setupMs; }

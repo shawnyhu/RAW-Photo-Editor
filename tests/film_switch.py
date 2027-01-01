@@ -140,6 +140,37 @@ def deferred_scheduler():
     print('PASS deferred Fit gesture, export, roundtrip, edit, size, file and worker failure')
 
 
+def software_deferred_edit():
+    """Never let an obsolete software scan block the next adjustment."""
+    for state in ('queued', 'running', 'writing'):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            key = (3, 'film')
+            process = Mock()
+            process.poll.return_value = None
+            if state != 'queued':
+                assert session.claim_native(path)
+            if state == 'writing':
+                (path / 'native-finished').touch()
+            pending = Obj(deselected=lambda: False, invalidated=lambda: True)
+            job = preview.PreviewJob(key, process, None, Obj(name=folder, cleanup=Mock()),
+                                     ('fit', True), interactive=True, owner_scene=1,
+                                     deferred=pending, scan=Obj(key=('software', True, 0)))
+            with (patch.multiple(preview, _session=Obj(process=process, last=1.),
+                                 _seen={key: ('edit', True)}, _pending={key: 4.}),
+                  patch.object(preview.jobs, 'export_running', return_value=False)):
+                assert preview._poll_job(job, {}, 2.) is job
+                assert preview._pending[key] == 4.
+                if state == 'running':
+                    assert job.cancelled and not job.retire_at
+                    process.kill.assert_called_once()
+                else:
+                    assert job.retire_at and not job.cancelled
+                    process.kill.assert_not_called()
+                    assert (path / 'discard-output').exists() == (state == 'writing')
+    print('PASS obsolete software scan yields to new edits before, during and after the device call')
+
+
 def output_scheduler():
     """The device can return just before the key event or just before the kill."""
     old, new = Obj(session_uid=1), Obj(session_uid=2)
@@ -313,6 +344,7 @@ def real_worker(folder, image):
 
 scheduler()
 deferred_scheduler()
+software_deferred_edit()
 output_scheduler()
 with TemporaryDirectory() as tmp:
     root = Path(tmp)

@@ -450,7 +450,7 @@ def resolution_changed(scene):
         bpy.app.timers.register(_tick, first_interval=0., persistent=True)
 
 
-def _warm_fit(scene, views, size, *, painted=False):
+def _warm_fit(scene, views, size, *, painted=False, deferred_jpeg=False):
     """Check the renderer, full-frame budget and viewport before early submission."""
     from . import viewport_tile
     if (bpy.app.background or busy() or interacting() or jobs.export_running() or preview_guard.busy()
@@ -477,11 +477,11 @@ def _warm_fit(scene, views, size, *, painted=False):
                 or not _session_headroom(scene, size)):
             return False
         if sys.platform == 'win32':
-            # Software Vulkan competes with the compositor for CPU time.
-            # Under load the first input event can arrive after the device
-            # call has begun, forcing a costly cold restart on navigation.
+            # A verified JPEG can go directly from disk to the warm
+            # worker. The Reader stays at Fit until the scan is ready,
+            # so there is no full-size composite competing for CPU here.
             device = spektrafilm_engine.backend_info().vulkan_device
-            if not device or film_node._software_vulkan(device):
+            if not device or (film_node._software_vulkan(device) and not deferred_jpeg):
                 return False
     except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
         return False
@@ -491,8 +491,9 @@ def _warm_fit(scene, views, size, *, painted=False):
 def defer_native_fit(scene, film, detail, token, *, painted=False):
     """Scan an immutable full decode without dirtying the visible Fit graph."""
     global _job
-    from . import adaptive_preview
-    if not _warm_fit(scene, (detail.view,), detail.size, painted=painted):
+    from . import adaptive_preview, raster
+    jpeg = sys.platform == 'win32' and token[1].suffix.lower() in raster.JPEG_EXTENSIONS
+    if not _warm_fit(scene, (detail.view,), detail.size, painted=painted, deferred_jpeg=jpeg):
         return False
     key = detail.key
     if _seen.get(key) != detail.signature[0]:
@@ -1105,7 +1106,7 @@ def _complete(job, active):
             signature = adaptive_preview.publish_native(job, scene, node)
             if not signature:
                 return
-            if sys.platform == 'darwin':
+            if sys.platform in {'darwin', 'win32'}:
                 photo = adaptive_preview._visible()
                 if photo and photo.scene == scene:
                     scan_reader = photo.image
@@ -1316,10 +1317,18 @@ def _poll_job(job, active, now):
             # Same photo, different edit. Skip the obsolete scan or its
             # output when possible, retaining the warm hardware renderer.
             try:
-                if not film_session.claim_native(job.done.parent):
-                    film_session.discard_output(job.done.parent)
+                skipped = (film_session.claim_native(job.done.parent)
+                           or film_session.discard_output(job.done.parent))
             except OSError:
-                pass
+                skipped = False
+            if job.scan and job.scan.key[0] == 'software':
+                # A software device call can take tens of seconds.
+                # Keep the warm session only if the worker can skip
+                # the obsolete frame before or after the device call.
+                if skipped:
+                    job.retire_at = now + .65
+                elif not job.done.is_file():
+                    job.cancel()
         elif (job.interactive and not job.draft and job.key in _quick
               and job.signature != _seen[job.key] and not job.done.is_file()):
             # The isolated renderer cannot accept another recipe until the

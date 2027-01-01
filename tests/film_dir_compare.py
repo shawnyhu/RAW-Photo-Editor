@@ -23,12 +23,17 @@ def render(engine):
     with engine.preview_session():
         # Uneven block sizes, strong edges near both the previous and new
         # internal boundaries, and different vertical support for each tail.
-        for width, height, grain, tail in ((1621, 1301, True, 200.), (887, 1291, False, 0.)):
+        for width, height, grain, tail in ((1621, 1301, True, 200.), (887, 1291, False, 0.),
+                                            (2385, 1153, True, 160.)):
             rgba = np.random.default_rng(821).random((height, width, 4), dtype=np.float32)
             rgba[:, 510:514, :3] = .0001
             rgba[:, 830:834, :3] = 2.
             rgba[638:642, :, :3] = .0001
             rgba[654:658, :, :3] = 2.
+            if width == 2385:
+                # The edge-balanced centres meet at x=1200.
+                rgba[:, 1198:1202, :3] = 2.
+                rgba[590:594, :, :3] = .0001
             rgba[..., 3] = 1.
             start = perf_counter()
             result = engine.render_rgba(
@@ -56,7 +61,7 @@ def compare(blender):
         if run.returncode or 'Python context internal state bug' in log:
             raise RuntimeError(log[-3000:])
         rows = [s for s in log.splitlines() if s.startswith('DIR_FRAME ')]
-        assert len(rows) == 2, log[-3000:]
+        assert len(rows) == 3, log[-3000:]
         for row in rows:
             print('DIR_COMPARE', label, row, flush=True)
         frames = [s.split()[1:4] for s in rows]

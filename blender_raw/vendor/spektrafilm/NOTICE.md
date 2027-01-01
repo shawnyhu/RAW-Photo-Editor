@@ -1,5 +1,19 @@
 # Spektrafilm renderer for RAW Photo Editor
 
+On 2027-01-01 RAW Photo Editor revised the Windows Vulkan host in
+`adaptive-tiles.patch`. Edge tiles use the working space freed by clipping
+the outer filter margin to the image. The planner keeps the original
+neighbourhood, absolute coordinates, device and memory checks and explicit
+tile overrides. No shader or profile changes. Rebuild with `build_windows.py`.
+
+On 2027-01-01 RAW Photo Editor changed the Metal host for memory-protected
+full-size previews. The direct DIR Production particle pass and the final
+pointwise print or scan pass now submit groups of rows using the original
+full-frame buffers and absolute film coordinates. Spatial filters still run
+on the full image. The bridge exposes command timings and dispatch counts.
+The corresponding sources are `photo_bridge.mm`, `metal_memory.hpp` and
+`metal_pipelines.py`. Rebuild with `build_macos.py`. No shader changes.
+
 On 2026-12-29 RAW Photo Editor changed the Windows Vulkan host. Apply
 `pipeline-cache.patch` and then `adaptive-tiles.patch` after `grain-support.patch`.
 The renderer may reuse a device-specific Vulkan pipeline cache in worker

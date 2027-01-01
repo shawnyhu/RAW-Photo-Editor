@@ -243,6 +243,8 @@ def verify_lite(package):
         if name.endswith(".dylib"):
             assert b"RPE_PLANAR_PRODUCTION_V1" in package.read(root + "SpektraFilm.metal")
             assert b"photo_film_last_command_ms\0" in library, "Rebuild the Metal grain library"
+            assert b"photo_film_last_final_dispatches\0" in library, "Rebuild the Metal print pass"
+            assert b"photo_film_last_grain_dispatches\0" in library, "Rebuild the Metal preview library"
             assert b"photo_film_last_memory_mode\0" in library, "Rebuild the Metal memory guard"
             assert b"photo_film_render_portrait\0" in library, "Rebuild the portrait memory guard"
         for symbol in ("photo_film_probe", "photo_film_render_parameters",

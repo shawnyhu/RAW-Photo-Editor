@@ -39,6 +39,9 @@ timer intervals, viewport operations, test pixel reads and full-frame checks.
 With --six-stages or --learn-scan, add --trace-passive to delay pixel checks
 until after the timer stops. The six-stage probe uses the matching POST_PIXEL
 draw and View2D framing in place of querying the Viewer's buffer dimensions.
+Add --trace-stalls to a passive trace to compare main-thread CPU time with
+an external observer. On Mac this samples the native stack after a long gap.
+Use only in a separate diagnostic run, outside the latency comparisons.
 Use --native-large with --six-stages --trace-passive --trace-gaps --trace-draw
 for a 6048×4032 JPEG and the full-size Reader cache loading times.
 Add --large-zoom to request actual pixels as soon as Fit is visible.
@@ -68,6 +71,7 @@ Use --six-stages for just the initial Fit and native result. Repeat in fresh
 processes with --six-stages --omit-grain and --six-stages --omit-film to
 isolate grain and Film costs while leaving Auto Level active.
 Use --edit-look to switch stocks while the first full Film pass is in flight.
+When the Reader still holds Fit, require the new stock at Fit before native.
 Use --auto-takeover to zoom during the idle full decode. This holds one poll
 for deterministic input, so do not use that pass for timings.
 Use --auto-switch to change images while the automatic full read is pending.
@@ -113,6 +117,10 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
+trace_stalls = '--trace-stalls' in args
+if trace_stalls:
+    args.remove('--trace-stalls')
+    assert '--trace-passive' in args and '--trace-gaps' in args
 measure_pan = '--measure-pan' in args
 if measure_pan:
     args.remove('--measure-pan')
@@ -1311,6 +1319,12 @@ def change_look(photo, area, region, look):
                 and not preview_guard.busy()):
             break
         assert monotonic() < deadline, ('Full scan did not start', film.status)
+    deferred = deferred_native(old, photo, key)
+    if deferred:
+        fit_size = reader_size(photo.image)
+        fit_key = photo.decode_key
+        previous = film_preview._result_image(film)['photo_editor_decode_cache']
+        assert max(fit_size) < WIDTH and film.film != 'kodak_portra_400'
     look.clear()
     look.update(label='stock', start=monotonic())
     film.film = 'kodak_portra_400'
@@ -1322,21 +1336,35 @@ def change_look(photo, area, region, look):
             continue
         assert film_preview.preview_status(film)[0] != 'ERROR', film.status
         viewer = area.spaces.active.image
-        if tuple(viewer.size) != (WIDTH, HEIGHT):
+        size = tuple(viewer.size)
+        if deferred and size == fit_size and photo.decode_key == fit_key and 'fit' not in look:
+            # observe_look checks the current Film signature, completed
+            # composite, framing and pixels. An old, held Fit cannot count.
+            scan = film_preview._result_image(film)
+            if (scan and scan.get('photo_editor_decode_cache') not in (None, previous)
+                    and film.film == 'kodak_portra_400' and reader_size(photo.image) == size):
+                observe_look(look, region, photo, viewer, size)
+        if size != (WIDTH, HEIGHT):
             continue
         observe_look(look, region, photo, viewer, (WIDTH, HEIGHT))
         if 'native' in look:
             break
     assert 'native' in look, look
+    if deferred:
+        # A native frame can also satisfy 'fit' in observe_look. Require
+        # an earlier, independently verified frame on the original Reader.
+        assert 0. < look['fit'] < look['native'], look
     if hasattr(film_preview, '_quick'):
         if film_node._software_vulkan(spektrafilm_engine.backend_info().vulkan_device):
-            assert 0. < look.get('draft', 0.) < look['native'], look
+            if not deferred:
+                assert 0. < look.get('draft', 0.) < look['native'], look
         else:
             assert not old.cancelled and 'draft' not in look, look
     scan = film_preview._result_image(film)
     assert film_preview._DRAFT not in scan and scan.get('photo_editor_decode_cache')
     assert film.film == 'kodak_portra_400' and film.grain
-    print('LOOK_EDIT', 'cancelled', old.cancelled, 'feedback', round(look.get('draft', look['native']), 3),
+    feedback = look['fit'] if deferred else look.get('draft', look['native'])
+    print('LOOK_EDIT', 'cancelled', old.cancelled, 'feedback', round(feedback, 3),
           'final', round(look['native'], 3), flush=True)
     print('PASS changing Film while native detail is in flight', flush=True)
 
@@ -2801,6 +2829,8 @@ def trace_report():
 
 def heartbeat():
     beats.append(monotonic())
+    if trace_stalls:
+        monitor.pulse(beats[-1])
     if trace_gaps or intermediate is not None:
         busy = bpy.app.is_job_running('COMPOSITE')
         if trace_gaps:
@@ -2831,6 +2861,8 @@ def tick():
                 gaps = np.diff(beats) * 1000
                 print('HEARTBEAT', args[1:], len(gaps), f'p95_ms={np.percentile(gaps, 95):.1f}',
                       f'max_ms={max(gaps):.1f}', f'over_500ms={sum(gaps > 500)}', flush=True)
+        if trace_stalls:
+            monitor.finish(beats, trace_states)
         if passed and trace_passive:
             assert not any(kind in {'probe_read', 'probe_digest'} for _, _, kind in trace_spans)
             frame_digests(*returned_frame, event='PERF_PASSIVE_FRAME')
@@ -2860,6 +2892,9 @@ if '--charts' in args:
     print('Saved comparison photos to', marker, flush=True)
 else:
     scratch = TemporaryDirectory(prefix='photo-preview-ui-')
+    if trace_stalls:
+        import runpy
+        monitor = runpy.run_path(str(Path(__file__).with_name('trace_stalls.py')))['Monitor'](Path(scratch.name))
     if trace:
         trace_worker()
     steps = check(Path(scratch.name))
