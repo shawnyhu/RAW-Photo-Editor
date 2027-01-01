@@ -125,5 +125,17 @@ if __name__ == '__main__':
     if find_spec('bpy') is not None:
         import bpy
         if not bpy.app.background:
-            check_gpu(image)
-            bpy.ops.wm.quit_blender()
+            # On Windows a quit request issued by the startup script can
+            # precede window-manager initialization and leave Blender running.
+            # Perform both the comparison and teardown from the main loop.
+            def window_check():
+                try:
+                    check_gpu(image)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                finally:
+                    bpy.ops.wm.quit_blender()
+                return None
+
+            bpy.app.timers.register(window_check, first_interval=.3)
