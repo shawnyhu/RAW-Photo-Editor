@@ -118,7 +118,7 @@ def native_fit_submission():
           patch.multiple(film, bpy=ui, _session=session, _job=None, _mask_job=None,
                          _pending={}, _dragging=set(), _resized={scene.session_uid}),
           patch.object(film, 'time', Obj(monotonic=lambda: 100.)),
-          patch.object(film, '_session_headroom', return_value=True),
+          patch.object(resolution.focus_memory, 'available', return_value=8 << 30) as memory,
           patch.object(film.jobs, 'export_running', return_value=False),
           patch.object(film.preview_guard, 'busy', return_value=False),
           patch.object(tile, 'active', return_value=False),
@@ -128,7 +128,8 @@ def native_fit_submission():
         film.start_native_fit(scene, (view,))
         tick.assert_called_once_with()
         tick.reset_mock()
-        for adapter in ('llvmpipe (LLVM 20)', 'Microsoft Basic Render Driver', 'lavapipe', 'SwiftShader', ''):
+        software = ('llvmpipe (LLVM 20)', 'Microsoft Basic Render Driver', 'lavapipe', 'SwiftShader', '')
+        for adapter in software:
             with patch.object(device, 'vulkan_device', adapter):
                 film.start_native_fit(scene, (view,))
             tick.assert_not_called()
@@ -143,7 +144,7 @@ def native_fit_submission():
                 (scene, 'compositor_effects', cards[:-1]), (render, 'resolution_x', 800),
                 (render, 'resolution_x', 5001), (film, '_session', None), (session, 'rendered', False),
                 (process, 'poll', lambda: 0), (session, 'last', 0.),
-                (film, '_session_headroom', lambda scene: False), (film, '_job', Obj(draft=False)),
+                (film, '_session_headroom', lambda scene, size=None: False), (film, '_job', Obj(draft=False)),
                 (film, '_mask_job', object()), (film, '_pending', {'film': 101.}),
                 (film, '_dragging', {'film'}), (film.jobs, 'export_running', lambda: True),
                 (film.preview_guard, 'busy', lambda: True), (tile, 'active', lambda: True),
@@ -152,6 +153,38 @@ def native_fit_submission():
             with patch.object(owner, name, blocked):
                 film.start_native_fit(scene, (view,))
                 assert not tick.called, (name, blocked)
+        # A deferred scan still has the proxy bound. Apply area and memory
+        # limits to the incoming Reader, before any live graph is changed.
+        detail = Obj(view=view, size=(3600, 2400))
+        with (patch.multiple(render, resolution_x=1024, resolution_y=683),
+              patch.object(tile, 'fit_ready', side_effect=AssertionError('Fit not yet published'))):
+            def accepted(size=detail.size):
+                return film._warm_fit(scene, (view,), size)
+
+            def rejected():
+                assert not accepted()
+                with patch.object(film, '_warm_fit', wraps=film._warm_fit) as gate:
+                    assert film.defer_native_fit(scene, object(), detail, object()) is False
+                    gate.assert_called_once_with(scene, (view,), detail.size)
+
+            assert accepted() and accepted((2000, 1000)) and accepted((4000, 3000))
+            assert not accepted((1999, 1000)) and not accepted((4001, 3000))
+            for adapter in (*software, None):
+                with patch.object(device, 'vulkan_device', adapter):
+                    rejected()
+            with patch.object(film.sys, 'platform', 'darwin'), patch.object(device, 'vulkan_device', ''):
+                assert accepted()
+            with patch.object(film, '_pending', {'film': 101.}):
+                rejected()
+            with patch.object(film, '_job', Obj(draft=False)):
+                rejected()
+            memory.return_value = 1100 << 20
+            assert film._session_headroom(scene)  # Proxy alone would still fit.
+            rejected()
+            memory.return_value = 8 << 30
+            assert accepted()
+            tick.assert_not_called()
+        print('PASS deferred Fit uses native dimensions, available memory and warm hardware only')
         assert film._resized == {scene.session_uid}
         assert film._session is session
         pending = Obj(owner_scene=scene.session_uid, scan=object(), early_fit=False)

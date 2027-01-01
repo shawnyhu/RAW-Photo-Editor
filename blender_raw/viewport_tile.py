@@ -126,6 +126,7 @@ class _Detail:
     warm_pan: bool = False
     awaiting_draw: object = None
     staged: tuple = ()
+    prebind: tuple = ()
     first_paint: float = 0.
     pan_paint: float = 0.
     late_files: tuple = ()
@@ -460,45 +461,52 @@ def stage(photo, views, requests):
     """
     if (_detail or len(views) != 1 or not views[0].detail_visible or len(requests) != 2 or photo.packed):
         return False
-    from . import catalog
     try:
-        (_, reader), (developer, developed) = requests
-        # Use the exact full decode. The LibRaw Reader and default Developer
-        # share its WB and calibration. Apple RAW, custom profiles, LUTs and
-        # split developments continue to bind before evaluating any detail.
-        settings = reader['settings']
-        if settings.get('camera_input') == 'AUTO':
-            if (sys.platform not in {'darwin', 'win32'} or settings.get('white_balance') != 'CAMERA'
-                    or settings.get('look') != 'NONE'):
-                return False
-        elif sys.platform != 'darwin' or settings.get('camera_input') != 'IMAGE':
+        early = full_source(photo, views, requests)
+        if not early:
             return False
-        if (not developer or developer.auto_exposure != 'AS_SHOT' or developer.photo_uid != photo.uid
-                or developer.error or developer.get('recipe_dirty')
-                or settings != developed['settings'] or reader['key'] != developed['key']
-                or settings.get('preview') or settings.get('preview_limit') or settings.get('preview_percent')
-                or photo.decode_key != catalog.request(photo, 'preview')['key']
-                or photo.decode_key != catalog.request(photo, 'preview', developer)['key']):
-            return False
-        from contextlib import closing
-        import OpenImageIO as oiio
-        path = Path(reader['output']).resolve()
-        if path.stem != reader['key'] or path != Path(developed['output']).resolve():
-            return False
-        source = Path(reader['source'])
-        token = (photo.image.session_uid, source, _file_id(source), _file_id(path))
-        with closing(oiio.ImageInput.open(str(path))) as header:
-            spec = header.spec()
-            size = spec.width, spec.height
-        from . import adaptive_preview
-        if max(size) != adaptive_preview.source_edge(photo) or not preview_view._same_aspect(views[0].size, size):
-            return False
-        _request(photo.scene, views, (str(path), size, token))
-        return bool(_detail)
+        return bool(_request(photo.scene, views, early) or _detail)
     except Exception as exc:
         clear()
         print('Photo detail staging unavailable:', exc)
         return False
+
+
+def full_source(photo, views, requests):
+    """Verify a single camera calibration and source/EXR file identities."""
+    from . import catalog
+    (_, reader), (developer, developed) = requests
+    # Use the exact full decode. The LibRaw Reader and default Developer
+    # share its WB and calibration. Apple RAW, custom profiles, LUTs and
+    # split developments continue to bind before evaluating any detail.
+    settings = reader['settings']
+    if settings.get('camera_input') == 'AUTO':
+        if (sys.platform not in {'darwin', 'win32'} or settings.get('white_balance') != 'CAMERA'
+                or settings.get('look') != 'NONE'):
+            return None
+    elif sys.platform != 'darwin' or settings.get('camera_input') != 'IMAGE':
+        return None
+    if (not developer or developer.auto_exposure != 'AS_SHOT' or developer.photo_uid != photo.uid
+            or developer.error or developer.get('recipe_dirty')
+            or settings != developed['settings'] or reader['key'] != developed['key']
+            or settings.get('preview') or settings.get('preview_limit') or settings.get('preview_percent')
+            or photo.decode_key != catalog.request(photo, 'preview')['key']
+            or photo.decode_key != catalog.request(photo, 'preview', developer)['key']):
+        return None
+    from contextlib import closing
+    import OpenImageIO as oiio
+    path = Path(reader['output']).resolve()
+    if path.stem != reader['key'] or path != Path(developed['output']).resolve():
+        return None
+    source = Path(reader['source'])
+    token = (photo.image.session_uid, source, _file_id(source), _file_id(path))
+    with closing(oiio.ImageInput.open(str(path))) as header:
+        spec = header.spec()
+        size = spec.width, spec.height
+    from . import adaptive_preview
+    if max(size) != adaptive_preview.source_edge(photo) or not preview_view._same_aspect(views[0].size, size):
+        return None
+    return str(path), size, token
 
 
 def staged():
@@ -582,7 +590,7 @@ def _request(scene, views, early=None):
         # Keep just the immutable inputs for a possible zoom *after*
         # automatic full refinement starts. No extra worker at Fit.
         previous = film_preview._seen.get(key)
-        if (early or staged() or len(views) != 1 or size[0] * size[1] > 24_000_000
+        if (staged() or len(views) != 1 or size[0] * size[1] > 24_000_000
                 or not previous or not previous[1] or last.is_dirty
                 or film.get(film_preview._stamp_key(film)) != previous[0] + ':' + last['photo_editor_decode_cache']):
             return
@@ -610,9 +618,14 @@ def _request(scene, views, early=None):
         return
     if scale < .96:
         files = tuple(_file_id(Path(inputs[name])) for name in ('source', 'previous'))
-        _at_fit = _Detail(key, view, stamp, size, recipe, inputs, time.monotonic(),
-                          preview_guard.detail_revision, late_files=files, controls=controls)
-        return
+        detail = _Detail(key, view, stamp, size, recipe, inputs, time.monotonic(),
+                         preview_guard.detail_revision, late_files=files, controls=controls)
+        if early:
+            if not film_preview.defer_native_fit(scene, film, detail, token):
+                return False
+            detail.prebind = token
+        _at_fit = detail
+        return bool(early)
     if staged():
         # Only the Reader identity is expected to change. Recheck the real
         # bound path and all rendering inputs before retaining any textures.
@@ -663,8 +676,9 @@ def _current(scene, detail=None):
     film, image, exposure, levels = stack
     last = film_preview._result_image(film)
     signature, missing = film_preview._signature(film, scene)
-    if detail.staged:
-        uid, source, identity, exr = detail.staged
+    origin = detail.staged or detail.prebind
+    if origin:
+        uid, source, identity, exr = origin
         if (uid != image.session_uid or _file_id(source) != identity
                 or _file_id(Path(detail.inputs['source'])) != exr):
             return False
@@ -673,7 +687,7 @@ def _current(scene, detail=None):
         return False
     return (not missing and last and exposure == detail.inputs['exposure'] and film_preview._key(film) == detail.key
             and (signature, levels, last.session_uid) == detail.signature
-            and tuple(image.size) == (detail.view.size if detail.staged else detail.size))
+            and tuple(image.size) == (detail.view.size if origin else detail.size))
 
 
 def _offer_region(detail, job, box):
@@ -713,6 +727,31 @@ def _update_region(detail, now):
     if box and not _covers(detail.pending.box, box):
         from . import film_preview
         _offer_region(detail, film_preview._job, box)
+
+
+def discard_deferred(pending):
+    """Drop only the overlay belonging to this deferred request."""
+    if any(item and item.prebind is pending.token for item in (_detail, _at_fit)):
+        clear()
+
+
+def commit_deferred(job, scene, signature):
+    """Transfer a matching crop to the now verified full-size Reader."""
+    global _at_fit
+    pending = job.deferred
+    _at_fit = None
+    detail = _detail
+    if not detail:
+        return
+    if (detail.prebind is not pending.token or detail.key != job.key
+            or detail.signature[0] != job.signature or detail.size != pending.size
+            or detail.region_folder != job.done.parent or detail.revision != preview_guard.detail_revision):
+        clear()
+        return
+    detail.prebind = ()
+    detail.signature = (signature, *detail.signature[1:])
+    detail.controls = _controls(scene)
+    detail.focus_revision = preview_guard.focus_revision
 
 
 def finish_region(job, scene=None, image=None):

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.22 — 2027-01-01
+
+- Eligible six-card previews keep the fitted photo visible while Film processes the full decode. Reader and Film switch together after validation, so a photo switch or a zoom can take priority over an intermediate composite.
+
 ## 1.5.1-beta.21 — 2027-01-01
 
 - Windows keeps the normal preview queue when Film reports a software or unknown Vulkan adapter. This avoids restarting a busy software renderer on early photo switches. Compatible hardware can still overlap the full Film scan with Reader composition.

@@ -896,6 +896,14 @@ def interrupt_export(window, red, blue, folder, select):
           f'operator_ms={(returned-start)*1000:.2f}', f'cleanup_s={monotonic()-start:.3f}', flush=True)
 
 
+def deferred_native(job, photo, key):
+    """A full scan can start while the visible Reader still holds Fit."""
+    return (getattr(job, 'deferred', None) is not None and job.key == key
+            and job.owner_scene == photo.scene.session_uid and not job.draft
+            and not job.cancelled and not job.retire_at and not job.switch_requested
+            and job.scan is not None and tuple(job.scan.size) == (WIDTH, HEIGHT))
+
+
 def navigate_during_film(window, area, region, red, blue, look, patches):
     global trace_phase
     trace_phase = 'waiting-scan'
@@ -907,11 +915,13 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
     while True:
         yield
         job = film_preview._job
-        if (reader_zoom or reader_switch) and red.image and red.image.has_data and tuple(red.image.size) == (WIDTH, HEIGHT):
+        deferred = deferred_native(job, red, key) and not job.done.exists()
+        if (reader_zoom or reader_switch) and (deferred or (
+                red.image and red.image.has_data and tuple(red.image.size) == (WIDTH, HEIGHT))):
             print('PERF_READER_ZOOM', f'elapsed={monotonic()-look["start"]:.5f}',
                   f'busy={preview_guard.busy()}', f'running={bool(job and not job.done.exists())}', flush=True)
             break
-        if (job and job.key == key and not job.draft and tuple(red.image.size) == (WIDTH, HEIGHT)
+        if (job and job.key == key and not job.draft and (deferred or tuple(red.image.size) == (WIDTH, HEIGHT))
                 and not job.done.exists() and (not zoom_in_flight or not preview_guard.busy())):
             break
         assert monotonic() < deadline, ('No native scan in flight', film.status)
@@ -1100,7 +1110,8 @@ def change_look(photo, area, region, look):
     while True:
         yield
         old = film_preview._job
-        if (old and old.key == key and not old.draft and tuple(photo.image.size) == (WIDTH, HEIGHT)
+        if (old and old.key == key and not old.draft and (tuple(photo.image.size) == (WIDTH, HEIGHT)
+                or (deferred_native(old, photo, key) and not old.done.exists()))
                 and not preview_guard.busy()):
             break
         assert monotonic() < deadline, ('Full scan did not start', film.status)
@@ -1246,15 +1257,27 @@ def check_automatic(window, area, region, red, blue, select):
             return result
 
         def refine_photo(photo, limit, *args, **kw):
+            global intermediate
             start = monotonic()
             before = photo.decode_key
+            previous = film_preview._job
             result = refine(photo, limit, *args, **kw)
             end = monotonic()
+            job = film_preview._job
             if not limit and before != photo.decode_key and photo.decode_key == native.get(photo.uid):
-                job = film_preview._job
                 launched = bool(job and job.scan and job.owner_scene == photo.scene.session_uid)
                 print('PERF_REFINE', look['label'], f'start={start-look["start"]:.6f}',
                       f'end={end-look["start"]:.6f}', f'launched={launched}', flush=True)
+            elif (not limit and before == photo.decode_key and previous is not job
+                  and getattr(job, 'deferred', None) is not None):
+                film = native_effects.effect_node(photo.scene.compositor_effects[4])
+                assert deferred_native(job, photo, film_preview._key(film)) and before != native[photo.uid]
+                print('PERF_DEFER', look['label'], f'start={start-look["start"]:.6f}',
+                      f'end={end-look["start"]:.6f}', flush=True)
+            else:
+                return result
+            if (six_stages or reader_zoom) and not omit_film and look['label'] == 'first' and intermediate is None:
+                intermediate = []
             return result
 
         def receive_scope(*args, **kw):
@@ -1359,9 +1382,16 @@ def check_automatic(window, area, region, red, blue, select):
         original = getattr(film_preview, name)
 
         def timed(*args, **kwargs):
+            global intermediate
+            samples = None
+            if (name == '_finish' and intermediate is not None and not args[0].draft
+                    and args[node_index].bl_idname == film_node.FILM_TYPE and red.decode_key == native[red.uid]):
+                samples, intermediate = intermediate, None
             started = monotonic()
             result = original(*args, **kwargs)
             finished = monotonic()
+            if samples is not None:
+                print('PERF_INTERMEDIATE', f'samples={len(samples)}', f'busy={sum(samples)}', flush=True)
             if args[node_index].bl_idname == film_node.FILM_TYPE:
                 label = look['label']
                 if 'blue_key' in look:
@@ -1430,6 +1460,8 @@ def check_automatic(window, area, region, red, blue, select):
                 print('PERF_SERIAL_READER', flush=True)
                 if hasattr(film_preview, 'start_native_fit'):
                     patches.enter_context(patch.object(film_preview, 'start_native_fit', lambda *_: None))
+                if hasattr(film_preview, 'defer_native_fit'):
+                    patches.enter_context(patch.object(film_preview, 'defer_native_fit', lambda *a, **kw: False))
             for name, index in (('_start', 2), ('_finish', 1), ('_bind_result', 0)):
                 patches.enter_context(instrument(name, index))
             bpy.app.timers.register(heartbeat, first_interval=.02)
@@ -1907,6 +1939,8 @@ def check(folder):
 # Measure dispatch intervals in the Blender UI loop, independently of
 # when the test observes a completed render. Exclude setup and teardown.
 beats = []
+# Only sample between the first native Reader bind or deferral and Film commit.
+intermediate = None
 
 
 # Opt-in diagnostics for the multi-photo sequence. No extra pixel reads.
@@ -1999,8 +2033,12 @@ def trace_report():
 
 def heartbeat():
     beats.append(monotonic())
-    if trace_gaps:
-        trace_states.append((trace_phase, bpy.app.is_job_running('COMPOSITE')))
+    if trace_gaps or intermediate is not None:
+        busy = bpy.app.is_job_running('COMPOSITE')
+        if trace_gaps:
+            trace_states.append((trace_phase, busy))
+        if intermediate is not None:
+            intermediate.append(busy)
     return .02
 
 

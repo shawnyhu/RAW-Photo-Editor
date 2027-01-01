@@ -35,6 +35,7 @@ class PreviewJob:
     scan: film_timing.Scan | None = None
     switch_requested: bool = False
     early_fit: bool = False
+    deferred: object = None
 
     @property
     def done(self):
@@ -43,6 +44,8 @@ class PreviewJob:
     def cleanup(self):
         if self.scan:
             from . import viewport_tile
+            if self.deferred:
+                viewport_tile.discard_deferred(self.deferred)
             viewport_tile.finish_region(self)
         if not self.interactive:
             self.worker_dir.cleanup()
@@ -442,31 +445,60 @@ def resolution_changed(scene):
         bpy.app.timers.register(_tick, first_interval=0., persistent=True)
 
 
-def start_native_fit(scene, views):
-    """Let the warm direct Film worker overlap Blender's Reader composite."""
+def _warm_fit(scene, views, size):
+    """Check the renderer, full-frame budget and viewport before early submission."""
     from . import viewport_tile
     if (bpy.app.background or busy() or interacting() or jobs.export_running() or preview_guard.busy()
             or not _session or not _session.rendered or len(views) != 1
             or not views[0].detail_visible or views[0].zoom >= .96
             or viewport_tile.active() or viewport_tile.staged()):
-        return
+        return False
     # A first-interval timer can run after Blender has started evaluating the
     # new Reader. Only move submission forward for the bounded direct path.
     # Keep other windows, custom graphs, masks and cold starts on the timer.
     try:
         windows = bpy.context.window_manager.windows
         if (len(windows) != 1 or windows[0].scene != scene or len(scene.compositor_effects) != 6
-                or not 2_000_000 <= scene.render.resolution_x * scene.render.resolution_y <= _PARALLEL_PIXELS
+                or not 2_000_000 <= size[0] * size[1] <= _PARALLEL_PIXELS
                 or _session.process.poll() is not None or time.monotonic() - _session.last > _idle_limit(_session)
-                or not viewport_tile.fit_ready(views[0]) or not _session_headroom(scene)):
-            return
+                or not _session_headroom(scene, size)):
+            return False
         if sys.platform == 'win32':
             # Software Vulkan competes with the compositor for CPU time.
             # Under load the first input event can arrive after the device
             # call has begun, forcing a costly cold restart on navigation.
             device = spektrafilm_engine.backend_info().vulkan_device
             if not device or film_node._software_vulkan(device):
-                return
+                return False
+    except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return False
+    return True
+
+
+def defer_native_fit(scene, film, detail, token):
+    """Scan an immutable full decode without dirtying the visible Fit graph."""
+    global _job
+    from . import adaptive_preview
+    if not _warm_fit(scene, (detail.view,), detail.size):
+        return False
+    key = detail.key
+    if _seen.get(key) != detail.signature[0]:
+        return False
+    pending = adaptive_preview.native_snapshot(scene, detail, token)
+    if not pending:
+        return False
+    _job = _start(key, scene, film, deferred=pending)
+    return True
+
+
+def start_native_fit(scene, views):
+    from . import viewport_tile
+    size = (scene.render.resolution_x, scene.render.resolution_y)
+    if not _warm_fit(scene, views, size):
+        return
+    try:
+        if not viewport_tile.fit_ready(views[0]):
+            return
     except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
         return
     # Reuse the only scheduler that verifies signatures, recalls prior scans
@@ -476,9 +508,10 @@ def start_native_fit(scene, views):
         _job.early_fit = True
 
 
-def _session_headroom(scene):
+def _session_headroom(scene, size=None):
     from . import focus_memory
-    pixels = scene.render.resolution_x * scene.render.resolution_y
+    width, height = size or (scene.render.resolution_x, scene.render.resolution_y)
+    pixels = width * height
     return focus_memory.available() >= max(_WARM_HEADROOM, (768 << 20) + pixels * 72)
 
 
@@ -808,10 +841,11 @@ def _release_idle(active, now):
     return False
 
 
-def _render_timeout(scene, draft):
+def _render_timeout(scene, draft, size=None):
     # On software Vulkan a 24 MP settled frame can outlive the old fixed
     # five-minute watchdog. Keep drafts bounded and cancellation immediate.
-    pixels = scene.render.resolution_x * scene.render.resolution_y
+    width, height = size or (scene.render.resolution_x, scene.render.resolution_y)
+    pixels = width * height
     return 300. if draft else min(1200., max(300., pixels / 24_000))
 
 
@@ -821,7 +855,7 @@ def _exchange_budget():
     return max(0, _EXCHANGE_LIMIT - _exchange_bytes)
 
 
-def _interactive(key, scene, node, scratch, direct, token, draft):
+def _interactive(key, scene, node, scratch, direct, token, draft, *, deferred=None):
     folder = Path(scratch.name)
     warm_session()
     recipe = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
@@ -837,31 +871,36 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         request['verify_cache'] = str(catalog.cache_dir())
         request['levels_scope'] = any(scene_pipeline.node_instances(scene, levels_node.TYPE))
         photo = catalog.lookup_photo(scene, scene.get('blenderraw_photo_id'))
-        if photo and photo.image and photo.image.get('photo_editor_preview_limit') == 0:
-            request['native_scan'] = photo.uid
+        if deferred or (photo and photo.image and photo.image.get('photo_editor_preview_limit') == 0):
+            request['native_scan'] = deferred.uid if deferred else photo.uid
             request['exchange_budget'] = _exchange_budget()
     scan = None
     if direct and 'native_scan' in request:
         device = 'metal' if sys.platform == 'darwin' else 'vulkan'
         if sys.platform == 'win32' and film_node._software_vulkan(spektrafilm_engine.backend_info().vulkan_device):
             device = 'software'
-        size = (scene.render.resolution_x, scene.render.resolution_y)
+        size = deferred.size if deferred else (scene.render.resolution_x, scene.render.resolution_y)
         scan = film_timing.Scan.begin(device, recipe, size, time.monotonic())
     film_session.publish(_session.folder / 'next.json', request)
     if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
         _session.heavy = True
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
-                      interactive=True, draft=draft, input_token=token, timeout=_render_timeout(scene, draft),
-                      owner_scene=scene.session_uid if scan else 0, scan=scan)
+                      interactive=True, draft=draft, input_token=token,
+                      timeout=_render_timeout(scene, draft, deferred.size if deferred else None),
+                      owner_scene=scene.session_uid if scan else 0, scan=scan, deferred=deferred)
 
 
-def _start(key, scene, node, *, draft=False):
+def _start(key, scene, node, *, draft=False, deferred=None):
     from . import film_bake, film_node
     scratch = TemporaryDirectory(prefix="BlenderPhotoEditor-film-")
     folder = Path(scratch.name)
     try:
         result = str(folder / "result.exr")
+        if deferred:
+            direct = (deferred.path, deferred.exposure)
+            return _interactive(key, scene, node, scratch, direct, 'native:' + deferred.path.stem, False,
+                                deferred=deferred)
         direct = film_bake.direct_raw_input(scene, node, folder)
         if node.bl_idname in film_node.FILM_TYPES and not bpy.app.background:
             if not direct:
@@ -891,8 +930,7 @@ def _start(key, scene, node, *, draft=False):
         raise
 
 
-def _finish(job, node):
-    global _exchange_bytes
+def _verified_result(job):
     if job.process.returncode:
         raise RuntimeError(jobs._worker_error(job.worker_dir))
     result = Path(job.snapshot_dir.name) / "result.exr"
@@ -901,6 +939,12 @@ def _finish(job, node):
     if (not isinstance(key, str) or len(key) != 64 or any(c not in '0123456789abcdef' for c in key)
             or film_session.file_stamp(result) != proof['stamp']):
         raise ValueError('Film or mask result changed after verification')
+    return result, proof, key
+
+
+def _finish(job, node):
+    global _exchange_bytes
+    result, proof, key = _verified_result(job)
     dest = catalog.cache_dir() / (key + ".exr")
     try:
         intact = proof['existing'] is not None and film_session.file_stamp(dest) == proof['existing']
@@ -999,9 +1043,27 @@ def _complete(job, active):
                         or scene.animation_data or not job.input_token
                         or _input_key(scene, node) != job.input_token):
             return
-        if 'error' in record:
-            raise RuntimeError(record['error'])
-        image = _finish(job, node)
+        if job.deferred:
+            from . import adaptive_preview
+            # This scan belongs to the next Reader. Never promote an error
+            # or a stale scan to the visible Fit, or retry it at Fit size.
+            if pending or 'error' in record or tuple(record.get('size', ())) != job.deferred.size:
+                return
+            _verified_result(job)
+            signature = adaptive_preview.publish_native(job, scene, node)
+            if not signature:
+                return
+            job.signature = signature
+            job.deferred = None
+            # If publication fails, the next tick must see an unrendered
+            # full-size input. Recheck the proof after the Reader swap.
+            _seen.pop(job.key, None)
+            image = _finish(job, node)
+            _seen[job.key] = signature
+        else:
+            if 'error' in record:
+                raise RuntimeError(record['error'])
+            image = _finish(job, node)
         if job.interactive:
             _session.rendered = True
             if job.scan and job.signature[1]:
@@ -1159,7 +1221,7 @@ def _poll_job(job, active, now):
             _session.last = now
         # A -> B -> A can restore the same key before the worker replies.
         # Never bind this result, even if the recipe looks identical again.
-        if job.key in active and _seen.get(job.key) == job.signature:
+        if not job.deferred and job.key in active and _seen.get(job.key) == job.signature:
             _pending.setdefault(job.key, now)
         job.cleanup()
         return
@@ -1173,9 +1235,26 @@ def _poll_job(job, active, now):
             _session.last = now
             job.cleanup()
             return
-        if job.key not in _seen or (not job.interactive and (
+        if job.deferred and (jobs.export_running() or job.deferred.deselected()):
+            if not job.done.is_file():
+                job.cancel()
+            else:
+                _session.captured = None
+                _session.last = now
+                job.cleanup()
+                return
+        elif job.key not in _seen or (not job.interactive and (
                 job.signature != _seen.get(job.key) or job.key in _pending)):
             job.cancel()
+        elif (job.deferred and (job.signature != _seen.get(job.key) or job.deferred.invalidated())
+              and now - _session.last <= job.timeout and not job.done.is_file()):
+            # Same photo, different edit. Skip the obsolete scan or its
+            # output when possible, retaining the warm hardware renderer.
+            try:
+                if not film_session.claim_native(job.done.parent):
+                    film_session.discard_output(job.done.parent)
+            except OSError:
+                pass
         elif (job.interactive and not job.draft and job.key in _quick
               and job.signature != _seen[job.key] and not job.done.is_file()):
             # The isolated renderer cannot accept another recipe until the
@@ -1190,11 +1269,17 @@ def _poll_job(job, active, now):
     # to a worker that has been killed but has not finished exiting.
     if job.process.poll() is None and (job.cancelled or not (job.interactive and job.done.is_file())):
         return job
+    if job.deferred and not job.cancelled and job.done.is_file():
+        # Retain a completed frame across a pan/zoom gesture. Revalidate
+        # it on the first idle tick, without interrupting navigation.
+        from . import adaptive_preview
+        if adaptive_preview._modal():
+            return job
     try:
         # A previously healthy child may disappear between dispatch and
         # publication. Retry once in a cold session. Never loop on a crash,
         # retry an explicit error/timeout or resurrect a cancelled recipe.
-        if (job.interactive and not job.cancelled and not job.draft and not job.done.is_file()
+        if (not job.deferred and job.interactive and not job.cancelled and not job.draft and not job.done.is_file()
                 and getattr(_session, 'rendered', False) is True and now - _session.last <= job.timeout
                 and job.key in active and job.key not in _pending and job.signature == _seen.get(job.key)
                 and job.signature[1] and not jobs.export_running()):
@@ -1203,7 +1288,11 @@ def _poll_job(job, active, now):
                 return
         _complete(job, active)
     except Exception as exc:
-        if job.key in active:
+        if job.deferred:
+            # Keep the existing Fit status. The ordinary bind can retry
+            # from the decode on disk without speculative submission.
+            print('Photo deferred Film unavailable:', exc)
+        elif job.key in active:
             node = active[job.key][1]
             _restore_draft(node)
             node.status = str(exc) or "Preview failed"

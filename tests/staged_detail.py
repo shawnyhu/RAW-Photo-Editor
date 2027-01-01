@@ -16,7 +16,7 @@ import OpenImageIO as oiio
 
 from bl_ext.user_default.raw_photo_editor import (
     adaptive_preview as adaptive, catalog, film_node, film_preview, focus_memory, jobs,
-    preview_guard, preview_view, viewport_tile as tile,
+    native_effects, preview_guard, preview_view, viewport_tile as tile,
 )
 
 
@@ -36,7 +36,7 @@ def fixture(folder):
     fit = ID(size=(384, 256), session_uid=1, has_data=True, filepath=str(folder / 'fit.exr'), library=None)
     fit.update(photo_editor_source_edge=768, photo_editor_preview_limit=384)
     render = Obj(resolution_x=384, resolution_y=256)
-    scene = ID(session_uid=4, frame_current_final=1, render=render)
+    scene = ID(session_uid=4, frame_current=1, frame_subframe=0., frame_current_final=1, render=render)
     scene[adaptive.compositor.PHOTO_TAG] = 'photo'
     photo = Obj(scene=scene, image=fit, uid='photo', decode_key='fit', packed=False)
     developer = ID(auto_exposure='AS_SHOT', photo_uid=photo.uid, error='')
@@ -378,6 +378,86 @@ def replace_file(path):
     other.replace(path)
 
 
+def publish_native(folder):
+    """A completed scan belongs to one selection, decode and set of Film inputs."""
+    for case in ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged'):
+        with fixture(folder) as s:
+            photo, scene = s.photo, s.photo.scene
+            scene.compositor_effects = [object() for _ in range(6)]
+            developer = Mock(auto_exposure='AS_SHOT', photo_uid=photo.uid, error='')
+            developer.get.return_value = None
+            s.requests[1] = developer, s.requests[1][1]
+            previous = film_preview._result_image(s.film)
+            previous.is_dirty = False
+            Path(previous.filepath).write_bytes(b'fit')
+            native = ID(session_uid=2, size=(768, 512), filepath=str(s.full), library=None,
+                        is_dirty=False, packed_file=None, has_data=True)
+            fit = replace(s.view, zoom=.25)
+            intent = (scene.session_uid, photo.uid, photo.decode_key, 0)
+            key = film_preview._key(s.film)
+            job = Obj(owner_scene=scene.session_uid, key=key, signature=('fit', True))
+            ui = Obj(context=Obj(window_manager=Obj(windows=[Obj(scene=scene)])),
+                     app=Obj(background=True), path=adaptive.bpy.path)
+
+            def request(photo, mode, recipe=None, *, preview_limit=None):
+                return s.requests[int(recipe is not None)][1] if preview_limit == 0 else {'key': 'fit'}
+
+            def launch(*args, deferred, **kwargs):
+                job.deferred = deferred
+                return job
+
+            def apply(photo, req, *, developments):
+                assert developments[developer] is native
+                photo.image = native
+                photo.decode_key = s.signature = req['key']
+                scene.render.resolution_x, scene.render.resolution_y = native.size
+                preview_guard.invalidate_focus()  # Expected when the Reader changes.
+                if case == 'during_bind':
+                    replace_file(s.source)
+
+            with (patch.multiple(adaptive, bpy=ui, _intent=intent, _swap=None, _selection=1),
+                  patch.object(adaptive, '_visible', return_value=photo),
+                  patch.object(adaptive, '_modal', return_value=False),
+                  patch.object(preview_view, 'capture_views', return_value=(fit,)) as views,
+                  patch.object(preview_guard, 'busy', return_value=False),
+                  patch.object(jobs, 'export_running', return_value=False),
+                  patch.object(jobs, 'preview_later') as requeue,
+                  patch.object(native_effects, 'effect_node', return_value=developer),
+                  patch.object(catalog, 'request', side_effect=request),
+                  patch.object(catalog, 'load_developer_image', return_value=native),
+                  patch.object(catalog, 'apply_image', side_effect=apply) as bind_reader,
+                  patch.multiple(film_preview, _seen={key: job.signature}, _job=None, _mask_job=None, _pending={}),
+                  patch.object(film_preview, '_warm_fit', return_value=True),
+                  patch.object(film_preview, '_start', side_effect=launch),
+                  patch.object(film_preview, 'resolution_changed')):
+                assert tile.stage(photo, (fit,), s.requests) and film_preview._job is job
+                bind_reader.assert_not_called()
+                if case == 'return':
+                    adaptive.selecting(Obj(uid='other'))
+                    adaptive.selecting(photo)  # Same scene, proxy and recipe, but another visit.
+                elif case in ('source', 'full'):
+                    replace_file(getattr(s, case))
+                elif case == 'exposure':
+                    s.exposure += 1.
+                elif case == 'recipe':
+                    film_node.recipe.return_value = {'grain': False, 'grain_model': 1}
+                views.return_value = (replace(s.view, center=(.65, .35)),)
+                result = adaptive.publish_native(job, scene, s.film)
+                if case == 'unchanged':
+                    bind_reader.assert_called_once()
+                    assert result == ('full', True) and photo.image is native
+                    assert adaptive._swap == (scene.session_uid, 'full', views.return_value)
+                else:
+                    assert result is None, case
+                    if case == 'during_bind':
+                        bind_reader.assert_called_once()
+                        requeue.assert_called_once_with(photo, immediate=True)
+                    else:
+                        bind_reader.assert_not_called()
+                        assert photo.decode_key == 'fit' and adaptive._swap is None
+    print('PASS deferred native Fit, A-B-A, file replacement, exposure, Film recipe and live framing')
+
+
 def invalidation(folder):
     for change in ('source', 'full', 'signature', 'exposure', 'visibility', 'zoom'):
         with fixture(folder) as s:
@@ -423,4 +503,5 @@ with TemporaryDirectory() as root:
     superseded_tier()
     display_modes()
     invalidation(folder)
+    publish_native(folder)
 print('STAGED_DETAIL_PASS')

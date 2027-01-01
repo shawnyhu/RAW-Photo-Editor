@@ -23,13 +23,15 @@ _INTERACTIONS = {
 }
 
 
+_selection = 0
 _initial = {}
 _idle_canvas = viewer_resolution.IdleCanvas()
 
 
 def selecting(photo):
     """Freeze first-frame demand until this Reader arrives, even through a resize."""
-    global _swap, _intent, _failure, _fresh
+    global _swap, _intent, _failure, _fresh, _selection
+    _selection += 1
     if bpy.app.background:
         return
     _idle_canvas.reset()
@@ -166,6 +168,109 @@ def _visible():
     return photo
 
 
+@dataclass(frozen=True)
+class _NativeFit:
+    # Never retain an Image, scene, node, texture or other RNA reference.
+    uid: str
+    selection: int
+    proxy_key: str
+    view_key: tuple
+    token: tuple
+    path: Path
+    size: tuple
+    exposure: float
+    recipe: tuple
+    previous: int
+    files: tuple
+    controls: tuple
+    revision: int
+    focus: int
+
+    def deselected(self):
+        return self.selection != _selection
+
+    def files_current(self):
+        try:
+            return (viewport_tile._file_id(self.path) == self.files[0]
+                    and viewport_tile._file_id(self.token[1]) == self.token[2])
+        except OSError:
+            return False
+
+    def invalidated(self):
+        return (self.deselected() or self.revision != preview_guard.detail_revision
+                or self.focus != preview_guard.focus_revision)
+
+
+def native_snapshot(scene, detail, token):
+    photo = _visible()
+    if (not photo or photo.scene != scene or photo.image.session_uid != token[0]
+            or _intent != (scene.session_uid, photo.uid, photo.decode_key, 0)
+            or scene.frame_current_final != scene.frame_current + scene.frame_subframe
+            or detail.invalidated() or _modal()):
+        return None
+    return _NativeFit(photo.uid, _selection, photo.decode_key, detail.view.key, token,
+                      Path(detail.inputs['source']), detail.size, detail.inputs['exposure'],
+                      tuple(detail.recipe.items()), detail.signature[2], detail.late_files, detail.controls,
+                      detail.revision, detail.focus_revision)
+
+
+def publish_native(job, scene, film):
+    """Validate the old view, bind the decoded Reader, then sign the actual graph."""
+    global _swap
+    from . import film_preview, jobs, native_effects
+    pending = job.deferred
+    if (pending.invalidated() or preview_guard.busy() or jobs.export_running() or _modal()
+            or len(bpy.context.window_manager.windows) != 1 or scene.session_uid != job.owner_scene):
+        return None
+    photo = _visible()
+    if (not photo or photo.scene != scene or photo.uid != pending.uid or photo.packed
+            or photo.decode_key != pending.proxy_key or photo.image.session_uid != pending.token[0]):
+        return None
+    views = preview_view.capture_views(scene)
+    if (len(views) != 1 or views[0].key != pending.view_key or not views[0].detail_visible
+            or viewport_tile._controls(scene) != pending.controls):
+        return None
+    stack = viewport_tile._stack(scene)
+    previous = film_preview._result_image(film)
+    if (not stack or stack[:3] != (film, photo.image, pending.exposure)
+            or not previous or previous.session_uid != pending.previous or previous.is_dirty or previous.packed_file
+            or film_preview._signature(film, scene) != (job.signature, False)
+            or tuple(dict(film_node.recipe(film), frame=scene.frame_current_final).items()) != pending.recipe):
+        return None
+    developer = native_effects.effect_node(scene.compositor_effects[1])
+    reader = catalog.request(photo, 'preview', preview_limit=0)
+    developed = catalog.request(photo, 'preview', developer, preview_limit=0)
+    previous_path = Path(bpy.path.abspath(previous.filepath, library=previous.library))
+    if (viewport_tile.full_source(photo, views, [(None, reader), (developer, developed)])
+            != (str(pending.path), pending.size, pending.token)
+            or viewport_tile._file_id(previous_path) != pending.files[1]):
+        return None
+    # Changing the Reader invalidates focus. Capture the latest framing,
+    # then transfer only the region belonging to this exact native result.
+    image = catalog.load_developer_image(photo, developer, developed)
+    if (tuple(image.size) != pending.size or image.is_dirty or image.packed_file
+            or pending.invalidated() or not pending.files_current()):
+        return None
+    catalog.apply_image(photo, reader, developments={developer: image})
+    _swap = (scene.session_uid, photo.decode_key, views)
+    film_preview.resolution_changed(scene)
+    if not pending.files_current():
+        jobs.preview_later(photo, immediate=True)
+        return None
+    stack = viewport_tile._stack(scene)
+    if (not stack or stack[:3] != (film, photo.image, pending.exposure) or photo.image != image
+            or Path(bpy.path.abspath(image.filepath, library=image.library)).resolve() != pending.path
+            or photo.decode_key != pending.path.stem or tuple(image.size) != pending.size
+            or (scene.render.resolution_x, scene.render.resolution_y) != pending.size
+            or tuple(dict(film_node.recipe(film), frame=scene.frame_current_final).items()) != pending.recipe):
+        return None
+    signature, missing = film_preview._signature(film, scene)
+    if missing or not signature[1] or signature == job.signature:
+        return None
+    viewport_tile.commit_deferred(job, scene, signature)
+    return signature
+
+
 def _refine(photo, limit, views, now, *, prepare_only=False):
     """Stage every calibration on disk before rebinding any visible node."""
     global _worker, _swap, _fresh, _draw_wait
@@ -300,6 +405,15 @@ def _update(now, can_start):
         return .3
     scene = photo.scene
     views = preview_view.capture_views(scene)
+    job = film_preview._job
+    if job and job.deferred and job.owner_scene == scene.session_uid:
+        # Retain the verified Fit at its original dimensions. A late 1:1
+        # request should inspect this scan, not dispatch a duplicate Reader.
+        if job.cancelled or job.deferred.invalidated() or jobs.export_running():
+            viewport_tile.clear()
+        else:
+            viewport_tile.poll(scene, views)
+        return viewport_tile.next_poll(.05)
     if viewport_tile.staged():
         if jobs.export_running() or _intent != (scene.session_uid, photo.uid, photo.decode_key, 0):
             viewport_tile.clear()
@@ -384,7 +498,8 @@ def tick(can_start):
 
 @persistent
 def reset(*_args):
-    global _swap, _intent, _failure, _fresh, _draw_wait
+    global _swap, _intent, _failure, _fresh, _draw_wait, _selection
+    _selection += 1
     _idle_canvas.reset()
     if _worker:
         _worker.cancel()
