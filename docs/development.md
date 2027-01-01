@@ -658,9 +658,15 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.26.zip
 
 `adaptive_preview._refine` 在首次图块已绘出、串行平移等待结束、Reader 和 Developer 仍共享同一线性 EXR 时尝试 `viewport_tile.defer_painted`。仅允许 macOS 上大于 2400 万且不超过 3300 万像素的 JPEG，单窗口、单视口、六节点、原始曝光、可直接计算的配方、足够内存和仍可用的渲染进程。沿用 `film_preview._session_headroom` 的原尺寸预算。适屏自动扫描的 1200 万像素上限保持不变。大图依旧不能启动第二个平移渲染进程。
 
-首块成功移交后，`_NativeFit` 只保存文件身份、选择序号、配方与视口等可复查信息。Film 使用真实 EXR 和原尺寸，Blender 仍显示放大后的适屏图与已绘制图块。`publish_native` 重新取得当前视口，检查代理、全图、上轮 Film、节点与源文件。确认成功后才在同一次任务完成回调中更新 Reader 和 Film。更新前没有写入全图 Reader，更新时两次文件载入仍可能阻塞主线程。拒绝移交或提交失败时走常规流程，已消费的首次读取标记不会触发无限重试。
+首块成功移交后，`_NativeFit` 只保存文件身份、选择序号、配方与视口等可复查信息。Film 使用真实 EXR 和原尺寸，Blender 仍显示放大后的适屏图与已绘制图块。`publish_native` 重新取得当前视口，检查代理、全图、上轮 Film、节点与源文件。确认成功后才在同一次任务完成回调中更新 Reader 和 Film。更新前没有写入全图 Reader，在 beta.29 和 beta.30，更新时两次文件载入仍可能阻塞主线程。拒绝移交或提交失败时走常规流程，已消费的首次读取标记不会触发无限重试。
 
 beta.30 在该路径增加短暂的适屏返回期。首次观测到缩回时起算 1.5 秒，立即隐藏图块并清空旧的平移目标。新输入、撤销、文件更换、切图、导出或超过期限均沿用失效流程。返回原尺寸时必须复核控制项与原图。如果在适屏时计算已经完成，发布检查仍拒绝此次原尺寸绑定。该时限不会延迟交互或阻塞任务退出。
+
+beta.31 允许在上述 1.5 秒剩余窗口暂存恰好完成的任务。回到 1∶1 仍须复核同一图块、配方、原件、场景与视图。适屏时不发布，竞争请求优先。此处与下文的首块时限独立。
+
+当 Film 已经读过同一全尺寸 EXR，且 Reader、Developer 和原片一致、图块已画出并且没有空间或修饰调整时，可由 `catalog.preview_size` 提供画布尺寸。单独给图像节点的 `image` 属性赋值也会触发 Blender 读取文件。`adaptive_preview._bind_unloaded` 用仅有三个已知用户的临时图像做重映射，不对共享旧图像做重映射。只为新的文件 ID 保存最多 64 条尺寸提示。绑定失败恢复原节点，打开工程清空提示，撤销、颜色空间和文件身份变化需重新核验。需要实际像素的编辑、导出和后台模式继续走完整读取。不要在几何检查、性能采样里访问未载入图像的 `size` 或 `pixels`。
+
+beta.32 只为 Mac 上同一已热身进程接手的六节点大 JPEG 首块放宽期限。在 2.5 秒时若仍符合条件，调度器允许继续到图块首次绘制或起始后 4 秒，先到者为准。尚未领取、进程已退出、失效、已显示或独立进程的请求没有额外时间。这是调度检查，不保证操作系统会在期限内安排绘制。既有内存上限和常规 Reader 回落保持不变。
 
 在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
 
@@ -669,13 +675,21 @@ blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
 blender -b --offline-mode --python-exit-code 1 -P tests/viewer_resolution.py
 blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/large-trip-ok --six-stages --native-large --large-guard --large-reserve --during-read --large-roundtrip --trace-gaps --trace-passive --trace-draw
-python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.30.zip
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/large-late-ok --six-stages --native-large --large-guard --large-reserve --large-late --trace-gaps --trace-passive --trace-draw
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/context_probe.py -P tests/focus_history_ui.py -P tests/adaptive_preview_ui.py -- /tmp/keys-ok --pinned-paint
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.31.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.32.zip
 ```
 
 - `PERF_LARGE_HANDOFF` 以选片为零点。`submits` 含被废弃的整图请求。各 Film 时间对应最后一个原尺寸请求。`film_ready_s` 是主机首次处理完成文件的时间，包含调度延迟。`reader_bind_s` 只计 `apply_image` 调用，完整载入另见 `PERF_LARGE_LOAD`。
 - `scan_samples` 和 `scan_busy` 从首块和最后一次整图提交均已发生时算起，截止主机处理完成文件之前。心跳名义间隔 20 ms。没有回调的停顿不会被计为忙样本，需另看 `max_ms` 与 `peak_calls`。
 - `PERF_LARGE_PAN` 用 Blender 的平移操作，测量到首次 POST_PIXEL 中视口中心移动至少四个原图像素的时间。每步另计定时器调度和前一操作积压。它不能证明新区域已产生独立的高清图块。
 - `PERF_LARGE_RETURN` 在工作进程已取得原生渲染权后按 Z，停留至少 350 ms，再按 Z。核对先后两次所见的图块身份、整图提交次数、完整 Viewer 的焦点和逐像素摘要。
+
+- `PERF_LARGE_READER` 只采样 `has_data`，依次为首次命中、绑定结束、Film 回调结束、完整 Viewer 目标帧绘制前后和验收时。采样间的首次实际读取无法据此精确归因。随后 `PERF_LARGE_ORIGINAL` 在计时结束后核验 Reader 的完整浮点数据。
+- `PERF_LARGE_REDRAW` 在往返测试中分别报告第二次放大操作返回、第一次 PRE_VIEW、同一图块再次绘制和下次心跳。后四列从整图完成文件被观察到时起算，记录轮询返回、第一次 PRE_VIEW、该时刻的 Reader 驻留状态及下次心跳。沿用已有回调，不做 GPU 同步。
+- `PERF_LARGE_RESUME` 从观察到整图完成文件算至下一次心跳及视口绘制。与 `film_finished_s - film_ready_s` 对照，区分插件交接和 Blender 恢复绘制。
+- `--large-late` 只用于停留测试。它将首次图块收取推迟到起始后 2.65 秒，若原有调度先退出则立即停止推迟。工作进程照常运行，不调用 sleep，不改内存上限。比较时同时跑去掉该参数的对照。记录 `held` 拦截次数、`ready` 文件已可见次数、最后拦截和实际解除时刻。不能从该组估算自然超时发生率。
 
 #### Windows 颗粒与分块接缝
 

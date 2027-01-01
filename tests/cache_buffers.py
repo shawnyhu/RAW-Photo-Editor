@@ -194,7 +194,7 @@ def pressure_real(folder):
 
 def deferred_reader(folder):
     """Test the real compositor assignment, ID isolation, reload and invalidation."""
-    from bl_ext.user_default.raw_photo_editor import adaptive_preview, viewport_tile
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview, compositor, jobs, viewport_tile
 
     path = (folder / ('a' * 64 + '.exr')).resolve()
     pixels = np.linspace(-.1, 2.5, 23 * 41 * 3, dtype=np.float32).reshape(23, 41, 3)
@@ -214,6 +214,16 @@ def deferred_reader(folder):
             assert catalog.preview_ready(image) and catalog.preview_size(image) == (41, 23)
             assert not image.has_data
             before = len(bpy.data.images)
+            # A duplicate target gives the temporary ID fewer real users
+            # than expected. Restore all slots, including an unrelated user.
+            try:
+                adaptive_preview._bind_unloaded([slots[0], slots[1], slots[1]], image)
+            except RuntimeError as error:
+                assert 'Unexpected image user' in str(error)
+            else:
+                raise AssertionError('Aliased Reader nodes must not be remapped')
+            assert len(bpy.data.images) == before and all(slot.image == old for slot in slots)
+            assert not image.has_data
             adaptive_preview._bind_unloaded(slots[:3], image)
             assert len(bpy.data.images) == before and slots[-1].image == old
             assert all(slot.image == image for slot in slots[:3])
@@ -231,11 +241,35 @@ def deferred_reader(folder):
             assert catalog._cached_image(req) == image and image.has_data  # Ordinary ID reuse.
             image.buffers_free()
             catalog._preview_headers[image.session_uid] = req['_film_reader']
+            image.colorspace_settings.name = 'Non-Color'
+            # Blender may materialize the EXR when assigning the color space.
+            image.buffers_free()
+            assert not catalog.preview_ready(image) and not catalog._preview_headers
+            assert catalog.take_preview_recheck(image) and not catalog.take_preview_recheck(image)
+            image.colorspace_settings.name = 'Linear Rec.709'
+            image.buffers_free()
+            image['photo_editor_preview_limit'] = 0
+            catalog._preview_headers[image.session_uid] = req['_film_reader']
+            photo = Obj(uid='test', scene={compositor.PHOTO_TAG: 'test'}, image=image, status='Ready')
+            assert adaptive_preview.source_edge(photo) == 41 and not image.has_data
             other = folder / 'replacement.exr'
             assert oiio.ImageBuf(pixels[:12].copy()).write(str(other), oiio.FLOAT)
             other.replace(path)
-            assert not catalog.preview_ready(image) and not catalog._preview_headers
-            assert catalog.take_preview_recheck(image) and not catalog.take_preview_recheck(image)
+            # Neither an ordinary UI check nor an export may schedule recovery.
+            # A single idle pass should schedule it, without forcing any pixels.
+            with (patch.object(catalog, 'library', return_value=Obj(active_index=0, photos=[photo])),
+                  patch.object(adaptive_preview.edited_preview, 'fitting', return_value=False),
+                  patch.object(jobs, 'developing', return_value=False),
+                  patch.object(jobs, 'export_running', return_value=True) as exporting,
+                  patch.object(jobs, 'preview_later') as schedule):
+                assert adaptive_preview._visible() is None and not catalog._preview_headers
+                assert adaptive_preview._visible(recover=True) is None
+                schedule.assert_not_called()
+                exporting.return_value = False
+                assert adaptive_preview._visible(recover=True) is None
+                assert adaptive_preview._visible(recover=True) is None
+                schedule.assert_called_once_with(photo, immediate=True)
+                assert not image.has_data
             assert catalog.preview_size(image) == (41, 12)
     finally:
         bpy.data.node_groups.remove(tree)

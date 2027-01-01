@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–30 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–32 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -42,8 +42,12 @@ baseline, previous_sha = {
     '1.5.1-beta.28': ('1.5.1-beta.27', '5a6df6825b47aa7e3d32f35364e428ad2ef8bfc065324010ac3e54a4a30af5ac'),
     '1.5.1-beta.29': ('1.5.1-beta.28', '2f56a8d108a0215cdf01dfb595a7e4ce6a4b5c4691de5c1f2ee5022b32a3f692'),
     '1.5.1-beta.30': ('1.5.1-beta.29', 'dd469061b7e9bb02a8e13650d163d411e3892d158439459fe5b0cde9c81cb232'),
+    '1.5.1-beta.31': ('1.5.1-beta.30', '9a9eba8c871442ecb2fef50e3480ded64809f40b5a154fc7a2f5c988713bef44'),
+    '1.5.1-beta.32': ('1.5.1-beta.31', '1b4041f4490bc53eeb98d7b60b43f9d12870cb65d8c3bf1ade7926764ca0e062'),
 }[candidate]
-check_roundtrip = candidate == '1.5.1-beta.30'
+check_late = candidate == '1.5.1-beta.32'
+check_lazy_reader = check_late or candidate == '1.5.1-beta.31'
+check_roundtrip = check_lazy_reader or candidate == '1.5.1-beta.30'
 check_painted = check_roundtrip or candidate == '1.5.1-beta.29'
 check_memory = check_painted or candidate == '1.5.1-beta.28'
 check_retry = check_memory or candidate == '1.5.1-beta.27'
@@ -788,16 +792,96 @@ def check_limited_memory(row):
                for g in gates)
 
 
+def check_focus_history(platform):
+    with (folder / f'{candidate}-history.csv').open(newline='', encoding='utf-8') as stream:
+        row, = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    assert row['version'] == candidate and row['installer_sha256'] == hashes[candidate]
+    assert row['blender'] == '5.3.1' and float(row['process_s']) > 0
+    assert row['exit'] == row['python_context_warnings'] == row['worker_calls'] == row['worker_functions'] == '0'
+    assert row['keys'] == '6' and row['photos'].split() == ['blue.jpg', 'red.jpg'] * 3
+    values = row['draw_s'].split()
+    assert len(values) == 6 and all(0 < float(v) < float(row['process_s']) for v in values)
+    assert row['levels_history'].split(' / ') == [
+        f'{key} Auto Level {value} new crop' for key, value in [('edit', False), ('undo', True), ('redo', False)]]
+    print('PASS', platform, 'six pinned switches and fresh crops after edit, undo and redo')
+
+
+def check_reader_transfer(row):
+    """The Reader is required at pixel demand, not to size a preview."""
+    flags = [row['resident_' + stage] for stage in ('cached', 'bound', 'film', 'pre', 'post', 'after')]
+    assert set(flags) <= {'0', '1'}
+    lazy = (check_late or row['version'] == candidate) and row['deferred'] == '1'
+    if lazy:
+        assert flags[:3] == ['0'] * 3 and float(row['photo_pixel_ms']) == 0
+    else:
+        assert flags == ['1'] * 6 and float(row['photo_pixel_ms']) > 0
+    ready = float(row['film_ready_s'])
+    finished = float(row['film_finished_s'])
+    assert abs((finished - ready) * 1000 - float(row['handoff_ms'])) < .002
+    assert abs(float(row['viewer_s']) - ready - float(row['since_ready_s'])) < .00001
+    if row['scenario'] == 'pan':
+        for k in ('resume_timer_ms', 'resume_paint_ms'):
+            assert float(row['handoff_ms']) <= float(row[k]) + .003
+    if row['scenario'] == 'trip':
+        away, back, zoomed, drawn = (float(row['return_' + k + '_s']) for k in ('fit', 'request', 'zoom', 'tile'))
+        assert row['return_held'] == '1'
+        assert float(row['film_submit_s']) == float(row['return_first_submit_s']) < away
+        assert .35 - .000001 <= back - away < 1.5
+        assert back < drawn < ready and back < zoomed < ready
+        assert abs(drawn - back - float(row['until_return_tile_s'])) < .00001
+        assert abs(float(row['viewer_s']) - back - float(row['until_return_viewer_s'])) < .00001
+
+
+def check_redraw(row):
+    """Separate a controlled delay from genuine return-to-zoom events."""
+    delay = [row['late_' + k] for k in ('held', 'ready', 'last_s', 'release_s')]
+    if row['scenario'] == 'late':
+        held, available, last, release = delay
+        assert 0 < int(available) <= int(held)
+        assert 2.5 <= float(last) < 2.65 <= float(release)
+        # These archived jobs reproduce a real fallback with the control
+        # package and complete the deferred handoff with the candidate.
+        if row['version'] == candidate:
+            assert row['deferred'] == '1' and row['scan_busy'] == '0'
+        else:
+            assert row['deferred'] == '0' and int(row['scan_busy']) > 0
+    else:
+        assert row['scenario'] in ('wait', 'trip') and not any(delay)
+    timing = {k.removeprefix('redraw_'): float(v) for k, v in row.items() if k.startswith('redraw_') and v}
+    if row['scenario'] == 'trip':
+        assert 0 < timing['operator_ms'] <= timing['timer_ms']
+        assert 0 < timing['pre_ms'] <= timing['paint_ms']
+        assert abs(timing['paint_ms'] - 1000 * float(row['until_return_tile_s'])) < .003
+        assert 0 < timing['ready_poll_ms'] <= timing['ready_timer_ms']
+        assert float(row['handoff_ms']) <= timing['ready_poll_ms'] + .003
+        assert 0 < timing['ready_pre_ms'] < float(row['since_ready_s']) * 1000
+        assert timing['ready_resident'] in (0, 1)
+    else:
+        assert not timing
+
+
 def check_painted_zoom(platform):
     """Match the on-disk calibration, full scan and Viewer for each independent run."""
     def rows(name):
         with (folder / name).open(newline='', encoding='utf-8') as stream:
             return [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
 
-    reference, = (r for r in rows(f'{baseline}-guard.csv') if r['version'] == baseline)
-    assert reference['installer_sha256'] == previous_sha
+    if check_late:
+        ref, count = 'reader', 4
+    elif check_lazy_reader:
+        ref, count = 'return', 6
+    else:
+        ref, count = 'guard', 5
+    verified = [r for r in rows(f'{baseline}-{ref}.csv') if r['version'] == baseline]
+    assert len(verified) == (6 if check_late else 1)
+    reference = verified[0]
+    for r in verified:
+        assert r['installer_sha256'] == previous_sha
+        for key in ('film_sha256', 'viewer_sha256'):
+            assert r[key] == reference[key]
     pairs = {}
-    for row in rows(f'{candidate}-handoff.csv'):
+    suite = 'reader' if check_lazy_reader else 'handoff'
+    for row in rows(f'{candidate}-{suite}.csv'):
         assert row['installer_sha256'] == hashes[row['version']] and row['blender'] == '5.3.1'
         assert row['exit'] == row['python_context_warnings'] == '0'
         assert (row['width'], row['height']) == ('6048', '4032')
@@ -811,17 +895,17 @@ def check_painted_zoom(platform):
         assert abs(viewer - float(row['native_s'])) <= .00001
         assert abs(tile - zoom - float(row['from_zoom_tile_s'])) <= .00001
         assert abs(viewer - zoom - float(row['from_zoom_full_s'])) <= .00001
-        if row['scenario'] == 'wait':
+        if row['scenario'] in ('wait', 'late'):
             assert fit + 15 <= zoom and disk < zoom < tile
         else:
-            assert row['scenario'] in ('early', 'pan') and read < zoom < disk
+            assert row['scenario'] in ('early', 'pan', 'trip') and read < zoom < disk
         begin, submitted, ready, finished = (float(row['film_' + k + '_s'])
                                               for k in ('submit', 'submitted', 'ready', 'finished'))
         bind, bound = float(row['reader_bind_s']), float(row['reader_bound_s'])
         assert disk < begin <= submitted < ready < finished <= viewer
         assert disk < bind <= bound < finished
         if row['deferred'] == '1':
-            assert row['version'] == candidate and tile <= begin and ready <= bind
+            assert (check_lazy_reader or row['version'] == candidate) and tile <= begin and ready <= bind
         else:
             assert row['deferred'] == '0' and bound <= begin
         assert 0 <= int(row['scan_busy']) <= int(row['scan_samples']) <= int(row['samples'])
@@ -842,8 +926,12 @@ def check_painted_zoom(platform):
                 assert float(moves[i - 1]['dx']) * float(move['dx']) < 0
         if moves:
             assert abs(sum(float(move['dx']) for move in moves)) < 3
+        if check_lazy_reader:
+            check_reader_transfer(row)
+        if check_late:
+            check_redraw(row)
         pairs.setdefault((row['run'], row['job']), []).append(row)
-    assert len(pairs) == 5
+    assert len(pairs) == count
     orders = set()
     for pair in pairs.values():
         a, b = pair
@@ -851,10 +939,27 @@ def check_painted_zoom(platform):
         assert {a['version'], b['version']} == {baseline, candidate}
         assert a['order'] == ('old-first' if a['version'] == baseline else 'new-first')
         orders.add((a['scenario'], a['order']))
-    assert len(orders) == 5
-    assert all((s, order) in orders for s in ('early', 'wait') for order in ('old-first', 'new-first'))
+        if check_lazy_reader:
+            assert a['original_sha256'] == b['original_sha256']
+    assert len(orders) == len(pairs)
+    if check_late:
+        assert {scenario for scenario, order in orders} == {'late', 'wait', 'trip'}
+        scenarios = ('late',)
+    else:
+        scenarios = ('trip', 'wait', 'pan') if check_lazy_reader else ('early', 'wait')
+    assert all((s, order) in orders for s in scenarios for order in ('old-first', 'new-first'))
+    if check_lazy_reader:
+        originals = [a['original_sha256'] for a, b in pairs.values() if a['original_sha256']]
+        assert len(originals) == 4
+        assert all(bool(r['original_sha256']) == (check_late or r['run'] != '53102999833')
+                   for r in chain.from_iterable(pairs.values()))
+        assert len(set(originals)) == 1 and re.fullmatch('[0-9a-f]{64}', originals[0])
+        if check_late:
+            assert {r['original_sha256'] for r in verified if r['original_sha256']} == set(originals)
+        assert any(r['resident_bound'] == '0' for r in chain.from_iterable(pairs.values()))
+        print('PASS', platform, 'deferred Reader binding and exact pixels on subsequent demand')
     assert any(r['deferred'] == '1' for r in chain.from_iterable(pairs.values()))
-    print('PASS', platform, '24.4 MP single native scan, paired timings, pan and full float parity')
+    print('PASS', platform, '24.4 MP single native scan, paired timings and full float parity')
 
 
 def check_zoom_return(platform):
@@ -929,7 +1034,7 @@ def check_retry_suite(platform, cases):
     switch = cases['adaptive_preview_ui-earlykey-new']
     assert switch['version'] == candidate and 0 < float(switch['scene_switch']) < float(switch['switch_fit_s'])
     if platform.startswith('macOS'):
-        if check_roundtrip:
+        if check_roundtrip and not check_lazy_reader:
             check_zoom_return(platform)
         elif check_painted:
             check_painted_zoom(platform)
@@ -953,6 +1058,8 @@ for platform in platforms:
         raise SystemExit(f'No installed-package measurements for {platform} in the archive')
     cases = {r['test']: r for r in rows}
     assert len(rows) == len(cases)
+    if candidate == '1.5.1-beta.31':
+        check_focus_history(platform)
     if check_retry:
         check_retry_suite(platform, cases)
         continue
