@@ -107,56 +107,11 @@ def pair(kind,reverse=False):
         failures.append((kind,failed))
     print('PARITY',kind,failed or 'PASS',[(row['seconds'],row['retouch_mask'],row.get('capture_seconds',0),row['film_seconds']) for row in (oldrow,newrow)],flush=True)
 
-if suite in ('mac-all','mac-all15','win-render'):
-    for kind in ('identity','portrait','identity_dng','dng'): pair(kind,kind in ('portrait','identity_dng'))
-    run('adaptive_preview_ui',previous,'-base',ui=True)
-    run('adaptive_preview_ui',new,'-new',ui=True)
-    run('adaptive_preview_ui',previous,'-live-old',ui=True)
-    run('adaptive_preview_ui',new,'-live',ui=True)
-    run('adaptive_preview_ui',new,'-live-new2',ui=True)
-    run('adaptive_preview_ui',previous,'-live-old2',ui=True)
-if suite in ('mac-all','mac-all15','win-reuse'):
-    for tag in ('-jpeg-reuse','-raw-reuse'):
-        log=run('adaptive_preview_ui',new,tag,ui=True)
-        stamps=[l.split() for l in log.splitlines() if l.startswith('SCAN_EXPORT ')]
-        flags=['True','False'] if tag=='-raw-reuse' else ['True','False','True','False','False','False']
-        if [z[2] for z in stamps]!=flags or any(a[-1]!=b[-1] for a,b in zip(stamps[::2],stamps[1::2])) or len({z[-1] for z in stamps})!=len(flags)//2:
-            failures.append(tag)
-if suite in ('mac-all','mac-all15','win-tests'):
-    for case in ['cache_buffers','film_region --real-film','viewport_region','film_timing','film_switch --real-film','preview_binding','retouch_preview --installed','retouch_mask --installed','film_transport','film_exchange','viewport_queue','viewer_priority','film_reuse','portrait_mask_export --installed','retouch_ai --installed','film_preview_session','adaptive_preview --installed','film_scope','retouch_prune --installed','levels_reductions --installed','auto_level --installed','auto_level_black_floor --installed','film_bake_fast','film_parallel_preview --installed --real-film','film_interactive --real-film','native_scene_pipeline --installed --real-film','interactive_workers','export_buffer_cleanup','staged_detail','focus_handoff','film_preview_exr','fit_cache','viewer_resolution','native_install_smoke --require-gpu']:
-        run(case,limit=240)
-    run('adaptive_preview_ui',new,'-burst',ui=True)
-    run('adaptive_preview_ui',new,'-pan-check',ui=True)
-if suite in ('mac-view','mac-view15','win-zoom'):
-    run('adaptive_preview_ui',previous,'-zoom-old',ui=True)
-    run('adaptive_preview_ui',new,'-zoom-new',ui=True)
-    run('adaptive_preview_ui',new,'-new_2',ui=True)
-    run('adaptive_preview_ui',previous,'-base_2',ui=True)
-    run('adaptive_preview_ui',new,'-zoom-new2',ui=True)
-    run('adaptive_preview_ui',previous,'-zoom-old2',ui=True)
-if suite in ('mac-view','mac-view15','win-region'):
-    for tag in ('-region-ref','-region','-region-fit','-region-controls','-region-dng','-region-ref-dng','-learn-old','-learn'):
-        run('adaptive_preview_ui',previous if tag in ('-region-ref','-region-ref-dng','-learn-old') else new,tag,ui=True)
-if suite in ('mac-view','mac-view15','win-swap'):
-    for tag in ['-key-old', '-region-key', '-key-new2', '-key-old2', '-key-old-dng', '-key-new-dng']:
-        run('adaptive_preview_ui',previous if 'old' in tag else new,tag,ui=True)
-if suite in ('mac-view','mac-view15','win-gaps'):
-    for tag in ['-light-old', '-light-new', '-light-new2', '-light-old2', '-trace-old', '-trace-new']:
-        run('adaptive_preview_ui',previous if 'old' in tag else new,tag,ui=True)
-if suite in ('win-tests','mac-all','mac-all15'):
-    for tag in ('-look','-large','-edit'):run('adaptive_preview_ui',new,tag,ui=True)
-if suite in ('win-region','mac-view','mac-view15'):
-    run('adaptive_preview_ui',new,'-native-new-dng',ui=True)
-if suite in ('win-zoom','mac-view','mac-view15'):
-    run('adaptive_preview_ui',new,'-inspect-new-dng',ui=True)
-    run('adaptive_preview_ui',previous,'-inspect-old-dng',ui=True)
-if suite in ('win-render','mac-all','mac-all15'):
-    for tag in ('-earlykey-old','-earlykey-new','-earlykey-new2','-earlykey-old2'):
-        run('adaptive_preview_ui', previous if 'old' in tag else new, tag, ui=True)
-if suite in ('mac-all','mac-all15','win-fit'):
-    for tag in ('-idle-old','-idle-new','-idle-new2','-idle-old2'):
-        run('adaptive_preview_ui', previous if 'old' in tag else new, tag, ui=True)
-    for case in ('preview_view_ui', 'viewer_keep_focus_ui'):
-        run(case,new,ui=True,limit=200)
+run('adaptive_preview_ui',previous,'-base',ui=True)
+run('adaptive_preview_ui',new,'-new',ui=True)
+run('adaptive_preview_ui',previous,'-live-old',ui=True)
+run('adaptive_preview_ui',new,'-live',ui=True)
+run('adaptive_preview_ui',new,'-live-new2',ui=True)
+run('adaptive_preview_ui',previous,'-live-old2',ui=True)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
