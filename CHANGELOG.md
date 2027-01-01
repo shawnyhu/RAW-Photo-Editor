@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.33 — 2027-01-01
+
+- On supported Macs, the standard six-effect preview can display a finished full-size Film scan without loading the same large JPEG's linear Reader image again during the redraw. This applies after a verified detail tile on compatible photos over 24 MP and up to 33 MP. Disabling Film, changing the graph, saving or rendering restores normal evaluation. Film processing and export quality are unchanged.
+
 ## 1.5.1-beta.32 — 2027-01-01
 
 - On a Mac, if the warm renderer has accepted the first detail tile of a compatible large JPEG, it has up to 1.5 extra seconds to show that detail before the full Reader takes over. The UI stays available during this grace period. Unclaimed requests and stopped workers keep the original deadline.

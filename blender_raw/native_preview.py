@@ -14,6 +14,7 @@ import bpy
 
 _TAG = 'photo_editor_native_preview'
 _NAME = '.Photo Preview'
+_SKIP = 'photo_editor_scan_bypass'
 _changing = False
 _saving = False
 
@@ -34,6 +35,13 @@ def _card(proxy):
         return
     return next((n for n in tree.nodes if n.get(effects.PRIMARY_NODE_TAG)
                  and n.bl_idname == tree.get(effects.KIND_TAG)), None)
+
+
+def wake(proxy):
+    """Clear only an extension-owned bypass, even if a link changed."""
+    if proxy.get(_TAG) and proxy.get(_SKIP):
+        proxy.mute = False
+        del proxy[_SKIP]
 
 
 def shares_control(node):
@@ -66,7 +74,10 @@ def _matches(card, proxy=None):
             or [s.name for s in card.outputs] != outputs
             or _source(end.inputs.get('Image')) != (proxy or card).outputs.get('Image')):
         return False
-    if proxy and (proxy.mute or proxy.node_tree != child or any(s.is_linked for s in card.outputs)):
+    if proxy and (proxy.node_tree != child or any(s.is_linked for s in card.outputs)):
+        return False
+    if proxy and proxy.mute and not (proxy.get(_SKIP) and card.bl_idname in
+                                     (compositor.READER_TYPE, compositor.DEVELOPER_TYPE)):
         return False
     inputs = [] if card.bl_idname == compositor.READER_TYPE else ['Image']
     if card.bl_idname == compositor.DEVELOPER_TYPE:
@@ -167,6 +178,7 @@ def restore_tree(tree):
     if not tree.is_editable or tree.library or not tree.get(native_effects.UID_TAG):
         return
     for proxy in tuple(tree.nodes):
+        wake(proxy)
         card = _card(proxy)
         if not card:
             continue

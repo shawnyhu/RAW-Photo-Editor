@@ -469,6 +469,22 @@ def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
         assert reader.node_tree.nodes['Decoded Image'].image == original
         assert developer.node_tree.nodes['As Shot RAW'].image == original
         assert developer.node_tree.nodes['Developed RAW'].image == original
+        from bl_ext.user_default.raw_photo_editor import native_preview
+        effects = photo.scene.compositor_effects
+        cards = [native_effects.effect_node(e) for e in effects]
+        assert all(e.enable_for_render and e.enable_for_preview for e in effects)
+        assert not any(n.mute for n in cards)
+        bypass = ''.join(str(int(native_preview.output(n).mute)) for n in cards)
+        assert bypass in {'000000', '110000'}, bypass
+        if bypass == '110000':
+            # Change only the ordinary Scene Effect switch. The next graph
+            # update must wake both groups without a plugin refresh call.
+            assert not original.has_data
+            effects[4].enable_for_preview = False
+            bpy.context.view_layer.update()
+            assert all(not native_preview.output(n).mute for n in cards)
+            assert not effects[4].enable_for_preview and effects[4].enable_for_render
+        print('PERF_LARGE_PROXY', bypass, flush=True)
         assert catalog.ensure_cache_pixels(original) and tuple(original.size) == size
         pixels = np.empty(size[0] * size[1] * 4, np.float32)
         original.pixels.foreach_get(pixels)

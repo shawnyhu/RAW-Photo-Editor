@@ -93,6 +93,8 @@ def _change(stack, obj, prop, value):
 @contextmanager
 def _capture_scene(scene, root, mode='RENDER'):
     """Preserve preceding effect inputs while isolating side-effect outputs and later effects."""
+    from . import scan_preview
+    scan_preview.restore()
     with ExitStack() as stack:
         # This runs in the isolated Blender worker. Native multi-effect stacks
         # still require a camera during render preflight, even with an image source.
@@ -486,10 +488,10 @@ def _centered(folder):
         return pixels is not None and not pixels[0, 0, :2].any()
 
 
-def _detach_centered(scene, root, node, stack):
-    """A baked, centered film result already owns all upstream image work."""
+def positioned_result(node):
+    """The standard Film graph only needs the live input for canvas origin."""
     tree = node.node_tree
-    if not tree.is_editable or not native_preview.private(node) or len(tree.nodes) != 6:
+    if len(tree.nodes) != 6:
         return
     nodes = tree.nodes
     position = nodes.get('Film Position')
@@ -506,6 +508,15 @@ def _detach_centered(scene, root, node, stack):
         links = active_input_links(target)
         if len(links) != 1 or links[0].from_socket != source:
             return
+    return True
+
+
+def _detach_centered(scene, root, node, stack):
+    """A baked, centered film result already owns all upstream image work."""
+    if not node.node_tree.is_editable or not native_preview.private(node) or not positioned_result(node):
+        return
+    tree = node.node_tree
+    nodes = tree.nodes
     # The existing apply_result callback also restores the original output link.
     tree.links.new(nodes['Film Result'].outputs['Image'], nodes['Film Output'].inputs['Image'])
     for effect in scene_pipeline.effects(scene, 'RENDER'):

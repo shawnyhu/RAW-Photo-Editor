@@ -1065,6 +1065,7 @@ def _complete(job, active):
     if job.cancelled:
         return
     record = {}
+    scan_reader = None
     if job.interactive:
         _session.last = time.monotonic()
         if job.done.is_file():
@@ -1100,6 +1101,10 @@ def _complete(job, active):
             signature = adaptive_preview.publish_native(job, scene, node)
             if not signature:
                 return
+            if job.deferred.painted and sys.platform == 'darwin':
+                photo = adaptive_preview._visible()
+                if photo and photo.scene == scene:
+                    scan_reader = photo.image
             job.signature = signature
             job.deferred = None
             # If publication fails, the next tick must see an unrendered
@@ -1134,6 +1139,9 @@ def _complete(job, active):
                         _mask_hints.popitem(last=False)
         elif stamp_key in node:
             del node[stamp_key]
+        if scan_reader and not scan_reader.has_data and job.signature[1]:
+            from . import scan_preview
+            scan_preview.begin(scene, node, scan_reader, image)
 
 
 def _optional_mask(node):

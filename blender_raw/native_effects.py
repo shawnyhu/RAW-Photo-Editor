@@ -14,7 +14,7 @@ from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
 from . import (adjust_effects, catalog, compositor, crop_node, film_node, levels_node,
-               native_preview, preview_guard, retouch_node)
+               native_preview, preview_guard, retouch_node, scan_preview)
 
 
 KIND_TAG = "photo_editor_native_effect"
@@ -980,6 +980,7 @@ def _uninstall_effect_menu():
 @persistent
 def _isolate_handler(*_args):
     global _ownership_dirty
+    scan_preview.validate()
     if _isolating or preview_guard.busy():
         return
     graph = _args[-1] if _args else None
@@ -1002,6 +1003,7 @@ def _isolate_timer():
     if not _registered:
         return None
     if not preview_guard.busy():
+        scan_preview.validate()
         _ui_service_refresh()
         native_preview.maintain()
         if _ownership_dirty or _ownership_signature != _root_signature():
@@ -1074,6 +1076,7 @@ def register():
     bpy.app.handlers.blend_import_post.append(_migrate_film_labels)
     if not bpy.app.background:
         bpy.app.timers.register(_migrate_film_labels)
+    scan_preview.register()
     for name in _handlers:
         getattr(bpy.app.handlers, name).append(_isolate_handler)
     bpy.app.handlers.save_pre.append(_restore_preview)
@@ -1090,6 +1093,7 @@ def unregister():
     bpy.app.handlers.save_pre.remove(_restore_preview)
     bpy.app.handlers.save_post.remove(_saved_preview)
     bpy.app.handlers.save_post_fail.remove(_saved_preview)
+    scan_preview.unregister()
     native_preview.after_save()
     if native_preview.enabled():
         native_preview.restore_all()

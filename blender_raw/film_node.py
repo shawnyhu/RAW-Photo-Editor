@@ -124,6 +124,8 @@ def apply_result(node, image):
     nodes = node.node_tree.nodes
     cached = nodes["Film Result"]
     if cached.image != image:
+        from . import scan_preview
+        scan_preview.restore()
         cached.image = image
     source = (nodes["Film Position"] if image else nodes["Film Input"]).outputs["Image"]
     target = nodes["Film Output"].inputs["Image"]
