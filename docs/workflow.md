@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.24**.
+This guide covers **RAW Photo Editor 1.5.1-beta.25**.
 
 ## Originals and adjustments
 
@@ -45,6 +45,8 @@ With the standard sRGB view and a compatible live Film Simulation, zoom to **1:1
 On photos up to 24 MP, the editor uses recent render times and available memory to decide whether a second renderer can prepare a small area sooner. If the full Film scan is likely to finish first, the editor can show the visible part of that scan while Blender composites the whole photo. This path includes the actual grain, halation, diffusion and automatic black and white points from the full image. For opaque Film previews, you can see that detail before the histogram finishes updating. On larger photos the original worker can prepare one more small area before starting the full scan.
 
 The full Viewer takes over automatically. If you change exposure or disable or reorder a card mid-render, the old detail disappears while the new preview develops. Wait for **Refining** to disappear before judging automatic levels, since an earlier tile can still use the small preview’s levels. Active Retouch adjustments, changes to framing, custom graphs or limited memory can require the full preview. Saving and exporting never use the temporary overlay.
+
+With Live Preview on, the editor can start the Film renderer while the Reader develops the photo. If the adjustments before Film require Blender to render the scene, the editor switches workers automatically. When the fitted image is on screen and the original is ready, the Viewer can start refining sooner. Continue browsing as usual.
 
 The editor keeps the Film renderer ready for a short time after a preview. If you switch photos while the renderer is still reading the previous image, it can skip the old scan. If Film has already finished and the editor is writing preview files, it can drop that output and keep the renderer ready for the next photo. This happens automatically. When memory is tight it can release the renderer or wait for the full image instead of preparing a second region. Eligible opaque previews can use up to 2 GiB of uncompressed cache files per session to reduce loading delays. Enabling **Pack Cache Images** before rendering keeps new scans compressed.
 

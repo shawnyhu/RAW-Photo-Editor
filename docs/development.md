@@ -596,6 +596,27 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.24.zip
 - 另开一台 macOS 26 运行器，只做 DNG 放大。为上述 `--reader-zoom --raw-dng` 加上 `--trace-gaps`。按旧、新、新、旧和新、旧、旧、新启动八个独立进程，分别记适屏、原尺寸原生调用、局部绘制、整图和心跳。
 - `film_scope_benchmark.py` 需要 NumPy、OpenImageIO。它只测原生计算结束后的校验与直方图处理，断言脱离采样点的极值、文件字节与摘要完全一致。其计时不能代替 Blender 实际渲染。
 
+#### Film 进程预热与适屏绘制确认（1.5.1-beta.25）
+
+**首次打开。** `film_preview._likely_direct` 只决定预热哪个进程。六节点中的 Retouch 和 Transform 均为恒等变换时，可以在 Reader 运行期间启动扩展自带的 `worker.py`，使用 Blender 自带 Python 读入已验证的线性 EXR。提交时仍由 `film_bake.direct_raw_image` 判定实际输入。场景快照必须交给后台 Blender。已有可复用的 Blender 会话时沿用它。独立进程启动失败或意外退出时回退，不能无限重试。设备、管线和可复用资源留在同一 Film 会话内，进程之间仍通过文件传递完整输入和结果。
+
+**显示顺序。** `edited_preview._after_paint` 仅处理已提前准备原图的单视口小图。绘制回调只标记匹配的窗口、场景、屏幕、区域、视口和 Viewer。计时器核对同一完成令牌、照片、解码、缩放与视图，排除忙碌、交互、切图及导出后，走原来的缩略图提交与细化路径。未命中保留原 350 毫秒等待。保留内存与磁盘检查。较大的缩略图读回仍可能阻塞主线程，排查时看无测试探针干扰的最长心跳间隔。
+
+**测量。** `PERF_SESSION` 是请求启动 Film 进程的时刻。它不代表设备已经就绪。`PERF_PREPARED` 只在有提前提交候选时出现。诊断模式下 Mac 的 `PERF_PASS` 还包含同次扫描的 Metal 计时。GPU 时间包含在命令时间中，不能相加。线程组试验使用 beta.24 的原始二进制。DNG 提前解码试验只在专用进程用合成图运行。两者均不修改用户偏好。使用上一节的环境，按需追加以下检查。每次使用独立配置、充足临时空间和不存在的标记路径。
+
+```sh
+blender --offline-mode -b --python-exit-code 1 -P tests/film_interactive.py -- --real-film
+blender --offline-mode -b --python-exit-code 1 -P tests/film_parallel_preview.py -- --installed --real-film
+blender --offline-mode -b --python-exit-code 1 -P tests/metal_preview_groups.py
+blender --offline-mode --enable-event-simulate --python-exit-code 1 -P tests/film_decode_trial.py -P tests/adaptive_preview_ui.py -- /tmp/trial-ok --reader-zoom --raw-dng --trace-gaps
+blender --offline-mode --enable-event-simulate --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/camera-ok --camera-source "$PHOTO" 7008 4672
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.25.zip
+```
+
+`metal_preview_groups.py` 仅用于 Apple Silicon。DNG 试验命令末尾可加 `--trace-draw`。同一视口的 `PRE_VIEW`、`POST_VIEW` 和 `POST_PIXEL` 给出两段主机墙钟时间，记录为 `PERF_DRAW`，长心跳中的交集记在 `PERF_GAP`。这些区间可能嵌套其他回调，不代表 GPU 执行时长。移除第一个 `-P tests/film_decode_trial.py` 即可获得相同测量下的默认行为。
+
+相机文件模式只在本机复制样片，宽高改为实际解码后的方向和尺寸。它在适屏和原图绘制计时结束后核验有限值、有效细节和两个浮点摘要。比较同平台同图两版的摘要。保留日常合成图测试对颜色、构图和切图的断言。不要把私有样片、衍生缓存或绝对路径加入公开测试包。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

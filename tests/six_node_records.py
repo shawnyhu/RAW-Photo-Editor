@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–24 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–25 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -36,8 +36,10 @@ baseline, previous_sha = {
     '1.5.1-beta.22': ('1.5.1-beta.21', '53c176cfadef55cc17f0260c2928364a1f6a8b4c1ad23f11a9a07917f79b15fd'),
     '1.5.1-beta.23': ('1.5.1-beta.22', 'be294f0c542e5c9c2e52bab19f99692b4c235e0a278377557b4c95184cb81ce2'),
     '1.5.1-beta.24': ('1.5.1-beta.23', 'e63b8898447d24a7c5858a1b13b111e44f60d857e50393a220666cc68428a5b1'),
+    '1.5.1-beta.25': ('1.5.1-beta.24', 'c117df2d5f307f95ace89db78eabce05490615b89a58bec5c6682fc863fd06af'),
 }[candidate]
-check_geometry = candidate in ('1.5.1-beta.23', '1.5.1-beta.24')
+check_direct = candidate == '1.5.1-beta.25'
+check_geometry = check_direct or candidate in ('1.5.1-beta.23', '1.5.1-beta.24')
 check_deferred = check_geometry or candidate == '1.5.1-beta.22'
 check_adapter = check_deferred or candidate == '1.5.1-beta.21'
 check_overlap = check_adapter or candidate == '1.5.1-beta.20'
@@ -97,11 +99,63 @@ def check_switch_output(cases):
         assert after['switch_created'] == '1' and int(after['switch_reused']) >= 2
 
 
+def check_fit_retests(platform, cases):
+    """Preserve original failures separately from the rerun of each affected case."""
+    with (folder / f'{candidate}-timeouts.csv').open(newline='', encoding='utf-8') as stream:
+        rows = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    expected = {'Windows': ['large', 'edit'], 'macOS-15': ['new'], 'macOS-26': []}
+    assert [r['test'] for r in rows] == ['adaptive_preview_ui-' + tag for tag in expected[platform]]
+    for row in rows:
+        assert row['installer_sha256'] == hashes[candidate] and row['version'] == candidate
+        assert row['wrapper_result'] == '-4' and row['quit'] == '1' and row['python_context_warnings'] == '0'
+        assert 0 < float(row['fit_s']) < float(row['native_s']) < 480 < float(row['process_s'])
+        retry = cases[row['test']]
+        assert row['run'] != retry['run'] and row['job'] != retry['job']
+        assert retry['exit'] == '0' and row['installer_sha256'] == retry['installer_sha256']
+    if rows:
+        print('PASS', platform, len(rows), 'original Fit timeouts recorded and retested')
+
+
+def check_metal_groups(platform):
+    """The experiment ran on the unmodified baseline with both native policies."""
+    with (folder / f'{candidate}-metal.csv').open(newline='', encoding='utf-8') as stream:
+        samples = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    assert len(samples) == 24 and len({(r['run'], r['job']) for r in samples}) == 1
+    hashes_by_size = {}
+    for i, row in enumerate(samples):
+        assert row['installer_sha256'] == hashes[baseline] and int(row['order']) == i // 3
+        assert row['mode'] == ('32x8' if i // 3 in (1, 2, 4, 7) else 'auto')
+        assert row['phase'] == ('fit', 'native', 'repeat')[i % 3]
+        assert re.fullmatch('[0-9a-f]{64}', row['digest'])
+        assert hashes_by_size.setdefault(row['phase'] == 'fit', row['digest']) == row['digest']
+        assert 0 < float(row['seconds']) < inf
+        for name in ('gpu_ms', 'command_ms', 'setup_ms'):
+            assert 0 <= float(row[name]) < inf
+    print('PASS', platform, 'Metal workgroup comparison, 24 native calls')
+
+
+def check_session(row):
+    assert row['session_kind'] in ('direct', 'blender') and int(row['session_count']) >= 1
+    assert 0 <= float(row['session_s']) < inf
+    assert 0 < float(row['proxy_submit_s']) < float(row['proxy_delivered_s']) < inf
+    current = row['version'] == candidate
+    assert row['session_kind'] == ('direct' if current else 'blender')
+    if row.get('post_committed'):
+        assert current and row['post_painted'] == '1'
+        assert row['post_committed'] in ('1', '0') and 0 <= float(row['post_duration_s']) < inf
+    for prefix in ('fit_', 'native_'):
+        if not current or row['platform'].startswith('Windows'):
+            assert not row.get(prefix + 'metal_command_ms')
+            continue
+        for key in ('command_ms', 'gpu_ms', 'setup_ms', 'mode', 'scratch_saved_bytes', 'scratch_allocated_bytes'):
+            assert 0 <= float(row[prefix + 'metal_' + key]) < inf, (prefix, key)
+
+
 def check_cached_draw(row):
-    if candidate != '1.5.1-beta.24':
+    if not check_direct and candidate != '1.5.1-beta.24':
         return
     assert row['return_deferred'] in ('0', '1') and row['return_composite'] in ('0', '1')
-    if row['version'] == baseline:
+    if row['version'] == '1.5.1-beta.23':
         assert row['return_deferred'] == '0'
     offered, positioned, started = (float(row['return_' + k + '_s']) for k in ('offered', 'position', 'draw'))
     assert 0 < offered <= positioned <= started <= float(row['cache_draw_s']) < inf
@@ -272,14 +326,31 @@ def check_retest():
     print('PASS macOS-26 DNG zoom and cached returns, 4 additional pairs')
 
 
-def check_dng_blocks():
+def check_dng_blocks(suffix='dng'):
     """Isolate DNG zoom from the edit and JPEG return workload."""
-    with (folder / f'{candidate}-dng.csv').open(newline='', encoding='utf-8') as stream:
+    trial = suffix in {'trial', 'draw'}
+    with (folder / f'{candidate}-{suffix}.csv').open(newline='', encoding='utf-8') as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 8 and len({(r['run'], r['job']) for r in rows}) == 1
-    assert [r['version'] for r in rows] == [baseline, candidate, candidate, baseline,
-                                            candidate, baseline, baseline, candidate]
+    order = [0, 1, 1, 0, 1, 0, 0, 1]
+    if trial:
+        assert all(r['version'] == candidate for r in rows)
+        assert [int(r['overlap']) for r in rows] == order
+    else:
+        assert [r['version'] for r in rows] == [candidate if i else baseline for i in order]
     for index, row in enumerate(rows):
+        if check_direct:
+            check_session(row)
+        if trial:
+            assert 0 < float(row['decode_start_s']) <= float(row['trigger_elapsed'])
+            if order[index]:
+                assert float(row['proxy_submit_s']) <= float(row['decode_start_s']) < float(row['proxy_delivered_s'])
+        if suffix == 'draw':
+            counts = []
+            for stage in ('pre_to_post_view', 'post_view_to_pixel'):
+                counts.append(int(row[stage + '_count']))
+                assert 0 <= float(row[stage + '_max_ms']) < inf
+            assert counts[0] > 0 and counts[0] == counts[1]
         assert int(row['order']) == index and row['test'] == 'dng'
         assert row['platform'].startswith('macOS-26') and row['blender'] == '5.3.1'
         assert row['installer_sha256'] == hashes[row['version']]
@@ -298,7 +369,7 @@ def check_dng_blocks():
             assert 0 < float(row[key]) < inf, (index, key)
         for key in ('film_sha256', 'viewer_sha256'):
             assert re.fullmatch('[0-9a-f]{64}', row[key]) and rows[index ^ 1][key] == row[key]
-    print('PASS macOS-26 DNG-only inspection in two balanced blocks, 4 additional pairs')
+    print('PASS macOS-26', suffix, 'in two balanced DNG blocks, 4 additional pairs')
 
 
 def deferred_handoff(row, software):
@@ -465,14 +536,24 @@ for platform in platforms:
         raise SystemExit(f'No installed-package measurements for {platform} in the archive')
     cases = {r['test']: r for r in rows}
     assert len(rows) == len(cases)
+    if check_direct:
+        check_fit_retests(platform, cases)
+        if platform.startswith('macOS'):
+            check_metal_groups(platform)
+        for tag in ('base', 'base_2', 'new', 'new_2', 'region-ref-dng', 'native-new-dng',
+                    'idle-old', 'idle-new', 'idle-new2', 'idle-old2', 'inspect-old-dng', 'inspect-new-dng'):
+            check_session(cases['adaptive_preview_ui-' + tag])
     if check_geometry:
         check_idle_previews(cases)
         if platform == 'macOS-26':
             if candidate == '1.5.1-beta.23':
                 check_reader_trial()
             check_retest()
-            if candidate == '1.5.1-beta.24':
+            if check_direct or candidate == '1.5.1-beta.24':
                 check_dng_blocks()
+            if check_direct:
+                check_dng_blocks('trial')
+                check_dng_blocks('draw')
     elif check_deferred:
         if platform in ('Windows', 'macOS-26'):
             check_preview_gaps(platform)
