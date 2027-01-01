@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the main-thread region handoff with a real, private job directory."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as Obj
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from bl_ext.user_default.raw_photo_editor import (
+    film_preview, film_timing, focus_memory, jobs, preview_guard, viewport_tile as q,
+)
+
+
+size = (3600, 2400)
+box = (100, 200, 500, 450)
+scene = Obj(session_uid=7)
+signature = ('scan', True)
+key = ('film', 78)
+view = Obj(size=(1024, 683), key=(7,), detail_visible=True, zoom_drawn=True,
+           zoom=3600/1024, width=480, height=360, center=(.5, .5))
+
+
+def run(folder, mode):
+    for name in ('input', 'fit', 'native'):
+        (folder / name).touch()
+    inputs = dict(previous=str(folder / 'fit'), source=str(folder / 'input'), exposure=0.,
+                  levels=(0., .25, .5, .75, 1.))  # Provisional Fit points are not the original auto mode.
+    recipe = dict(halation=mode == 'spatial')
+    detail = q._Detail(key, view, (signature, 'auto', 51), size, recipe, inputs, 0., preview_guard.detail_revision,
+                       late_files=tuple(q._file_id(folder / name) for name in ('input', 'fit')))
+    process = Mock()
+    process.poll.return_value = None
+    job = film_preview.PreviewJob(key, process, None, Obj(name=str(folder), cleanup=Mock()), signature,
+                                 interactive=True, owner_scene=7,
+                                 scan=film_timing.Scan.begin('metal', recipe, size, 10.))
+    fitted = Obj(session_uid=51, is_dirty=False, packed_file=False)
+    native = Obj(session_uid=52, is_dirty=False, packed_file=False, size=size,
+                 filepath=str(folder / 'native'), library=None)
+    with ExitStack() as stack:
+        def replace(obj, attr, value):
+            return stack.enter_context(patch.object(obj, attr, value))
+        replace(q, '_at_fit', detail)
+        replace(q, '_detail', None)
+        replace(q, '_redraw', Mock())
+        replace(q, "time", Obj(monotonic=lambda: 12.))
+        replace(q, '_stack', Mock(return_value=(None, Obj(size=size), 0., 'auto')))
+        replace(film_preview, '_signature', Mock(return_value=(signature, False)))
+        replace(film_preview, '_key', Mock(return_value=key))
+        image = replace(film_preview, '_result_image', Mock(return_value=fitted))
+        replace(film_preview, '_job', job)
+        replace(film_preview, '_pending', {})
+        replace(film_preview, '_mask_job', None)
+        replace(jobs, '_start', Mock(side_effect=AssertionError('Unexpected renderer')))
+        export = replace(jobs, 'export_running', Mock(return_value=False))
+        free = replace(focus_memory, 'available', Mock(return_value=2 << 30))
+        assert not q._offer_region(detail, job, (0, 0, 2000, 1501))
+        free.return_value = 512 << 20
+        assert not q._offer_region(detail, job, box)
+        free.return_value = 2 << 30
+        for field, value in (('cancelled', True), ('retire_at', 1.), ('draft', True), ('scan', None),
+                             ('signature', ('other', True)), ('key', ('other', 0))):
+            with patch.object(job, field, value):
+                assert not q._offer_region(detail, job, box)
+        assert not (folder / 'region.json').exists()
+        q._zoom_during_scan(scene, [view], 10.1)
+        q._zoom_during_scan(scene, [view], 10.4)
+        assert q._detail is detail and detail.region_folder == folder and not detail.worker
+        msg = folder / 'region.json'
+        data = json.loads(msg.read_bytes())
+        assert data['levels'] == 'auto' and data['box'] == list(detail.pending.box)
+        first = detail.pending
+        q._move(detail, ((.81, .4), (480, 360)), 10.41)
+        q._update_region(detail, 10.45)
+        assert detail.pending.path != first.path
+        assert detail.pending.path.stem == json.loads(msg.read_bytes())['name']
+        x, y, r, t = detail.pending.box
+        assert x < .81*size[0] < r and y < .4*size[1] < t
+        data = np.ones((t-y, r-x, 4), dtype='f')
+        np.save(first.path, data)
+        q.load()
+        assert not detail.tiles and detail.pending
+        if mode != 'lost':
+            np.save(detail.pending.path, data)
+        if mode == 'cancel':
+            job.cancelled = True
+            job.cleanup()
+        elif mode == 'export':
+            export.return_value = True
+            q.during_composite()
+        elif mode in ('focus', 'edit'):
+            if mode == 'focus':
+                preview_guard.invalidate_focus()
+            else:
+                preview_guard.invalidate_detail()
+            q.during_composite()
+        else:
+            if mode == 'early':
+                q.load()
+                assert len(detail.tiles) == 1 and detail.tiles[0].pixels.size == data.size
+            if mode == 'source':
+                (folder / 'input').write_bytes(b'changed')
+            if mode == 'data':
+                detail.pending.path.write_bytes(b'corrupt')
+            if mode == 'levels':
+                q._stack.return_value = (None, Obj(size=size), 0., None)
+            if mode == 'scene':
+                job.owner_scene += 1
+            image.return_value = native
+            q.finish_region(job, scene, native)
+            job.cleanup()
+        if mode in ('early', 'late', 'spatial'):
+            assert q.active() and detail.region_bound and len(detail.tiles) == 1
+            assert detail.signature == (signature, 'auto', 52) and q._current(scene)
+            q._move(detail, ((.11, .4), (480, 360)), 11.)
+            q.poll(scene, [view])
+            assert not detail.pending and q.active()
+            q.clear()
+        assert not q.active(), mode
+        process.kill.assert_not_called()
+
+
+for test in ('early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
+             'focus', 'edit', 'export', 'cancel'):
+    with TemporaryDirectory() as tmp:
+        run(Path(tmp), test)
+print('PASS visible scan region, latest pan, scope, publication races, handoff and invalidation')

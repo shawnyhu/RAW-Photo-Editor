@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.13 — 2027-01-01
+
+- When zooming to 1:1 during a full Film scan, the Viewer can show the area under inspection as soon as Film finishes. This uses the full scan’s grain, spatial effects and automatic black and white points while Blender composites the whole photo. No extra renderer is needed for this path.
+- A pan can update the pending area. Switching photos, editing the image or starting an export discards the temporary display.
+
 ## 1.5.1-beta.12 — 2026-12-29
 
 - Zooming or panning during a Film scan now starts a separate detail renderer only when the visible region is likely to finish first. The estimate adapts to recent renders on this computer.

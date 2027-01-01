@@ -42,12 +42,8 @@ def _grain_radius(settings, pitch):
     return min(64, max(16, ceil(3 * sigma) + 1))
 
 
-def plan(recipe, size, center, span):
-    """Plan a bottom-origin, half-open detail box and wider native input.
-
-    Center is normalized and span is in full-resolution image pixels. The
-    result can be sent directly to the isolated preview worker as JSON.
-    """
+def visible_box(size, center, span):
+    """Bottom-up output rectangle, independent of native filter padding."""
     width, height = size
     if (not all(isinstance(d, int) and d > 0 for d in size)
             or not all(isfinite(v) for v in (*center, *span)) or min(span) <= 0):
@@ -56,6 +52,24 @@ def plan(recipe, size, center, span):
     if (cx + span[0]/2 <= 0 or cx - span[0]/2 >= width
             or cy + span[1]/2 <= 0 or cy - span[1]/2 >= height):
         return None
+
+    w, h = (min(d, ceil(s) + 2 * FEATHER + 1) for d, s in zip(size, span))
+    x, y = _start(width, w, cx), _start(height, h, cy)
+    return x, y, x+w, y+h
+
+
+def plan(recipe, size, center, span):
+    """Plan a bottom-origin, half-open detail box and wider native input.
+
+    Center is normalized and span is in full-resolution image pixels. The
+    result can be sent directly to the isolated preview worker as JSON.
+    """
+    box = visible_box(size, center, span)
+    if not box:
+        return None
+    width, height = size
+    x, y, x1, y1 = box
+    w, h = x1-x, y1-y
 
     # Production grain has a full-frame coordinate path. Halation can
     # measure a global boost and diffusion can use downsampled grids.
@@ -98,8 +112,6 @@ def plan(recipe, size, center, span):
         blur = max(0., settings.get('grainFinalBlurUm', 7.17))
         sigma = blur * (mm / 35.)**.62 * edge / (mm * 1000.)
         padding += _grain_radius(settings, mm * 1000. / edge) + min(64, ceil(3 * sigma) + 1)
-    w, h = (min(d, ceil(s) + 2 * FEATHER + 1) for d, s in zip(size, span))
-    x, y = _start(width, w, cx), _start(height, h, cy)
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)
     # The native bridge limits DIR radii to 100 and 1000 µm. Expand one
     # dimension if necessary instead of clamping a compensated parameter.
@@ -130,7 +142,7 @@ def plan(recipe, size, center, span):
         if tail:
             effects[_TAIL] = tail * ratio
         local['effects'] = effects
-    return dict(size=(width, height), box=(x, y, x+w, y+h),
+    return dict(size=(width, height), box=box,
                 padded=(left, bottom, left+pw, bottom+ph), recipe=local)
 
 

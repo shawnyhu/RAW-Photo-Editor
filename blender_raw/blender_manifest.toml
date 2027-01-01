@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "raw_photo_editor"
-version = "1.5.1-beta.12"
+version = "1.5.1-beta.13"
 name = "RAW Photo Editor"
 tagline = "Lightweight, open-source RAW development and film simulation"
 maintainer = "ShawnHu"

@@ -131,6 +131,8 @@ class _Detail:
     late_files: tuple = ()
     cold_scan: film_timing.Scan | None = None
     cold_area: int = 0
+    region_folder: Path | None = None
+    region_bound: bool = False
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
 
     def invalidated(self):
@@ -187,7 +189,7 @@ def _move(detail, demand, now):
         detail.burst_started = now
     detail.geometry = detail.demand = demand
     detail.cold_due = now + .065
-    if detail.slot or detail.worker:
+    if detail.region_folder or detail.slot or detail.worker:
         detail.due = min(now + .018, detail.burst_started + .12)
     else:
         detail.due = detail.cold_due
@@ -634,8 +636,78 @@ def _current(scene, detail=None):
             and tuple(image.size) == (detail.view.size if detail.staged else detail.size))
 
 
+def _offer_region(detail, job, box):
+    """Ask this direct scan for one crop. Never retain the full array here."""
+    from . import focus_memory
+    if (not box or not job or not job.scan or job.key != detail.key
+            or job.scan.size != detail.size or job.signature != detail.signature[0]
+            or job.draft or job.cancelled or job.retire_at or job.done.is_file()
+            or job.done.with_name('result.exr').exists()):
+        return False
+    folder = job.done.parent
+    if detail.region_folder and detail.region_folder != folder:
+        return False
+    name = 'region-' + uuid4().hex
+    tile = _Tile(box, folder / (name + '.npy'), process=job.process)
+    if (tile.area > 3_000_000 or tile.area >= job.scan.area or job.scan.area > 24_000_000
+            or focus_memory.available() < (512 << 20) + tile.area * 64):
+        return False
+    # The provisional tile's levels can be derived from the small Fit.
+    # Preserve 'auto' here so the worker uses the new full-frame scope.
+    film_session.publish(folder / 'region.json',
+                         dict(name=name, size=detail.size, box=box, levels=detail.signature[1]))
+    detail.region_folder = folder
+    detail.pending = tile
+    return True
+
+
+def _update_region(detail, now):
+    # A pan can replace an unread request. A worker that has already begun
+    # publishing the old box cannot send more. Never spawn a second renderer.
+    if not detail.demand or now < detail.due:
+        return
+    demand, detail.demand = detail.demand, ()
+    if not detail.pending or detail.region_bound:
+        return
+    box = film_tile.visible_box(detail.size, *demand)
+    if box and not _covers(detail.pending.box, box):
+        from . import film_preview
+        _offer_region(detail, film_preview._job, box)
+
+
+def finish_region(job, scene=None, image=None):
+    """Consume an atomic crop before job cleanup, or retire it on any miss."""
+    detail = _detail
+    if (not detail or not detail.region_folder or detail.region_bound
+            or detail.region_folder != job.done.parent):
+        return
+    try:
+        if (image is None or job.key != detail.key or job.signature != detail.signature[0]
+                or job.owner_scene != scene.session_uid or tuple(image.size) != detail.size):
+            clear()
+            return
+        load()
+        if detail is not _detail:
+            return
+        if not detail.tiles:
+            clear()
+            return
+        # Only the verified Film image can change at this boundary. Keep
+        # the original source identity, recipe, levels and both revisions.
+        detail.inputs['previous'] = bpy.path.abspath(image.filepath, library=image.library)
+        detail.late_files = (detail.late_files[0], _file_id(Path(detail.inputs['previous'])))
+        detail.signature = (*detail.signature[:2], image.session_uid)
+        if detail.invalidated() or not _current(scene, detail):
+            clear()
+            return
+        detail.region_bound = True
+    except Exception as exc:
+        clear()
+        print('Photo detail handoff unavailable:', exc)
+
+
 def _zoom_during_scan(scene, views, now):
-    """Give a late zoom one bounded pan worker, leaving the full scan in place."""
+    """Prefer a fast tile, else take the region directly from the ongoing scan."""
     global _detail, _at_fit
     from . import film_preview, jobs
     detail = _at_fit
@@ -662,12 +734,19 @@ def _zoom_during_scan(scene, views, now):
         return
     span = view.width / scale, view.height / scale
     plan = film_tile.plan(detail.recipe, detail.size, view.center, span)
-    if (not plan or not _can_pan(plan) or not _current(scene, detail)
-            or not _start_cold(detail, plan, job, now, initial=True)):
+    if not _current(scene, detail):
         return
+    if plan and _can_pan(plan) and _start_cold(detail, plan, job, now, initial=True):
+        _detail = detail
+        _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
+    else:
+        # No approximations for diffusion or halation. The completed scan
+        # already contains all spatial effects even if a local plan is unsafe.
+        box = plan['box'] if plan else film_tile.visible_box(detail.size, view.center, span)
+        if not _offer_region(detail, job, box):
+            return
+        _detail = detail
     detail.started, detail.due, detail.view, detail.span = now, 0., view, span
-    _detail = detail
-    _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
 
 
 def poll(scene, views):
@@ -686,7 +765,10 @@ def poll(scene, views):
         else:
             load()
             if _detail is detail:
-                _pan(detail, time.monotonic())
+                if detail.region_folder:
+                    _update_region(detail, time.monotonic())
+                else:
+                    _pan(detail, time.monotonic())
     except Exception as exc:
         clear()
         print('Photo detail expired:', exc)
@@ -739,6 +821,8 @@ def load():
                     clear()
             return
         x, y, right, top = tile.box
+        if detail.region_folder and not tile.area * 16 < tile.path.stat().st_size <= tile.area * 16 + 4096:
+            raise ValueError('Invalid Film region size')
         pixels = np.load(tile.path, allow_pickle=False)
         if not detail.tiles and detail.slot:
             detail.awaiting_draw = tile.path
@@ -768,6 +852,10 @@ def _draw():
     detail = _detail
     if not detail or detail.invalidated():
         return
+    if detail.region_folder:
+        from . import jobs
+        if jobs.export_running() or bpy.app.is_job_running('RENDER'):
+            return
     ctx = bpy.context
     space = ctx.space_data
     image = space.image

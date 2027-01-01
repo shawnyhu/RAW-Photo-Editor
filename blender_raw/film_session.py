@@ -7,6 +7,7 @@ folder and each request's scratch directory, including on native crashes.
 from hashlib import file_digest
 import json
 from pathlib import Path
+from shutil import disk_usage
 import time
 import traceback
 
@@ -167,8 +168,11 @@ def _take_pan(slot):
 
 def _display_pixels(pixels, plan, levels):
     import numpy as np
-    import film_tile
-    import levels_math
+    if __package__:
+        from . import film_tile, levels_math
+    else:
+        import film_tile
+        import levels_math
 
     alpha = pixels[..., 3]
     if not (alpha == 1).all():
@@ -197,6 +201,61 @@ def _display_pixels(pixels, plan, levels):
         if hi < extent:
             along[:, -len(ramp):] *= ramp[::-1]
     return True
+
+
+def _publish_region(request, pixels, bounds):
+    """A late zoom can read this native scan before the EXR and Viewer finish."""
+    import re
+    from tempfile import NamedTemporaryFile
+    import numpy as np
+    if __package__:
+        from . import levels_math
+    else:
+        import levels_math
+
+    # A newer pan may replace this request. Its unique output name prevents
+    # the parent from displaying an earlier crop at the new coordinates.
+    with request.open('rb') as stream:
+        data = stream.read(4097)
+    if len(data) > 4096:
+        return
+    req = json.loads(data)
+    name = req['name']
+    height, width, _ = pixels.shape
+    if (not re.fullmatch(r'region-[0-9a-f]{32}', name) or req['size'] != [width, height]
+            or width * height > 24_000_000 or pixels.dtype != np.float32):
+        return
+    x, y, right, top = req['box']
+    if (not all(type(v) is int for v in req['box'])
+            or not (0 <= x < right <= width and 0 <= y < top <= height)
+            or (right - x) * (top - y) > 3_000_000):
+        return
+    area = (right - x) * (top - y)
+    # Leave space for the complete float EXR and compression overhead.
+    if area >= width * height or disk_usage(request.parent).free < pixels.nbytes + area * 16 + (64 << 20):
+        return
+    levels = req['levels']
+    if levels == 'auto':
+        if not bounds:
+            return  # No scope. Never meter the crop or reuse the Fit endpoints.
+        limits = levels_math.auto_points(*bounds)
+        levels = levels_math.even_points(*limits) if limits else None
+    elif levels is not None:
+        levels = levels_math.validate_handles(levels)
+
+    # The EXR and scope own the top-down float scan. Always copy the region,
+    # even a contiguous single row: Levels and feathering operate in place.
+    visible = pixels[height-top:height-y, x:right][::-1].copy()
+    if not _display_pixels(visible, req, levels):
+        return
+    tmp = NamedTemporaryFile(dir=request.parent, delete=False)
+    try:
+        with tmp:
+            np.save(tmp, visible, allow_pickle=False)
+        Path(tmp.name).replace(request.with_name(name + '.npy'))
+        return area
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def _detail(folder, req, session):
@@ -378,6 +437,7 @@ def serve(folder, load):
                                             draft_cache=draft_cache if req['draft'] else None, timings=timings,
                                             scope=scope, receipt=receipt,
                                             exchange_budget=req.get('exchange_budget', 0),
+                                            region=(work / 'region.json') if direct else None,
                                             before_render=(lambda claim: _submit(work, claim=claim)) if direct else None)
                 if not req['draft'] and req.get('verify_cache'):
                     if timings is not None:

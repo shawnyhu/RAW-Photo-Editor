@@ -19,7 +19,7 @@ _HEADER = struct.Struct('<IIff')
 _recent = OrderedDict()
 
 
-def write(path, pixels):
+def write(path, pixels, *, bounds=None):
     """The EXR has top-down rows. Match image.pixels sampling from the bottom."""
     sample = levels_math.analyze(pixels, flip_y=True)
     header = _HEADER.pack(sample.width, sample.height, sample.low, sample.high)
@@ -28,6 +28,8 @@ def write(path, pixels):
     with path.open('wb') as stream:
         stream.write(header)
         stream.write(sample.rgb)
+    if bounds is not None:
+        bounds[:] = sample.low, sample.high
     return digest.hexdigest()
 
 

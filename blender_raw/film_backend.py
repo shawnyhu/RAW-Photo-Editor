@@ -299,18 +299,50 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
     return pixels, domain, alpha is None
 
 
+def _write_scope(scope, destination, pixels, *, bounds=None):
+    if __package__:
+        from . import film_scope
+    else:
+        import film_scope
+    try:
+        scope['digest'] = film_scope.write(Path(destination).with_suffix('.rgb'), pixels, bounds=bounds)
+    except (MemoryError, OSError, ValueError, OverflowError, RuntimeError):
+        pass  # Optional. The host can always sample the loaded image.
+
+
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
             released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None,
-            receipt=None, exchange_budget=0, before_render=None):
+            receipt=None, exchange_budget=0, before_render=None, region=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
                                             draft_cache=draft_cache, timings=timings,
                                             receipt=receipt if interactive and not temporary else None,
                                             reuse=memory and temporary and not interactive,
                                             before_render=before_render)
+    height, width, count = pixels.shape
+    if (region is not None and interactive and receipt is not None and not draft and not temporary
+            and count == 4 and opaque):
+        try:
+            if region.is_file():
+                if __package__:
+                    from . import film_session
+                else:
+                    import film_session
+                # Run the usual histogram once, just earlier. Auto uses the
+                # exact extrema of this native frame, including off-screen pixels.
+                bounds = []
+                if scope is not None:
+                    _write_scope(scope, destination, pixels, bounds=bounds)
+                    scope = None
+                if timings is not None:
+                    start = monotonic()
+                area = film_session._publish_region(region, pixels, bounds)
+                if timings is not None and area:
+                    timings.update(region_pixels=area, region_s=monotonic() - start)
+        except Exception:
+            pass  # Optional, including a late pan or a disappearing work folder.
     if timings is not None:
         writing = monotonic()
-    height, width, count = pixels.shape
     # A large result may replace one released float decode of at least the
     # same dimensions in pixels. Never extend the allowance beyond 33 MP.
     limit = max(16_000_000, min(released_pixels, 33_000_000))
@@ -349,12 +381,5 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         timings['write_s'] = monotonic()-writing
         timings['stored_channels'] = spec.nchannels
     if scope is not None and interactive and not draft and opaque and count == 4:
-        if __package__:
-            from . import film_scope
-        else:
-            import film_scope
-        try:
-            scope['digest'] = film_scope.write(Path(destination).with_suffix('.rgb'), pixels)
-        except (MemoryError, OSError, ValueError, OverflowError):
-            pass  # Optional. The host can always sample the loaded image.
+        _write_scope(scope, destination, pixels)
     return domain

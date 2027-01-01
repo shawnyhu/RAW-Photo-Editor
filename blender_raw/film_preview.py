@@ -39,6 +39,9 @@ class PreviewJob:
         return Path(self.snapshot_dir.name) / "done.json"
 
     def cleanup(self):
+        if self.scan:
+            from . import viewport_tile
+            viewport_tile.finish_region(self)
         if not self.interactive:
             self.worker_dir.cleanup()
         self.snapshot_dir.cleanup()
@@ -966,6 +969,8 @@ def _complete(job, active):
         if job.interactive:
             _session.rendered = True
             if job.scan and job.signature[1]:
+                from . import viewport_tile
+                viewport_tile.finish_region(job, scene, image)
                 job.scan.finished(record.get('size', ()), record.get('scan_seconds'))
         if pending:
             _pending.pop(job.key, None)
