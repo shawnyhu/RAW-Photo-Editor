@@ -367,3 +367,29 @@ with TemporaryDirectory() as scratch:
             engine.render_rgba(np.ones((16, 16, 4), np.float32), grain=True, grain_model=1,
                                _draft=True, _tile=(128, 128, 0, 0))
 print('PASS full-EV Film detail, shared preview pipeline, linear RGBA and edge parity', flush=True)
+
+# Diagnostic only. Compare different padded alignments against the same full-frame scan.
+if '--real-film' in sys.argv and sys.platform == 'darwin':
+    with TemporaryDirectory() as scratch, engine.preview_session():
+        folder = Path(scratch)
+        for dims in ((1280,768), (1537,1057)):
+            source, target = folder / 'phase.exr', folder / 'roi.npy'
+            chart(source, dims, 3)
+            recipe = dict(RECIPE, film='fujifilm_eterna_250', grain=True, grain_model=1)
+            params = engine.stock_defaults(recipe['film'])['parameters']
+            recipe['parameters'] = dict(recipe['parameters'], **{k: v for k, v in params.items() if k.startswith('grain')})
+            reference_frame = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
+            for step in (1, 2, 4, 8, 16, 32, 64, 128):
+                errors=[]
+                for focus in ((.57,.41), (.62,.425), (.28,.52)):
+                    probe = film_tile.plan(recipe, dims, focus, (185,151))
+                    x, y, right, top = probe['box']
+                    l, b, r, t = probe['padded']
+                    w,h = dims
+                    u,v = (l//step)*step, ((h-t)//step)*step
+                    probe['padded'] = u, h-min(h, ((h-b+step-1)//step)*step), min(w,((r+step-1)//step)*step), h-v
+                    probe['recipe']['_tile'] = (*dims, u, v)
+                    film_tile.render(probe,source,.375,target)
+                    result = np.load(target, allow_pickle=False)
+                    errors.append(float(np.max(np.abs(result-reference_frame[y:top, x:right]))))
+                print('PERF_ALIGNMENT', dims, step, errors, flush=True)
