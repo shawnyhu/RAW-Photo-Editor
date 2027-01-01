@@ -3,12 +3,16 @@
 
 blender -b --offline-mode --python-exit-code 1 -P tests/reader_transport_benchmark.py
 
+On Apple Silicon add -- --large-original to exercise the guarded full-size
+Reader path with 7008x4672 RGB, including the real cache space check.
+
 First load means a new Image ID, not a cold OS disk cache. Source preparation,
 pixel checks and statistics are outside the timings. Only one EXR is kept.
 """
 from contextlib import closing
 from hashlib import sha256
 import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -20,7 +24,8 @@ import OpenImageIO as oiio
 from bl_ext.user_default.raw_photo_editor import catalog, raw_backend as raw
 
 
-WIDTH, HEIGHT = 3600, 2400
+large = '--large-original' in sys.argv
+WIDTH, HEIGHT = (7008, 4672) if large else (3600, 2400)
 
 
 def source(folder, kind):
@@ -62,8 +67,15 @@ def measure(folder, kind, trial, codec, pixels, options):
     key = sha256(f'{kind}-{trial}-{codec}'.encode()).hexdigest()
     path = folder / (key + '.exr')
     request = dict(key=key, output=str(path))
+    if large:
+        from bl_ext.user_default.raw_photo_editor import reader_exchange
+        settings = dict(camera_input='IMAGE' if kind == 'jpeg' else 'AUTO', preview=False)
+        offer = dict(request, mode='preview', settings=settings, source='input.jpg' if kind == 'jpeg' else 'input.dng')
+        budget = reader_exchange.offer(offer) if codec == 'none' else 0
+        assert bool(budget) == (codec == 'none')
+        options = dict(options, reader_budget=budget)
     start = perf_counter()
-    raw._write_image(path, pixels, **options, fast_zip=True, temporary=codec == 'none')
+    raw._write_image(path, pixels, **options, fast_zip=True, temporary=not large and codec == 'none')
     written = perf_counter()
     image = catalog._cached_image(request)
     loaded = perf_counter()
@@ -94,11 +106,18 @@ def measure(folder, kind, trial, codec, pixels, options):
 
 assert bpy.app.background
 with TemporaryDirectory() as temp:
+    if large:
+        assert sys.platform == 'darwin'
     for kind in ('jpeg', 'camera_rgb'):
         pixels, options = source(Path(temp), kind)
         reference = None
         for trial, codec in enumerate(('zip', 'none', 'none', 'zip'), 1):
-            result = measure(Path(temp), kind, trial, codec, pixels, options)
+            if large:
+                # Each request owns its marker. Don't let the next trial see it.
+                with TemporaryDirectory(dir=temp, prefix='.refine-test-') as stage:
+                    result = measure(Path(stage), kind, trial, codec, pixels, options)
+            else:
+                result = measure(Path(temp), kind, trial, codec, pixels, options)
             if reference is None:
                 reference = result
             assert result == reference, (kind, trial, codec)
