@@ -39,6 +39,9 @@ timer intervals, viewport operations, test pixel reads and full-frame checks.
 With --six-stages or --learn-scan, add --trace-passive to delay pixel checks
 until after the timer stops. The six-stage probe uses the matching POST_PIXEL
 draw and View2D framing in place of querying the Viewer's buffer dimensions.
+Use --native-large with --six-stages --trace-passive --trace-gaps --trace-draw
+for a 6048×4032 JPEG and the full-size Reader cache loading times.
+Add --large-zoom to request actual pixels as soon as Fit is visible.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -103,6 +106,15 @@ if args[1:2] == ['--camera-source']:
     camera_size = int(args[3]), int(args[4])
     assert camera_source.is_file() and min(camera_size) > 0 and max(camera_size) > 1024
     args[1:] = ['--six-stages', '--trace-gaps', '--trace-passive']
+native_large = '--native-large' in args
+large_zoom = '--large-zoom' in args
+if large_zoom:
+    assert native_large
+    args.remove('--large-zoom')
+if native_large:
+    args.remove('--native-large')
+    assert not camera_source and sorted(args[1:]) == [
+        '--six-stages', '--trace-draw', '--trace-gaps', '--trace-passive']
 # In passive traces a ready token is a state transition, not proof of a
 # visible pixel. Keep framebuffer inspection and verify both float buffers
 # outside the timed loop. Ordinary runs still check each transition.
@@ -199,6 +211,8 @@ assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
+if native_large:
+    WIDTH, HEIGHT = 6048, 4032
 if camera_source:
     WIDTH, HEIGHT = camera_size
 if '--large-fit' in args:
@@ -434,7 +448,8 @@ def observe_look(look, region, photo, viewer, size):
             return
     frame = view(region)
     fill = max(frame[2] / region.width, frame[3] / region.height)
-    if not (.90 <= fill <= 1.01 and np.allclose(frame[:2], .5, atol=.01)):
+    scale_matches = abs(frame[2] - WIDTH) < 2 if native and large_zoom else .90 <= fill <= 1.01
+    if not (scale_matches and np.allclose(frame[:2], .5, atol=.01)):
         return
     if token != edited_preview._signature(scene):
         return
@@ -1633,6 +1648,18 @@ def check_automatic(window, area, region, red, blue, select):
                 assert launches == [native[red.uid], native[blue.uid], native[red.uid]], launches
                 print('PASS cancelled automatic read discarded before returning to original', flush=True)
                 return
+        elif large_zoom:
+            from shutil import disk_usage
+            from bl_ext.user_default.raw_photo_editor import focus_memory, viewer_resolution
+            print('PERF_LARGE_REQUEST', f'available={focus_memory.available()}',
+                  f'free={disk_usage(catalog.cache_dir()).free}',
+                  f'idle_space={int(viewer_resolution._enough_space(red.image.size, WIDTH))}',
+                  f'elapsed={monotonic()-start:.6f}', flush=True)
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+            after = yield from wait_frame(area, region, red, 'large actual pixels', start, full=True, look=look)
+            assert abs(after[2] - WIDTH) < 2 and max(abs(after[:2]-initial[:2])*after[2:]) < 3., (initial, after)
+            assert 0 < look['fit'] < look['native'] and red.decode_key == native[red.uid]
         else:
             yield from settled_fit(red, start, 'first automatic', initial)
         assert launches == [native[red.uid]], launches
@@ -2114,6 +2141,19 @@ def trace_preview(patches, area, region):
             (adaptive_preview.preview_view, ('capture_views', 'restore_views'))):
         for name in names:
             patches.enter_context(patch.object(owner, name, trace_call(name, getattr(owner, name))))
+
+    if native_large:
+        cached_image = catalog._cached_image
+
+        def timed_cache(*params, **options):
+            begin = monotonic()
+            image = cached_image(*params, **options)
+            end = monotonic()
+            if image is not None and tuple(image.size) == (WIDTH, HEIGHT):
+                print('PERF_LARGE_LOAD', options.get('role', 'photo'), f'ms={(end-begin)*1000:.4f}', flush=True)
+            return image
+
+        patches.enter_context(patch.object(catalog, '_cached_image', timed_cache))
 
     if hasattr(edited_preview, '_after_paint'):
         settle = edited_preview._after_paint
