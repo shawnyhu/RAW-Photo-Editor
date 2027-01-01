@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.36 — 2027-01-01
+
+- The moving progress bar follows the top edge of the Viewer. It can refresh separately from the photograph. The active node, tile count and elapsed seconds stay directly below it. With a hidden or bottom header the complete indicator stays inside the image area.
+
 ## 1.5.1-beta.35 — 2027-01-01
 
 - The progress indicator follows the actual window refresh rate. During zooming and panning it uses existing redraws, and after a slow frame it gives the editor time to handle input. Simultaneous preview jobs share the label below the bar. Waiting jobs no longer hide the active node.

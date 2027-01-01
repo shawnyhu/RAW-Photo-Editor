@@ -13,7 +13,7 @@ from . import (adaptive_preview, compositor, edited_preview, film_preview, galle
                retouch_node, smart_preview, viewer_background, viewport_tile)
 
 
-_handle = _shader = None
+_handle = _header_handle = _shader = None
 _sessions = {}
 _INTERVAL = 1. / 40.
 _HISTORY = ('load_pre', 'undo_pre', 'redo_pre')
@@ -28,6 +28,9 @@ class _Session:
     sample: float = 0.
     due: float = 0.
     interval: float = _INTERVAL
+    split: bool = False
+    caption: tuple = ()
+    track: tuple = ()
     total: int = 0
     fill: float = 0.
     target: float = 0.
@@ -48,6 +51,12 @@ class _Session:
             if now - self.requested < 1.:
                 return False
             self.requested = self.sample = now
+            return True
+        if self.split:
+            # The small header is a separate draw region. A slow image
+            # handoff should not slow its animation for the next seconds.
+            self.requested = now
+            self.sample = 0.
             return True
         if self.sample:
             turn = now - self.sample
@@ -117,7 +126,7 @@ def _processing(scene, uid):
     return active, waiting or any(key[0] in enabled for key in film_preview._pending)
 
 
-def _stage(context):
+def _stage(context, region=None):
     scene, image = context.scene, context.space_data.image
     uid = scene.get(compositor.PHOTO_TAG)
     if not uid or jobs.export_running() or bpy.app.is_job_running('RENDER'):
@@ -127,7 +136,7 @@ def _stage(context):
     if not image and not edited_preview.awaiting_viewer(context):
         return
     active, waiting = _processing(scene, uid)
-    counts = viewport_tile.progress(scene, context.region) if image else None
+    counts = viewport_tile.progress(scene, region or context.region) if image else None
     if counts and 0 <= counts[0] < counts[1]:
         active.add('Film')
     else:
@@ -160,36 +169,26 @@ def _key(window, region):
     return window.as_pointer(), region.as_pointer()
 
 
-def _paint(context, label, elapsed, counts):
+def _top(area, region):
+    # A hidden, bottom or detached header cannot share an edge with the
+    # caption. Keep the original in-canvas animation in those editors.
+    return next((r for r in area.regions if r.type == 'HEADER' and r.height > 2
+                 and r.width > 2 and abs(r.y - region.y - region.height) <= 1), None)
+
+
+def _window(area):
+    return next((r for r in area.regions if r.type == 'WINDOW'), None)
+
+
+def _rectangles(rects):
     global _shader
-    region = context.region
-    scale = max(.75, context.preferences.system.ui_scale)
-    left, right = gallery.visible_horizontal_span(context)
-    margin, pad, height = (round(n * scale) for n in (12, 9, 38))
-    width = min(round(240 * scale), right - left - 2 * margin)
-    if width < 100 * scale or region.height < height + 2 * margin:
-        return
-    x, y = left + margin, region.height - margin - height
-    span, thickness = width - 2 * pad, max(2, round(3 * scale))
-    fill = _sessions[_key(context.window, region)].fraction(elapsed, counts)
     vertices, colors = [], []
 
-    def rect(x, y, w, h, color):
+    for x, y, w, h, color in rects:
         if w > 0:
             vertices.extend(((x, y), (x+w, y), (x+w, y+h), (x, y), (x+w, y+h), (x, y+h)))
             colors.extend([color] * 6)
 
-    rect(x, y, width, height, (.035, .042, .052, .88))
-    x += pad
-    top = y + height - pad - thickness
-    rect(x, top, span, thickness, (.26, .29, .34, .84))
-    rect(x, top, fill * span, thickness, (.20, .58, 1., 1.))
-    # The travelling light is an activity indicator, independent of worker
-    # messages and frame rate. Wrap at the edges without a pause or jump.
-    offset = (elapsed / 1.25) % 1.
-    for start in (offset - 1., offset):
-        a, b = max(start, 0.), min(start + .24, 1.)
-        rect(x + span * a, top, (b - a) * span, thickness, (.52, .82, 1., .95))
     if _shader is None:
         _shader = gpu.shader.from_builtin('SMOOTH_COLOR')
     batch = batch_for_shader(_shader, 'TRIS', {'pos': vertices, 'color': colors})
@@ -199,23 +198,94 @@ def _paint(context, label, elapsed, counts):
         gpu.state.depth_test_set('NONE')
         _shader.bind()
         batch.draw(_shader)
-        size = max(8, round(12 * scale))
-        blf.size(0, size)
-        info = (f'{counts[0]}/{counts[1]}   ' if counts else '') + f'{elapsed:.1f} s'
-        available = span - blf.dimensions(0, info)[0]
-        gallery._label(label, x, y + pad, size, (.98, .98, 1., 1.), width=available - pad)
-        gallery._label(info, x + available, y + pad, size, (.74, .83, .96, 1.))
     finally:
         gpu.state.depth_test_set(depth)
         gpu.state.blend_set(blend)
+
+
+def _paint(context, label, elapsed, counts):
+    """Animate the thin track. With a top header this draw never visits the photo."""
+    region = _window(context.area) if context.region.type == 'HEADER' else context.region
+    session = _sessions[_key(context.window, region)]
+    if not session.track:
+        return
+    x, top, span, thickness = session.track
+    fill = session.fraction(elapsed, counts)
+    rects = [(x, top, span, thickness, (.26, .29, .34, .84)),
+             (x, top, fill * span, thickness, (.20, .58, 1., 1.))]
+    # The travelling light is an activity indicator, independent of worker
+    # messages and frame rate. Wrap at the edges without a pause or jump.
+    offset = (elapsed / 1.25) % 1.
+    for start in (offset - 1., offset):
+        a, b = max(start, 0.), min(start + .24, 1.)
+        rects.append((x + span * a, top, (b - a) * span, thickness, (.52, .82, 1., .95)))
+    _rectangles(rects)
+
+
+def _caption(context, label, elapsed, counts):
+    region = context.region
+    session = _sessions[_key(context.window, region)]
+    scale = max(.75, context.preferences.system.ui_scale)
+    left, right = gallery.visible_horizontal_span(context)
+    margin, pad = round(12 * scale), round(8 * scale)
+    width = min(round(240 * scale), right - left - 2 * margin)
+    height = round((28 if session.split else 38) * scale)
+    if width < 100 * scale or region.height < height + 2 * margin:
+        session.track = ()
+        return
+    x = left + margin
+    y = region.height - height - (0 if session.split else margin)
+    thickness = max(2, round(3 * scale))
+    if session.split:
+        header = _top(context.area, region)
+        session.track = x + region.x - header.x, 0, width, thickness
+    else:
+        session.track = x + pad, y + height - pad - thickness, width - 2 * pad, thickness
+    _rectangles([(x, y, width, height, (.035, .042, .052, .88))])
+    size = max(8, round(12 * scale))
+    blf.size(0, size)
+    info = (f'{counts[0]}/{counts[1]}   ' if counts else '') + f'{int(elapsed)} s'
+    available = width - 2 * pad - blf.dimensions(0, info)[0]
+    gallery._label(label, x + pad, y + pad, size, (.98, .98, 1., 1.), width=available - pad)
+    gallery._label(info, x + pad + available, y + pad, size, (.74, .83, .96, 1.))
+
+
+def _draw_header():
+    context = bpy.context
+    if not _sessions:
+        return
+    region = _window(context.area)
+    if not region:
+        return
+    session = _sessions.get(_key(context.window, region))
+    if not session or not session.split:
+        return
+    now = monotonic()
+    session.painted(now)
+    if (not viewer_background.is_viewer(context)
+            or session.identity != (context.scene.session_uid, adaptive_preview._selection)
+            or _top(context.area, region) != context.region):
+        region.tag_redraw()
+        return
+    stage = _stage(context, region)
+    elapsed = now - session.started
+    if not stage or session.caption != (stage, int(elapsed)):
+        region.tag_redraw()
+    if stage:
+        _paint(context, stage[0], elapsed, stage[1])
 
 
 def _draw():
     context = bpy.context
     key = _key(context.window, context.region)
     stage = _stage(context) if viewer_background.is_viewer(context) else None
+    if not stage and key not in _sessions:
+        return
+    header = _top(context.area, context.region)
     if not stage:
-        _sessions.pop(key, None)
+        old = _sessions.pop(key, None)
+        if old and old.split and header:
+            header.tag_redraw()
         return
     now = monotonic()
     identity = context.scene.session_uid, adaptive_preview._selection
@@ -224,12 +294,17 @@ def _draw():
         session = _sessions[key] = _Session(identity, now)
         if not bpy.app.timers.is_registered(_pulse):
             bpy.app.timers.register(_pulse, first_interval=_INTERVAL)
-    session.painted(now)
-    _paint(context, stage[0], now - session.started, stage[1])
+    elapsed = now - session.started
+    session.split = header is not None
+    session.caption = stage, int(elapsed)
+    _caption(context, stage[0], elapsed, stage[1])
+    if not session.split:
+        session.painted(now)
+        _paint(context, stage[0], elapsed, stage[1])
 
 
 def _pulse():
-    """Only redraw the active WINDOW. Never refresh headers, sidebars or the node graph."""
+    """Request only the moving track, coalescing updates within one editor."""
     if not _sessions:
         return None
     now = monotonic()
@@ -246,7 +321,8 @@ def _pulse():
                 if session and region.width > 1 and region.height > 1:
                     visible.add(key)
                     if session.needs_redraw(now):
-                        region.tag_redraw()
+                        header = _top(area, region) if session.split else None
+                        (header or region).tag_redraw()
     for key in _sessions.keys() - visible:
         del _sessions[key]
     return _INTERVAL if _sessions else None
@@ -260,18 +336,20 @@ def _reset(*_):
 
 
 def register():
-    global _handle
+    global _handle, _header_handle
     if not bpy.app.background and _handle is None:
         _handle = bpy.types.SpaceImageEditor.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
+        _header_handle = bpy.types.SpaceImageEditor.draw_handler_add(_draw_header, (), 'HEADER', 'POST_PIXEL')
         for name in _HISTORY:
             getattr(bpy.app.handlers, name).append(_reset)
 
 
 def unregister():
-    global _handle, _shader
+    global _handle, _header_handle, _shader
     if _handle is not None:
         bpy.types.SpaceImageEditor.draw_handler_remove(_handle, 'WINDOW')
-        _handle = _shader = None
+        bpy.types.SpaceImageEditor.draw_handler_remove(_header_handle, 'HEADER')
+        _handle = _header_handle = _shader = None
         for name in _HISTORY:
             getattr(bpy.app.handlers, name).remove(_reset)
     _reset()

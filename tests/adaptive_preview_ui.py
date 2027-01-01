@@ -2527,6 +2527,8 @@ def trace_overlay(patches, region, photo):
     if not hud:
         return
     paint = hud._paint
+    caption = getattr(hud, "_caption", None)
+    captions = []
     history = []
     stages = []
     renders = []
@@ -2535,8 +2537,17 @@ def trace_overlay(patches, region, photo):
     def observe(ctx, label, elapsed, counts):
         start = monotonic()
         result = paint(ctx, label, elapsed, counts)
+        if (ctx.scene == photo.scene and (ctx.region == region or
+                (ctx.region.type == 'HEADER' and region in list(ctx.area.regions)))):
+            history.append((start, elapsed, monotonic() - start, ctx.region.type))
+            if caption is None and (not stages or stages[-1] != (label, counts)):
+                stages.append((label, counts))
+        return result
+
+    def observe_caption(ctx, label, elapsed, counts):
+        result = caption(ctx, label, elapsed, counts)
         if ctx.region == region and ctx.scene == photo.scene:
-            history.append((start, elapsed, monotonic() - start))
+            captions.append(elapsed)
             record = label, counts
             if not stages or stages[-1] != record:
                 stages.append(record)
@@ -2564,12 +2575,16 @@ def trace_overlay(patches, region, photo):
         gaps = [(b[0] - a[0])*1000 for a, b in zip(history, history[1:]) if b[1] > a[1]]
         print('PERF_OVERLAY', json.dumps(dict(
             draws=len(history), frames=len(gaps), stages=stages[:64], plans=renders[:16], uploads=uploads[:64],
+            headers=sum(s[3] == 'HEADER' for s in history), captions=len(captions),
+            max_ms=round(max(gaps), 3) if gaps else None,
             interval_ms=round(float(np.median(gaps)), 3) if gaps else None,
             p95_ms=round(float(np.percentile(gaps, 95)), 3) if gaps else None,
             paint_ms=round(float(np.median([s[2] for s in history]))*1000, 4) if history else None,
         )), flush=True)
 
     patches.enter_context(patch.object(hud, '_paint', observe))
+    if caption:
+        patches.enter_context(patch.object(hud, '_caption', observe_caption))
     patches.enter_context(patch.object(tiles, '_priority_plan', schedule))
     patches.enter_context(patch.object(mosaic, 'draw', upload))
     patches.callback(report)

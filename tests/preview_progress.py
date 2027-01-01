@@ -64,24 +64,34 @@ def launch(scene, root, kind, *, nested=False):
     return job
 
 
-def visibility():
+def editor(header_height=0):
     # No image pixels, dimensions or GPU objects exist in this fixture.
     window = NS(as_pointer=lambda: 1)
-    region = NS(as_pointer=lambda: 2, type='WINDOW', width=600, height=400, tag_redraw=Mock())
-    header = NS(as_pointer=lambda: 3, type='HEADER', tag_redraw=Mock())
-    window.screen = NS(areas=[NS(type='IMAGE_EDITOR', regions=[header, region])])
+    region = NS(as_pointer=lambda: 2, type='WINDOW', x=0, y=0, width=600, height=400, tag_redraw=Mock())
+    header = NS(as_pointer=lambda: 3, type='HEADER', x=0, y=region.height,
+                width=region.width, height=header_height, tag_redraw=Mock())
+    area = NS(type='IMAGE_EDITOR', regions=[header, region])
+    window.screen = NS(areas=[area])
     scene = ID(101, hud.compositor.PHOTO_TAG, 'current')
     scene.compositor_effects = [
         NS(node_group=NS(session_uid=i), enable_for_preview=True) for i in (4, 5)]
     space = NS(type='IMAGE_EDITOR', mode='VIEW', image=NS(type='COMPOSITING'))
-    context = NS(window=window, window_manager=NS(windows=[window]), region=region, scene=scene,
-                 space_data=space, workspace={'blender_raw_workspace': True})
+    return NS(window=window, window_manager=NS(windows=[window]), area=area, region=region, scene=scene,
+              space_data=space, workspace={'blender_raw_workspace': True},
+              preferences=NS(system=NS(ui_scale=1.)))
+
+
+def visibility():
+    context = editor()
+    window, scene, space = context.window, context.scene, context.space_data
+    header, region = context.area.regions
     app = NS(timers=bpy.app.timers, is_job_running=Mock(return_value=False))
     with ExitStack() as stack:
         def replace(module, name, value):
             return stack.enter_context(patch.object(module, name, value, create=True))
         replace(hud, 'bpy', NS(app=app, context=context))
         paint = replace(hud, '_paint', Mock())
+        caption = replace(hud, '_caption', Mock())
         clock = replace(hud, 'monotonic', Mock(return_value=10.))
         tiles = replace(hud.viewport_tile, 'progress', Mock(return_value=None))
         replace(hud.jobs, '_pending', {('other', 'preview'): 0})
@@ -105,6 +115,7 @@ def visibility():
         hud.jobs._pending['current', 'preview'] = 1
         hud._draw()
         assert paint.call_args.args[1:] == ('Preparing preview', 0., None)
+        assert caption.call_args.args[1:] == ('Preparing preview', 0., None)
         hud.jobs._active['current', 'preview'] = running
         assert hud._stage(context) == ('Raw Reader', None)
         assert bpy.app.timers.is_registered(hud._pulse)
@@ -208,8 +219,61 @@ def visibility():
         assert not hud._stage(context)
 
 
+def top_header():
+    """Advancing the clock should not force a new image draw on every frame."""
+    context = editor(header_height=27)
+    header, region = context.area.regions
+    app = NS(timers=bpy.app.timers, is_job_running=Mock(return_value=False))
+    with (patch.object(hud, 'bpy', NS(app=app, context=context)),
+          patch.object(hud, '_paint') as paint, patch.object(hud, '_caption') as caption,
+          patch.object(hud, 'monotonic', return_value=20.) as clock,
+          patch.object(hud, '_stage', return_value=('Raw Reader', None)) as stage,
+          ExitStack() as cleanup):
+        cleanup.callback(hud._reset)
+        hud._draw()
+        caption.assert_called_once_with(context, 'Raw Reader', 0., None)
+        paint.assert_not_called()
+        with patch.object(context, 'region', header):
+            hud._draw_header()
+            paint.assert_called_once_with(context, 'Raw Reader', 0., None)
+        header.tag_redraw.reset_mock()
+        for frame in range(1, 5):
+            clock.return_value = 20. + frame * .03
+            hud._pulse()
+            assert header.tag_redraw.call_count == frame
+            with patch.object(context, 'region', header):
+                hud._draw_header()
+                assert paint.call_count == frame + 1
+                assert paint.call_args.args[1:] == ('Raw Reader', clock.return_value - 20., None)
+        region.tag_redraw.assert_not_called()
+        caption.assert_called_once()
+
+        # A node transition updates the caption once without resetting time.
+        stage.return_value = 'Film Simulation', (1, 5)
+        clock.return_value += .03
+        hud._pulse()
+        with patch.object(context, 'region', header):
+            hud._draw_header()
+        region.tag_redraw.assert_called_once()
+        hud._draw()
+        assert caption.call_count == 2
+        assert caption.call_args.args[1:] == ('Film Simulation', clock.return_value - 20., (1, 5))
+
+        # Completion must clear the last caption even if the Viewer is idle.
+        region.tag_redraw.reset_mock()
+        stage.return_value = None
+        clock.return_value += .03
+        hud._pulse()
+        with patch.object(context, 'region', header):
+            hud._draw_header()
+        region.tag_redraw.assert_called_once()
+        hud._draw()
+        assert caption.call_count == 2 and not hud._sessions and hud._pulse() is None
+
+
 assert bpy.app.background and hud._handle is None and not hud._sessions
 coverage()
 cadence()
 visibility()
+top_header()
 print('PASS preview progress: ownership, stage, clock, tile coverage, redraw isolation and cleanup')
