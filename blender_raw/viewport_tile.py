@@ -141,6 +141,7 @@ class _Detail:
     # Coordinates only. A new view or grade never inherits another GPU object.
     expand: tuple = ()
     pilot: tuple = ()
+    part_count: int = 0
     uploading: bool = False
     check_at: float = 0.
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
@@ -178,13 +179,14 @@ def progress(scene, region):
             or detail.view.key[0] != scene.session_uid or detail.view.key[4] != region.as_pointer()):
         return
     if detail.expand:
-        return int(detail.drawn), 2
+        return int(detail.drawn), detail.part_count
     tile = detail.pending or (detail.tiles[-1] if detail.tiles else None)
     if tile:
-        if detail.pilot and len(detail.tiles) == 1 and detail.pending and detail.tiles[0].box == detail.pilot:
-            return int(detail.drawn), 2
         if tile.texture is None:
-            return 0, max(1, len(tile.parts))
+            # The pilot already covers the first piece of a steady expansion.
+            # A real pan starts its own count at the new focus.
+            covered = detail.drawn and tile.parts and tile.parts[0] == detail.pilot
+            return int(bool(covered)), max(1, len(tile.parts))
         if isinstance(tile.texture, viewport_texture.Mosaic) and not tile.texture.complete:
             return tile.texture.ready, tile.texture.total
 
@@ -371,6 +373,7 @@ def _priority_plan(detail, plan, center):
     if cost(first) > .65 * cost(plan):
         return plan
     detail.expand, detail.pilot = tuple(plan['box']), tuple(first['box'])
+    detail.part_count = len(parts)
     detail.geometry = ()  # The next draw supplies the live expansion request.
     return first
 

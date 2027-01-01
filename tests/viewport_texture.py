@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from importlib.util import find_spec
 from pathlib import Path
 import sys
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 
@@ -43,26 +43,20 @@ def check_upload(pixels):
     for part in PARTS:
         x, y, r, t = part
         x, y, r, t = x-BOX[0], y-BOX[1], r-BOX[0], t-BOX[1]
-        data, positions, uv = textures._crop(BOX, part, pixels)
+        data = textures._crop(BOX, part, pixels)
         assert data.flags.c_contiguous
-        np.testing.assert_array_equal(data, pixels[max(0, y-1):t+1, max(0, x-1):r+1])
-        assert positions[0] == (x/WIDTH, y/HEIGHT) and positions[2] == (r/WIDTH, t/HEIGHT)
-        h, w = data.shape[:2]
-        i, j = round(uv[0][0]*w), round(uv[0][1]*h)
-        k, l = round(uv[2][0]*w), round(uv[2][1]*h)
-        np.testing.assert_array_equal(data[j:l, i:k], pixels[y:t, x:r])
+        np.testing.assert_array_equal(data, pixels[y:t, x:r])
 
-    gpu = Mock()
-    gpu.matrix.push_pop.side_effect = nullcontext
     order = []
-    batch = Mock()
 
-    def upload(shader, box, part, frame):
+    def upload(box, part, frame):
         assert box == BOX and np.shares_memory(frame, pixels)
         order.append(part)
-        return object(), batch
 
-    with (patch.dict(sys.modules, gpu=gpu), patch.object(textures, '_upload', upload),
+    with (patch.object(textures, '_texture', return_value=object()) as allocate,
+          patch.object(textures, '_target', side_effect=lambda _: nullcontext()),
+          patch.object(textures, '_display') as display,
+          patch.object(textures, '_upload', upload),
           patch.object(textures, 'monotonic', side_effect=[0., .004, .1, .104, .2, .201, .202, .3])):
         mosaic = textures.Mosaic(BOX, pixels.ravel(), PARTS)
         target = PARTS[-1]
@@ -75,8 +69,8 @@ def check_upload(pixels):
         assert mosaic.complete and mosaic.ready == 5 and mosaic._pixels is None
         mosaic.draw((15, -40), WIDTH*2, HEIGHT*2)
         assert len(order) == len(set(order)) == 5
-        assert batch.draw.call_count == 1 + 2 + 5 + 5
-    print('PASS cropped UVs, draw budget, focus change, texture reuse and CPU release')
+        assert display.call_count == 4 and allocate.call_count == 1
+    print('PASS exact texels, draw budget, focus change, texture reuse and CPU release')
 
 
 def check_gpu(pixels):

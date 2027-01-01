@@ -3,7 +3,7 @@
 ## 1.5.1-beta.34 — 2027-01-01
 
 - The top left of the photo viewer now shows a live activity bar, the running node or compositor stage, elapsed time and available tile counts. It clears when the preview settles.
-- At 1:1, large eligible views request the center first, then expand to the visible area. Panning changes the priority of pending work. The viewer uploads exact portions of a shared scan in short batches with overlapping filter samples. Full-frame effects and exports retain their original processing.
+- At 1:1, large eligible views request the center first, then expand to the visible area. Panning changes the priority of pending work. The viewer uploads exact portions of a shared scan in short batches to one texture for consistent filtering. Full-frame effects and exports retain their original processing.
 
 ## 1.5.1-beta.33 — 2027-01-01
 

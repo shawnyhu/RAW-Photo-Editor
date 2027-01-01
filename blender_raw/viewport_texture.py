@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Upload exact crops of one bottom-up linear Film preview as draw time allows."""
+from contextlib import contextmanager
 from time import monotonic
 
 import numpy as np
@@ -8,35 +9,58 @@ import numpy as np
 _DRAW_SECONDS = .003
 
 
-def _quad(x, y, r, t):
-    return ((x, y), (r, y), (r, t), (x, t))
-
-
 def _crop(box, part, pixels):
-    # Include the next sample across every internal edge for bilinear
-    # filtering. Only the disjoint interiors contribute to the framebuffer.
-    left, bottom, right, top = box
-    w, h = right - left, top - bottom
     x, y, r, t = part
-    x, y, r, t = x - left, y - bottom, r - left, t - bottom
-    l0, b0, r0, t0 = max(0, x-1), max(0, y-1), min(w, r+1), min(h, t+1)
-    tw, th = r0-l0, t0-b0
-    return (np.ascontiguousarray(pixels[b0:t0, l0:r0]),
-            _quad(x/w, y/h, r/w, t/h),
-            _quad((x-l0)/tw, (y-b0)/th, (r-l0)/tw, (t-b0)/th))
+    left, bottom = box[:2]
+    return np.ascontiguousarray(pixels[y-bottom:t-bottom, x-left:r-left])
 
 
-def _upload(shader, box, part, pixels):
+def _texture(width, height, data=None):
     import gpu
-    from gpu_extras.batch import batch_for_shader
+    if data is not None:
+        buffer = gpu.types.Buffer('FLOAT', data.size, data.ravel())
+        return gpu.types.GPUTexture((width, height), format='RGBA16F', data=buffer)
+    result = gpu.types.GPUTexture((width, height), format='RGBA16F')
+    result.clear(format='FLOAT', value=(0., 0., 0., 0.))
+    return result
 
-    data, coords, uv = _crop(box, part, pixels)
-    height, width = data.shape[:2]
-    buffer = gpu.types.Buffer('FLOAT', data.size, data.ravel())
-    texture = gpu.types.GPUTexture((width, height), format='RGBA16F', data=buffer)
-    batch = batch_for_shader(shader, 'TRIS', {'pos': coords, 'texCoord': uv},
-                             indices=((0, 1, 2), (2, 3, 0)))
-    return texture, batch
+
+@contextmanager
+def _target(texture):
+    """Blit only into the private, linear visible crop with no color transform."""
+    import gpu
+    from mathutils import Matrix
+    target = gpu.types.GPUFrameBuffer(color_slots=(texture,))
+    width, height = texture.width, texture.height
+    viewport = gpu.state.viewport_get()
+    blend, depth = gpu.state.blend_get(), gpu.state.depth_test_get()
+    try:
+        with target.bind(), gpu.matrix.push_pop(), gpu.matrix.push_pop_projection():
+            gpu.state.viewport_set(0, 0, width, height)
+            gpu.state.blend_set('NONE')
+            gpu.state.depth_test_set('NONE')
+            gpu.matrix.load_identity()
+            gpu.matrix.load_projection_matrix(Matrix((
+                (2/width, 0., 0., -1.), (0., 2/height, 0., -1.),
+                (0., 0., 1., 0.), (0., 0., 0., 1.))))
+            yield
+    finally:
+        gpu.state.viewport_set(*viewport)
+        gpu.state.blend_set(blend)
+        gpu.state.depth_test_set(depth)
+
+
+def _upload(box, part, pixels):
+    from gpu_extras.presets import draw_texture_2d
+    x, y, r, t = part
+    texture = _texture(r-x, t-y, _crop(box, part, pixels))
+    texture.filter_mode(False)
+    draw_texture_2d(texture, (x-box[0], y-box[1]), r-x, t-y)
+
+
+def _display(texture, position, width, height):
+    from gpu_extras.presets import draw_texture_2d
+    draw_texture_2d(texture, position, width, height, is_scene_linear_with_rec709_srgb_target=True)
 
 
 class Mosaic:
@@ -49,19 +73,19 @@ class Mosaic:
         self._box = box
         self._pending = list(parts)
         self._pixels = pixels.reshape(top - bottom, right - left, 4)
-        self._textures = []
+        self._texture = None
         self.total = len(parts)
 
     @property
     def ready(self):
-        return len(self._textures)
+        return self.total - len(self._pending)
 
     @property
     def complete(self):
         return not self._pending
 
     def _next(self, focus):
-        if not self._textures or focus is None or len(self._pending) == 1:
+        if not self.ready or focus is None or len(self._pending) == 1:
             return self._pending[0]
         fx, fy = focus
 
@@ -73,27 +97,22 @@ class Mosaic:
 
     def draw(self, position, width, height, *, focus=None):
         """Draw at the outer box's screen transform. Focus uses absolute photo pixels."""
-        import gpu
-
-        deadline = monotonic() + _DRAW_SECONDS
-        shader = gpu.shader.from_builtin('IMAGE_SCENE_LINEAR_TO_REC709_SRGB')
-        # Transform every vertex with the same matrix, even on subpixel pans.
-        with gpu.matrix.push_pop():
-            gpu.matrix.translate(position)
-            gpu.matrix.scale((width, height))
-            for texture, batch in self._textures:
-                shader.uniform_sampler('image', texture)
-                batch.draw(shader)
-            # Make progress even if drawing existing pieces used the budget.
-            while self._pending:
-                part = self._next(focus)
-                texture, batch = _upload(shader, self._box, part, self._pixels)
-                shader.uniform_sampler('image', texture)
-                batch.draw(shader)
-                self._textures.append((texture, batch))
-                self._pending.remove(part)
-                if not self._pending:
-                    self._pixels = None
-                    break
-                if monotonic() >= deadline:
-                    break
+        if self._pending:
+            deadline = monotonic() + _DRAW_SECONDS
+            if self._texture is None:
+                h, w = self._pixels.shape[:2]
+                self._texture = _texture(w, h)
+            # Each source pixel is written exactly once at 1:1. Hardware
+            # interpolation and color conversion see one shared texture,
+            # even when a fractional zoom crosses multiple tile boundaries.
+            with _target(self._texture):
+                while self._pending:
+                    part = self._next(focus)
+                    _upload(self._box, part, self._pixels)
+                    self._pending.remove(part)
+                    if not self._pending:
+                        self._pixels = None
+                        break
+                    if monotonic() >= deadline:
+                        break
+        _display(self._texture, position, width, height)
