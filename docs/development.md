@@ -513,6 +513,32 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.21.zip
 - 为复现旧窗口，`--learn-scan` 和 `--zoom-in-flight` 的局部竞争、撤回、改参、切图、被动回访测试单独加 `--serial-reader`。只在测试中关闭提前提交，结果记录 `PERF_SERIAL_READER`。这些数据用于验证回退路径，不能混入正常时序的性能统计。
 - `viewer_resolution.py` 与 `staged_detail.py` 约束尺寸、内存、会话、视口和修订号等前提。`film_scope.py` 用同一份包含表头的 4,000,012 字节数据检查系统和回退校验，交错各四次记录中位数，并拒绝单比特损坏。窗口内的 `PERF_SCOPE` 还包括文件读取及样本检查，不应与独立校验耗时相加。
 
+#### 让 Reader 和 Film 一起交给视口（1.5.1-beta.22）
+
+对比 beta.21 和 beta.22 时沿用上节的两套独立配置、相同的 Blender、UI 探针与配对顺序。两边都使用 beta.22 的测试脚本。保留 `--six-stages`、`--reader-zoom`、`--reader-switch`、`--during-film`，前两项还要加 `--raw-dng`。额外检查渲染中更换胶卷和安装包对应的数据。
+
+```sh
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/stock.txt --edit-look
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.22.zip
+```
+
+- 单窗口、单个标准 sRGB Viewer、六节点可直接读相同的线性 EXR、原尺寸 200 万至 1200 万像素、设备会话可复用并且内存足够时，才有机会走这条路径。当前以 Mac 上的普通图片和默认相机白平衡的 LibRaw，以及 Windows 上硬件 Vulkan 的同类 LibRaw 为限。Retouch 与 Transform 必须不改变输入，自动曝光须为 As Shot。其他情况沿用常规处理，包括 Windows 软件或未知 Vulkan 设备。大图的内存保护继续生效。
+- `viewport_tile.stage` 只接收本次刚完成的解码。适屏时，`adaptive_preview.native_snapshot` 冻结文件身份、选择序号、配方、曝光和视口信息。`film_preview.defer_native_fit` 使用已有队列和工作进程，保持适屏 Reader 与 Film 不变。1:1 可以申请正在计算的全图中的可见区域。手势结束后，`publish_native` 重建请求并核实文件与视图，再绑定原尺寸 Reader、根据实际图重新签名。同一轮定时器完成 Film 交付。后续模板、导出和缓存仍需原来的完整校验。
+- 预览探针将 `PERF_DEFER first` 或 `PERF_REFINE first` 的开始时刻作为本轮细化的共同起点。前者是推迟绑定的路径，后者是原有路径。`native_from_refine_ms` 到 Film 提交为止。推迟绑定时 `native_dispatch_gap_ms` 留空，因为 Reader 原图在扫描后才绑定。以选片到 `LOOK_NATIVE first` 判断完整预览，避免把后台完成误作屏幕已更新。
+- `--reader-zoom` 和 `--reader-switch` 取首次观察到推迟扫描或原尺寸 Reader 的定时器回调，记录 `trigger_elapsed`。另记操作到局部像素、完整 Viewer、下一张照片适屏的时间。检查在 `PERF_BIND` 前发起的放大能接回整图。比较 Film 与 Viewer 的 float32 数组摘要、构图漂移和重复请求次数。只在 `--six-stages` 与 `--reader-zoom` 下采集 `PERF_INTERMEDIATE`，记录本轮细化返回后到 Film 交付前采样时检测到合成器或渲染忙的次数，不能排除采样间的短任务。
+- `staged_detail.py` 覆盖切到另一张再返回、原片和 EXR 原位替换、曝光和胶卷变化、绑定时原片被换以及保留最新平移中心。`film_switch.py` 覆盖手势中保持已完成的任务、导出抢占、工作进程退出和损坏的交付证明。仅当 Reader 已切换且 Film 绑定失败时才让正常队列补算原尺寸扫描。失败发生在切换前时保留已验证的适屏状态，由正常细化流程接管。
+
+#### 单独量出交付时的界面停顿
+
+```sh
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/gaps.txt --six-stages --trace-gaps
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/passive.txt --six-stages --trace-gaps --trace-passive
+```
+
+- 第一条在 Windows 与 macOS 26 上运行，另把 `--six-stages` 换为 `--reader-zoom`。两种操作各测两对，交换顺序。对应 `1.5.1-beta.22-gaps.csv` 的 `sample` 行。首轮用 `ebcdd69` 的探针。
+- 第二条使用 `20a2d68` 的探针。只在两版 macOS 上按旧、新、新、旧测四次，对应 `passive` 行。计时中使用签名、尺寸、构图和稳定状态，不让测试主动读取浮点像素。停止计时后校验 Film 和 Viewer。两版均用同一个探针。确认 `read_count` 和 `digest_count` 都为零。
+- `PERF_GAP` 保留最长的 24 个至少 80 毫秒的定时器间隔，`PERF_GAPS` 汇总所有间隔。`max_no_probe_ms` 完全排除带有取样和摘要的区间。绑定与恢复列只列出跟踪中出现的对应间隔，缺失表示未观察到，不代表耗时为零。各回调可嵌套，勿把父子耗时相加。测试中单条长间隔也不等同于输入延迟。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

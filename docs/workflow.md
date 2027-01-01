@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.21**.
+This guide covers **RAW Photo Editor 1.5.1-beta.22**.
 
 ## Originals and adjustments
 
@@ -20,7 +20,9 @@ Select a photo to fit it in the Viewer. With the sampling tool active and the po
 
 The first preview fits the editor. Pause on a photo and the Viewer automatically develops it at the original resolution, keeping your framing. Continue browsing or zoom and pan while **Refining** appears. Going to **1:1** can reuse the same full-size read, even if it is still running. At Fit the entire photo remains visible. Use **1:1** to see individual pixels.
 
-For photos between 2 and 12 megapixels, Film Simulation can start the full-resolution scan while Blender prepares the image. This happens automatically in a single window when memory allows and the six workflow cards can use the existing hardware renderer. Windows uses the regular queue if Film detects a software renderer or cannot identify the Vulkan device. You can zoom in without waiting for the scan to finish.
+On supported photos between 2 and 12 megapixels, the fitted image stays visible while Film Simulation processes the full resolution. Zoom, pan or move to another photo at any time. The Viewer checks that the photo and settings still match before showing the full result. If you are dragging, it waits until you finish the gesture.
+
+This happens automatically with a single Standard/sRGB Viewer, all six workflow cards, **As Shot** exposure, inactive Retouch and unchanged Transform. It requires a shared Reader and Developer decode, enough memory and an active hardware renderer. It covers ordinary images and compatible camera RAW files on Mac, and compatible camera RAW files on Windows with hardware Vulkan. Other configurations use the regular preview queue.
 
 When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
 

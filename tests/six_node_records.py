@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–21 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–22 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
@@ -31,8 +31,10 @@ baseline, previous_sha = {
     '1.5.1-beta.18': ('1.5.1-beta.17', '7c68fc67277936f100d51782f83d2378231a231d1ddbfe297d54d85cbb02a939'),
     '1.5.1-beta.20': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
     '1.5.1-beta.21': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
+    '1.5.1-beta.22': ('1.5.1-beta.21', '53c176cfadef55cc17f0260c2928364a1f6a8b4c1ad23f11a9a07917f79b15fd'),
 }[candidate]
-check_adapter = candidate == '1.5.1-beta.21'
+check_deferred = candidate == '1.5.1-beta.22'
+check_adapter = check_deferred or candidate == '1.5.1-beta.21'
 check_overlap = check_adapter or candidate == '1.5.1-beta.20'
 check_gallery = check_overlap or candidate == '1.5.1-beta.18'
 check_reader = check_gallery or candidate == '1.5.1-beta.17'
@@ -141,11 +143,77 @@ def check_gallery_visits(cases):
                for tag in ('new', 'new2'))
 
 
+def check_preview_gaps(platform, *, passive=False):
+    """Separate UI heartbeat gaps from the cost of the probe's pixel checks."""
+    with (folder / f'{candidate}-gaps.csv').open(newline='', encoding='utf-8') as data:
+        mode = 'passive' if passive else 'sample'
+        rows = [r for r in csv.DictReader(data) if r['platform'].startswith(platform) and r['mode'] == mode]
+    order = ('base', 'new', 'new_2', 'base_2') if passive else (
+        'base', 'new', 'zoom-new', 'zoom-old', 'new_2', 'base_2', 'zoom-old2', 'zoom-new2')
+    assert [r['test'].removeprefix('adaptive_preview_ui-') for r in rows] == list(order)
+    assert len({r['job'] for r in rows}) == 1
+    for tag, row in zip(order, rows):
+        version = baseline if 'base' in tag or 'old' in tag else candidate
+        assert row['version'] == version and row['installer_sha256'] == hashes[version]
+        assert row['blender'] == '5.3.1' and row['exit'] == row['python_context_warnings'] == '0'
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms'])
+        assert 0 <= float(row['max_no_probe_ms']) <= float(row['max_no_read_ms']) <= float(row['max_ms']) + .06
+        assert 0 <= int(row['busy']) <= int(row['samples'])
+        if passive:
+            assert row['digest_count'] == row['read_count'] == '0'
+            assert 0 < float(row['fit_ready_s']) < float(row['native_ready_s']) < float(row['process_s'])
+            assert row['deferred'] == str(version == candidate)
+        else:
+            assert int(row['digest_count']) and int(row['read_count'])
+        if row['deferred'] == 'True':
+            assert platform.startswith('macOS') and version == candidate and row['busy'] == '0'
+    for before, after in zip(rows[::2], rows[1::2]):
+        for field in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', before[field]) and before[field] == after[field]
+    print('PASS', platform, mode, len(rows), 'heartbeat traces, Film and Viewer matched')
+
+
+def check_deferred_records(cases, software):
+    for name, row in cases.items():
+        # Reader binding can now occur after dispatch. Use the beginning of
+        # refinement as the shared origin for both versions and both paths.
+        start = row['defer_start'] or row['refine_start']
+        if start and row['native_request_s']:
+            elapsed = 1000 * (float(row['native_request_s']) - float(start))
+            assert float(row['native_from_refine_ms']) == round(elapsed, 4), name
+        else:
+            assert not row['native_from_refine_ms'], name
+        assert bool(row['defer_start']) == bool(row['defer_end']), name
+        if row['defer_start']:
+            assert row['version'] == candidate and not software and not row['serial_reader'], name
+            assert not any(row[k] for k in ('refine_start', 'refine_end', 'refine_launched',
+                                            'native_dispatch_gap_ms')), name
+            assert 0 < float(start) <= float(row['native_request_s']) <= float(row['defer_end']), name
+        if name.startswith(('adaptive_preview_ui-earlykey-', 'adaptive_preview_ui-live')):
+            assert 0 < float(row['switch_request_s']) < float(row['switch_fit_s']), name
+        if row['composite_samples'] or row['composite_busy']:
+            assert 0 <= int(row['composite_busy']) <= int(row['composite_samples']), name
+
+    edit = cases['adaptive_preview_ui-edit']
+    assert edit['version'] == candidate and edit['input'] == 'JPEG'
+    assert edit['film'] == 'fujifilm_eterna_250' and edit['stock'] == 'kodak_portra_400'
+    assert (edit['width'], edit['height'], edit['grain']) == ('2304', '1536', 'Production')
+    assert edit['stock_cancelled'] in ('True', 'False')
+    feedback, native = float(edit['stock_feedback_s']), float(edit['stock_native_s'])
+    assert 0 < feedback <= native < float(edit['process_s'])
+    if software:
+        assert feedback < native  # Temporary draft of the changed stock.
+    else:
+        assert feedback == native and edit['stock_cancelled'] == 'False'
+
+
 def check_native_overlap(cases):
     scope = cases['film_scope']
     # These particular Windows runs report llvmpipe. Real hardware Vulkan
     # adapters have the same overlap policy as Metal.
     software = scope['platform'].startswith('Windows')
+    if check_deferred:
+        check_deferred_records(cases, software)
     assert scope['scope_hash_provider'] == 'system'
     assert int(scope['scope_hash_bytes']) == 4_000_012 and int(scope['scope_hash_trials']) == 4
     assert all(float(scope['scope_hash_' + method + '_ms']) > 0 for method in ('selected', 'reference'))
@@ -162,7 +230,9 @@ def check_native_overlap(cases):
         before, after = (cases['adaptive_preview_ui-earlykey-' + tag + suffix] for tag in ('old', 'new'))
         assert before['job'] == after['job'] and before['version'] == baseline and after['version'] == candidate
         for row in (before, after):
-            assert float(row['trigger_elapsed']) >= float(row['refine_end']) - .0001
+            # An early switch can retire a deferred scan before any Reader bind.
+            end = row['defer_end'] if check_deferred and not software and row is after else row['refine_end']
+            assert float(row['trigger_elapsed']) >= float(end) - .0001
             assert 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
             assert int(row['switch_created']) > 0
             assert row['killed'] in ('True', 'False')
@@ -183,45 +253,56 @@ def check_native_overlap(cases):
         assert before['version'] == baseline and after['version'] == candidate and before['job'] == after['job']
         for field in ('native_film_sha256', 'native_viewer_sha256'):
             assert re.fullmatch('[0-9a-f]{64}', before[field]) and before[field] == after[field], (new_tag, field)
+        # In the .22 comparison only the .21 baseline overlaps Reader
+        # composition. In prior comparisons the candidate introduced overlap.
+        overlap = before if check_deferred else after
         for row in (before, after):
             assert row['input'] == ('DNG' if old_tag.endswith('-dng') else 'JPEG')
             assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production'
             assert row['native_request_count'] == '1'
-            assert 0 < float(row['refine_start']) <= float(row['reader_bind_start'])
-            bound, end = float(row['reader_bind_end']), float(row['refine_end'])
+            bind, bound = float(row['reader_bind_start']), float(row['reader_bind_end'])
             request = float(row['native_request_s'])
-            assert float(row['reader_bind_start']) <= bound <= end
-            assert bound <= request < float(row['native_ready_s'])
-            assert abs(1000 * (request - bound) - float(row['native_dispatch_gap_ms'])) < .001
             assert min(float(row[k]) for k in ('fit_scope_ms', 'native_scope_ms')) > 0
-            # Worker timestamps are printed to four places, binder timestamps to six.
-            if row['refine_launched'] == 'True':
-                assert row is after and request <= end + .0001
-                overlaps += 1
-                if not check_adapter:
-                    if software:
-                        assert 0 < float(row['switch_window_s']) <= .55
-                    else:
-                        assert not row['switch_window_s']
+            if check_deferred and not software and row is after:
+                end = float(row['defer_end'])
+                assert end < bind <= bound < float(row['native_ready_s']), new_tag
+                assert int(row['composite_samples']) > 0 and int(row['composite_busy']) == 0, new_tag
             else:
-                assert row['refine_launched'] == 'False' and request >= end - .0001
+                end = float(row['refine_end'])
+                assert 0 < float(row['refine_start']) <= bind <= bound <= end
+                assert bound <= request < float(row['native_ready_s'])
+                assert abs(1000 * (request - bound) - float(row['native_dispatch_gap_ms'])) < .001
+                # Worker timestamps are printed to four places, binder timestamps to six.
+                if row['refine_launched'] == 'True':
+                    assert row is overlap and request <= end + .0001
+                    overlaps += 1
+                    if not check_adapter:
+                        if software:
+                            assert 0 < float(row['switch_window_s']) <= .55
+                        else:
+                            assert not row['switch_window_s']
+                else:
+                    assert row['refine_launched'] == 'False' and request >= end - .0001
             if old_tag.startswith(('zoom-', 'inspect-')):
                 assert float(row['trigger_elapsed']) >= end - .0001
                 assert row['draw_source'] in ('region', 'viewer', 'viewer_pixels', 'tile')
                 if row['draw_source'] == 'region':
                     assert row['offer_busy'] in ('True', 'False') and 0 < int(row['region_pixels']) <= 3_000_000
                 if row['offer_busy'] == 'True':
-                    assert row is after and row['refine_launched'] == 'True'
+                    assert row is overlap and row['refine_launched'] == 'True'
                 assert all(row[k] in ('True', 'False') for k in ('trigger_busy', 'trigger_running'))
                 assert 0 < float(row['drawn_s']) < float(row['process_s'])
                 assert float(row['zoom_viewer_s']) > 0 and 0 <= float(row['handoff_drift_px']) < 3
     if check_adapter and software:
         assert overlaps == 0
+    elif check_deferred:
+        assert overlaps == 6
     else:
         assert overlaps > 0
     if check_adapter and not software:
+        version = 'old' if check_deferred else 'new'
         assert any(cases['adaptive_preview_ui-' + tag]['offer_busy'] == 'True'
-                   for tag in ('zoom-new', 'zoom-new2', 'inspect-new-dng'))
+                   for tag in (f'zoom-{version}', f'zoom-{version}2', f'inspect-{version}-dng'))
 
 
 def check_transport(process):
@@ -250,6 +331,10 @@ for platform in platforms:
         raise SystemExit(f'No installed-package measurements for {platform} in the archive')
     cases = {r['test']: r for r in rows}
     assert len(rows) == len(cases)
+    if check_deferred and platform in ('Windows', 'macOS-26'):
+        check_preview_gaps(platform)
+    if check_deferred and platform.startswith('macOS'):
+        check_preview_gaps(platform, passive=True)
     assert {'film_scope', 'retouch_prune', 'levels_reductions', 'auto_level', 'auto_level_black_floor',
             'film_bake_fast', 'film_parallel_preview', 'film_interactive', 'native_scene_pipeline',
             'interactive_workers', 'export_buffer_cleanup', 'staged_detail', 'focus_handoff',
@@ -280,7 +365,7 @@ for platform in platforms:
             expected += 1
             check_gallery_visits(cases)
             if check_overlap:
-                expected += 7
+                expected += 8 if check_deferred else 7
                 check_native_overlap(cases)
         else:
             check_transport(cases['reader_transport_benchmark'])
