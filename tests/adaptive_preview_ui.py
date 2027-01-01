@@ -43,7 +43,12 @@ Use --native-large with --six-stages --trace-passive --trace-gaps --trace-draw
 for a 6048×4032 JPEG and the full-size Reader cache loading times.
 Add --large-zoom to request actual pixels as soon as Fit is visible.
 Use --large-guard instead to trace idle resource decisions for up to 15 s
-and simulate the same explicit zoom only if no full decode has started.
+and simulate the same explicit zoom only if automatic promotion has not started.
+Add --large-reserve to cap reported headroom at 3 GiB for a controlled pair.
+The cap can only reduce measured headroom. No real memory is allocated.
+With --large-reserve add --during-read to zoom on the first tick after
+the idle JPEG read starts, or --early-control to zoom after one second
+at Fit on builds without disk preparation.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -110,6 +115,15 @@ if args[1:2] == ['--camera-source']:
     args[1:] = ['--six-stages', '--trace-gaps', '--trace-passive']
 native_large = '--native-large' in args
 large_guard = '--large-guard' in args
+large_reserve = '--large-reserve' in args
+during_read = '--during-read' in args
+early_control = '--early-control' in args
+if during_read or early_control:
+    assert large_reserve and during_read != early_control
+    args.remove('--during-read' if during_read else '--early-control')
+if large_reserve:
+    assert large_guard
+    args.remove('--large-reserve')
 if large_guard:
     assert native_large and '--large-zoom' not in args
     args.remove('--large-guard')
@@ -1527,7 +1541,10 @@ def check_automatic(window, area, region, red, blue, select):
             if auto_look:
                 elapsed = monotonic() - look['start']
                 print('PERF_READER', look['label'], 'decode', round(elapsed, 4), flush=True)
-                if look['label'] == 'first' and req.get('idle_original'):
+                if req.get('idle_jpeg_pixels'):
+                    look['disk_started'] = elapsed
+                    print('PERF_LARGE_DISK', f'pixels={req["idle_jpeg_pixels"]}', f'elapsed={elapsed:.6f}', flush=True)
+                elif look['label'] == 'first' and req.get('idle_original'):
                     print('PERF_OVERLAP', f'elapsed={elapsed:.4f}', flush=True)
                 if req.get('reader_budget'):
                     print('PERF_READER_BUDGET', look['label'], req['reader_budget'], flush=True)
@@ -1549,6 +1566,9 @@ def check_automatic(window, area, region, red, blue, select):
         work = engine._worker
         before = getattr(film_preview, '_exchange_bytes', 0)
         finished = poll(now)
+        if (finished and large_guard and 'disk_started' in look and engine._fresh
+                and engine._fresh == (work.intent, work.destination)):
+            print('PERF_LARGE_DISK_READY', f'elapsed={monotonic()-look["start"]:.6f}', flush=True)
         if finished and getattr(work, 'reader_budget', 0):
             count = film_preview._exchange_bytes - before
             if count:
@@ -1607,6 +1627,9 @@ def check_automatic(window, area, region, red, blue, select):
             from bl_ext.user_default.raw_photo_editor import viewer_resolution
             check_space = viewer_resolution._enough_space
             memory = viewer_resolution.focus_memory
+            system_free = memory.available
+            if large_reserve:
+                patches.enter_context(patch.object(memory, 'available', lambda: min(system_free(), 3 << 30)))
             available = memory.available
 
             def trace_space(size, edge):
@@ -1618,7 +1641,7 @@ def check_automatic(window, area, region, red, blue, select):
 
                 with patch.object(memory, 'available', record_memory):
                     decision = check_space(size, edge)
-                print('PERF_LARGE_GUARD', f'available={readings[-1]}',
+                print('PERF_LARGE_GUARD', f'available={readings[-1]}', f'capped={int(large_reserve)}',
                       f'free={disk_usage(catalog.cache_dir()).free}', f'allowed={int(decision)}',
                       f'elapsed={monotonic()-start:.6f}', flush=True)
                 return decision
@@ -1659,9 +1682,23 @@ def check_automatic(window, area, region, red, blue, select):
             return
         if large_guard:
             deadline = monotonic() + 15.
-            while not launches and monotonic() < deadline:
+            # A disk-only read never authorizes binding. Keep waiting for
+            # actual demand, even if the exact EXR is already on disk.
+            def promoting():
+                return bool(launches and ('disk_started' not in look or not engine.bound_limit(red)))
+
+            while not promoting() and monotonic() < deadline:
+                if during_read and 'disk_started' in look:
+                    break
+                if early_control and monotonic() - start - look['fit'] >= 1.:
+                    break
                 yield
-            print('PERF_LARGE_AUTOMATIC', int(bool(launches)), flush=True)
+            if during_read:
+                assert waiting() and 'disk_started' in look, (launches, look)
+            if early_control:
+                assert not launches, launches
+            automatic_full = promoting()
+            print('PERF_LARGE_AUTOMATIC', int(automatic_full), flush=True)
         if hold:
             deadline = monotonic() + 90.
             while not waiting():
@@ -1681,17 +1718,34 @@ def check_automatic(window, area, region, red, blue, select):
                 assert launches == [native[red.uid], native[blue.uid], native[red.uid]], launches
                 print('PASS cancelled automatic read discarded before returning to original', flush=True)
                 return
-        elif large_zoom or (large_guard and not launches):
+        elif large_zoom or (large_guard and not automatic_full):
             look['large_zoom'] = True
             from shutil import disk_usage
-            from bl_ext.user_default.raw_photo_editor import focus_memory, viewer_resolution
+            from bl_ext.user_default.raw_photo_editor import focus_memory, viewer_resolution, viewport_tile
+            first_tile = []
+            draw = viewport_tile.draw_texture_2d
+
+            def record_zoom_tile(*a, **kw):
+                result = draw(*a, **kw)
+                if (not first_tile and bpy.context.area == area and bpy.context.region == region
+                        and bpy.context.scene == red.scene):
+                    first_tile.append(monotonic())
+                return result
+
+            patches.enter_context(patch.object(viewport_tile, 'draw_texture_2d', record_zoom_tile))
             print('PERF_LARGE_REQUEST', f'available={focus_memory.available()}',
                   f'free={disk_usage(catalog.cache_dir()).free}',
                   f'idle_space={int(viewer_resolution._enough_space(red.image.size, WIDTH))}',
                   f'elapsed={monotonic()-start:.6f}', flush=True)
             with bpy.context.temp_override(window=window, area=area, region=region):
                 assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+            if during_read:
+                assert waiting(), 'Zoom cancelled a matching native read'
             after = yield from wait_frame(area, region, red, 'large actual pixels', start, full=True, look=look)
+            if early_control or during_read:
+                assert launches == [native[red.uid]], launches
+            if first_tile:
+                print('PERF_LARGE_TILE', f'elapsed={first_tile[0]-start:.6f}', flush=True)
             assert abs(after[2] - WIDTH) < 2 and max(abs(after[:2]-initial[:2])*after[2:]) < 3., (initial, after)
             assert 0 < look['fit'] < look['native'] and red.decode_key == native[red.uid]
         else:
