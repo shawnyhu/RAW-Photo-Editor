@@ -34,7 +34,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if ui and test not in ('retouch_mask_ui','retouch_status_ui'):cmd+=['--',str(marker.resolve())]+((['--pan-grain','--hold-full'] if tag=='-cache' else ['--pinned-follow'] if tag=='-follow' else ['--pinned-large'] if tag.startswith('-large') else ['--pinned-sequence'] if tag=='-sequence' else ['--pinned-reuse'] if tag.startswith('-reuse') else ['--pinned-rapid'] if tag=='-burst' else ['--pinned-paint'] if tag in ('-guards','-history') or 'paint' in tag else ['--pinned'] if 'pinned' in tag else ['--browse'] if tag in ('-browse','-oldbrowse') else ['--detail','--early-zoom'] if tag=='-early' else ['--rapid-switch'] if tag=='-rapid' else (['--pan-grain','--trace-pan'] if tag.startswith(('-trace','-oldtrace')) else ['--pan-grain'] if tag.startswith(('-pan','-previouspan','-grainjpeg')) else ['--grain-reference'] if tag=='-grain' else ['--detail'])) if test=='adaptive_preview_ui' else [])
     if test=='adaptive_preview_ui' and tag not in ('-burst','-guards','-history'):
         stages={'-key-old': ['--zoom-in-flight', '--region-switch'], '-key-new2': ['--zoom-in-flight', '--region-switch'], '-key-old2': ['--zoom-in-flight', '--region-switch'], '-key-old-dng': ['--zoom-in-flight', '--region-switch', '--raw-dng'], '-key-new-dng': ['--zoom-in-flight', '--region-switch', '--raw-dng'], '-region-fit': ['--zoom-in-flight', '--region-fit'],'-region-ref':['--six-stages'],'-region-ref-dng':['--six-stages','--raw-dng'],'-region':['--zoom-in-flight','--region-only'],'-region-dng':['--zoom-in-flight','--region-only','--raw-dng'],'-region-controls':['--zoom-in-flight','--region-controls'],'-region-key':['--zoom-in-flight','--region-switch'],'-learn':['--learn-scan'],'-learn-old':['--learn-scan'],'-zoom-old2':['--zoom-in-flight'],'-zoom-new2':['--zoom-in-flight'],'-live-old2':['--during-film'],'-live-new2':['--during-film'],'-zoom-old':['--zoom-in-flight'],'-zoom-new':['--zoom-in-flight'],'-live-old':['--during-film'],'-base_2':['--six-stages'],'-new_2':['--six-stages'],'-jpeg-reuse':['--reuse-edits'],'-raw-reuse':['--reuse-export','--raw-dng'],'-pan-check':['--pan-grain','--hold-full'],'-live':['--during-film'],'-large':['--large-fit'],'-base':['--six-stages'],'-look':['--auto-look'],'-new':['--six-stages'],'-nofilm':['--six-stages','--omit-film'],'-nograin':['--six-stages','--omit-grain'],'-edit':['--edit-look'],'-oldedit':['--edit-look'],'-dng':['--six-stages','--raw-dng']}
-        cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),*stages[tag]]
+        cmd=cmd[:cmd.index('--')]+['--',str(marker.resolve()),'--learn-scan','--trace-gaps']
     f=out/(label+'.log')
     env=dict(os.environ,BLENDER_USER_RESOURCES=profile)
     assert not any(k in env for k in ['SPEKTRAFILM_SCRATCH_STORAGE','SPEKTRAFILM_PASS_TIMING'])
@@ -76,60 +76,7 @@ subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','e
 
 
 
-def pair(kind,reverse=False):
-    samples={}
-    identity=kind.startswith('identity')
-    source='--raw-dng' if 'dng' in kind else '--icc'
-    settings='--identity' if identity else '--portraits'
-    for ver in ([candidate,ref] if reverse else [ref,candidate]):
-        tag=f'-{kind}-{ver}'
-        text=run(f'jpeg_workflow_render --installed --width 2304 --repeat 1 {source} {settings} --verify-float --trace-film-input --trace-stages --resources --trace-setup --check-cleanup',profiles[ver],tag)
-        if not any(l.startswith('JPEG_WORKFLOW_RESULT ') for l in text.splitlines()): return
-        row=json.loads(next(l for l in text.splitlines() if l.startswith('JPEG_WORKFLOW_RESULT ')).split(' ',1)[1])
-        assert row['version']==ver and row['raw_dng']==('dng' in kind) and row['portraits']!=identity
-        samples[ver]=row['runs'][0]
-    newrow=samples[candidate]
-    oldrow=samples[ref]
-    checks=['input_sha256','settings_sha256','film_sha256','sha256']
-    if not identity:checks.append('mask_sha256')
-    failed=[k for k in checks if oldrow[k]!=newrow[k]]
-    if any(('capture_seconds' not in r)!=identity for r in (oldrow,newrow)):failed.append('capture')
-    if failed:
-        failures.append((kind,failed))
-    print('PARITY',kind,failed or 'PASS',[(row['seconds'],row['retouch_mask'],row.get('capture_seconds',0),row['film_seconds']) for row in (oldrow,newrow)],flush=True)
-
-if suite in ('mac-all','mac-all15','win-render'):
-    for kind in ('identity','portrait','identity_dng','dng'): pair(kind,kind in ('portrait','identity_dng'))
-    run('adaptive_preview_ui',previous,'-base',ui=True)
-    run('adaptive_preview_ui',new,'-new',ui=True)
-    run('adaptive_preview_ui',previous,'-live-old',ui=True)
-    run('adaptive_preview_ui',new,'-live',ui=True)
-    run('adaptive_preview_ui',new,'-live-new2',ui=True)
-    run('adaptive_preview_ui',previous,'-live-old2',ui=True)
-if suite in ('mac-all','mac-all15','win-reuse'):
-    for tag in ('-jpeg-reuse','-raw-reuse'):
-        log=run('adaptive_preview_ui',new,tag,ui=True)
-        stamps=[l.split() for l in log.splitlines() if l.startswith('SCAN_EXPORT ')]
-        flags=['True','False'] if tag=='-raw-reuse' else ['True','False','True','False','False','False']
-        if [z[2] for z in stamps]!=flags or any(a[-1]!=b[-1] for a,b in zip(stamps[::2],stamps[1::2])) or len({z[-1] for z in stamps})!=len(flags)//2:
-            failures.append(tag)
-if suite in ('mac-all','mac-all15','win-tests'):
-    for case in ['film_region --real-film','viewport_region','film_timing','film_switch --real-film','preview_binding','retouch_preview --installed','retouch_mask --installed','film_transport','film_exchange','viewport_queue','viewer_priority','film_reuse','portrait_mask_export --installed','retouch_ai --installed','film_preview_session','adaptive_preview --installed','film_scope','retouch_prune --installed','levels_reductions --installed','auto_level --installed','auto_level_black_floor --installed','film_bake_fast','film_parallel_preview --installed --real-film','film_interactive --real-film','native_scene_pipeline --installed --real-film','interactive_workers','export_buffer_cleanup','staged_detail','focus_handoff','film_preview_exr','fit_cache','viewer_resolution','native_install_smoke --require-gpu']:
-        run(case,limit=240)
-    run('adaptive_preview_ui',new,'-burst',ui=True)
-    run('adaptive_preview_ui',new,'-pan-check',ui=True)
-if suite in ('mac-view','mac-view15','win-zoom'):
-    run('adaptive_preview_ui',previous,'-zoom-old',ui=True)
-    run('adaptive_preview_ui',new,'-zoom-new',ui=True)
-    run('adaptive_preview_ui',new,'-new_2',ui=True)
-    run('adaptive_preview_ui',previous,'-base_2',ui=True)
-    run('adaptive_preview_ui',new,'-zoom-new2',ui=True)
-    run('adaptive_preview_ui',previous,'-zoom-old2',ui=True)
-if suite in ('mac-view','mac-view15','win-region'):
-    for tag in ('-region-ref','-region','-region-fit','-region-controls','-region-dng','-region-ref-dng','-learn-old','-learn'):
-        run('adaptive_preview_ui',previous if tag in ('-region-ref','-region-ref-dng','-learn-old') else new,tag,ui=True)
-if suite in ('mac-view','mac-view15','win-swap'):
-    for tag in ['-key-old', '-region-key', '-key-new2', '-key-old2', '-key-old-dng', '-key-new-dng']:
-        run('adaptive_preview_ui',previous if 'old' in tag else new,tag,ui=True)
+for tag in ('-gap15','-gap16','-gap16b','-gap15b'):
+    run('adaptive_preview_ui', previous if '15' in tag else new, tag,ui=True)
 if failures:sys.exit('Failed tests '+str(failures))
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)

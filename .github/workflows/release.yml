@@ -1,4 +1,4 @@
-name: Verify warm Film reuse after switching during output and six-card rendering
+name: Trace long timer intervals on the installed six-card stack
 on: workflow_dispatch
 permissions:
   contents: read
@@ -29,26 +29,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: mac-all
-          - os: macos-26
-            suite: mac-view
           - os: macos-15
-            suite: mac-all15
-          - os: macos-15
-            suite: mac-view15
+            suite: trace15
+          - os: macos-26
+            suite: trace26
           - os: windows-2025
-            suite: win-render
-          - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-reuse
-          - os: windows-2025
-            suite: win-zoom
-          - os: windows-2025
-            suite: win-region
-          - os: windows-2025
-            suite: win-swap
+            suite: tracewin
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
