@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–28 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–30 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -40,8 +40,12 @@ baseline, previous_sha = {
     '1.5.1-beta.26': ('1.5.1-beta.25', '0ed8f252663650e721622648da1086c7d2e85eb27c983d0d7d2d744135065d73'),
     '1.5.1-beta.27': ('1.5.1-beta.26', '7f3a2b596f549d5795c437d26f12d16465363ec45f667705dad100229e0cd37b'),
     '1.5.1-beta.28': ('1.5.1-beta.27', '5a6df6825b47aa7e3d32f35364e428ad2ef8bfc065324010ac3e54a4a30af5ac'),
+    '1.5.1-beta.29': ('1.5.1-beta.28', '2f56a8d108a0215cdf01dfb595a7e4ce6a4b5c4691de5c1f2ee5022b32a3f692'),
+    '1.5.1-beta.30': ('1.5.1-beta.29', 'dd469061b7e9bb02a8e13650d163d411e3892d158439459fe5b0cde9c81cb232'),
 }[candidate]
-check_memory = candidate == '1.5.1-beta.28'
+check_roundtrip = candidate == '1.5.1-beta.30'
+check_painted = check_roundtrip or candidate == '1.5.1-beta.29'
+check_memory = check_painted or candidate == '1.5.1-beta.28'
 check_retry = check_memory or candidate == '1.5.1-beta.27'
 check_original = check_retry or candidate == '1.5.1-beta.26'
 check_direct = check_original or candidate == '1.5.1-beta.25'
@@ -776,6 +780,124 @@ def check_memory_pairs(platform):
         print('PASS', platform, suffix, '24.4 MP Film and Viewer match')
 
 
+def check_limited_memory(row):
+    assert row['automatic'] == '0' and row['reserved'] == '1'
+    gates = json.loads(row['gate_trace'])
+    assert 0 < len(gates) == int(row['gate_count'])
+    assert all(g['capped'] == '1' and g['allowed'] == '0' and int(g['available']) <= 3 << 30
+               for g in gates)
+
+
+def check_painted_zoom(platform):
+    """Match the on-disk calibration, full scan and Viewer for each independent run."""
+    def rows(name):
+        with (folder / name).open(newline='', encoding='utf-8') as stream:
+            return [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+
+    reference, = (r for r in rows(f'{baseline}-guard.csv') if r['version'] == baseline)
+    assert reference['installer_sha256'] == previous_sha
+    pairs = {}
+    for row in rows(f'{candidate}-handoff.csv'):
+        assert row['installer_sha256'] == hashes[row['version']] and row['blender'] == '5.3.1'
+        assert row['exit'] == row['python_context_warnings'] == '0'
+        assert (row['width'], row['height']) == ('6048', '4032')
+        assert row['decode_count'] == row['submits'] == row['binds'] == '1'
+        check_limited_memory(row)
+        for field in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', row[field]) and row[field] == reference[field]
+        fit, read, zoom, disk, tile, viewer = (float(row[k + '_s']) for k in
+                                             ('fit', 'disk', 'zoom', 'disk_ready', 'tile', 'viewer'))
+        assert 0 < fit < read < disk < tile < viewer < float(row['process_s'])
+        assert abs(viewer - float(row['native_s'])) <= .00001
+        assert abs(tile - zoom - float(row['from_zoom_tile_s'])) <= .00001
+        assert abs(viewer - zoom - float(row['from_zoom_full_s'])) <= .00001
+        if row['scenario'] == 'wait':
+            assert fit + 15 <= zoom and disk < zoom < tile
+        else:
+            assert row['scenario'] in ('early', 'pan') and read < zoom < disk
+        begin, submitted, ready, finished = (float(row['film_' + k + '_s'])
+                                              for k in ('submit', 'submitted', 'ready', 'finished'))
+        bind, bound = float(row['reader_bind_s']), float(row['reader_bound_s'])
+        assert disk < begin <= submitted < ready < finished <= viewer
+        assert disk < bind <= bound < finished
+        if row['deferred'] == '1':
+            assert row['version'] == candidate and tile <= begin and ready <= bind
+        else:
+            assert row['deferred'] == '0' and bound <= begin
+        assert 0 <= int(row['scan_busy']) <= int(row['scan_samples']) <= int(row['samples'])
+        assert 0 <= int(row['scan_busy']) <= int(row['busy']) <= int(row['samples'])
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms'])
+        assert all(float(row[k]) > 0 for k in ('reader_load_ms', 'film_load_ms', 'native_renderer_s',
+                                               'native_metal_gpu_ms', 'native_metal_command_ms'))
+        moves = json.loads(row['pans'])
+        assert len(moves) == (4 if row['scenario'] == 'pan' else 0)
+        for i, move in enumerate(moves):
+            due, sent, draw = (float(move[k + '_s']) for k in ('due', 'sent', 'draw'))
+            assert submitted < due <= sent <= draw < ready and int(move['step']) == i
+            assert move['busy'] in ('0', '1') and move['active'] == '1'
+            assert abs(1000 * (draw - sent) - float(move['input_ms'])) <= .003
+            assert abs(1000 * (draw - due) - float(move['total_ms'])) <= .003
+            assert abs(float(move['dx'])) >= 4
+            if i:
+                assert float(moves[i - 1]['dx']) * float(move['dx']) < 0
+        if moves:
+            assert abs(sum(float(move['dx']) for move in moves)) < 3
+        pairs.setdefault((row['run'], row['job']), []).append(row)
+    assert len(pairs) == 5
+    orders = set()
+    for pair in pairs.values():
+        a, b = pair
+        assert a['scenario'] == b['scenario'] and a['order'] == b['order']
+        assert {a['version'], b['version']} == {baseline, candidate}
+        assert a['order'] == ('old-first' if a['version'] == baseline else 'new-first')
+        orders.add((a['scenario'], a['order']))
+    assert len(orders) == 5
+    assert all((s, order) in orders for s in ('early', 'wait') for order in ('old-first', 'new-first'))
+    assert any(r['deferred'] == '1' for r in chain.from_iterable(pairs.values()))
+    print('PASS', platform, '24.4 MP single native scan, paired timings, pan and full float parity')
+
+
+def check_zoom_return(platform):
+    """Count requests across a real 1:1 / Fit / 1:1 transition during the native scan."""
+    with (folder / f'{candidate}-return.csv').open(newline='', encoding='utf-8') as stream:
+        pair = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    assert len(pair) == 2 and {r['version'] for r in pair} == {baseline, candidate}
+    assert len({(int(r['run']), int(r['job'])) for r in pair}) == 1
+    assert pair[0]['order'] == pair[1]['order'] == ('old-first' if pair[0]['version'] == baseline else 'new-first')
+    with (folder / f'{baseline}-handoff.csv').open(newline='', encoding='utf-8') as stream:
+        reference = next(r for r in csv.DictReader(stream) if r['platform'].startswith(platform)
+                         and r['version'] == baseline)
+    for r in pair:
+        assert r['installer_sha256'] == hashes[r['version']] and r['blender'] == '5.3.1'
+        assert r['exit'] == r['python_context_warnings'] == '0'
+        assert r['decode_count'] == r['binds'] == '1'
+        assert (r['width'], r['height']) == ('6048', '4032')
+        check_limited_memory(r)
+        for name in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', r[name]) and r[name] == reference[name]
+        away, back, zoomed, drawn = (float(r['return_' + k + '_s']) for k in ('fit', 'request', 'zoom', 'tile'))
+        first, final = float(r['return_first_submit_s']), float(r['film_submit_s'])
+        viewer = float(r['viewer_s'])
+        assert 0 < float(r['disk_s']) < float(r['zoom_s']) < float(r['disk_ready_s'])
+        assert float(r['disk_ready_s']) < float(r['tile_s']) < first < away < back < zoomed < viewer
+        assert abs(viewer - back - float(r['until_return_viewer_s'])) < .00001
+        assert viewer == float(r['native_s']) < float(r['process_s'])
+        assert .35 - .000001 <= back - away < 1.5
+        assert final <= float(r['film_submitted_s']) < float(r['film_ready_s']) < float(r['film_finished_s']) <= viewer
+        assert 0 < float(r['p95_ms']) <= float(r['max_ms'])
+        if r['version'] == candidate:
+            assert r['deferred'] == r['return_held'] == r['submits'] == '1'
+            assert first == final
+            assert back < drawn < float(r['film_ready_s']) <= float(r['reader_bind_s']) < viewer
+            assert abs(drawn - back - float(r['until_return_tile_s'])) < .00001
+        else:
+            # Establish that the control actually reproduced the double submission.
+            assert r['deferred'] == r['return_held'] == '0' and r['submits'] == '2'
+            assert drawn < 0 and not r['until_return_tile_s']
+            assert back < float(r['reader_bind_s']) <= float(r['reader_bound_s']) < final
+    print('PASS', platform, '24.4 MP zoom round trip, held tile, one native submission and float parity')
+
+
 def check_retry_suite(platform, cases):
     # Focused follow-up. The full scheduling matrix is archived with beta.26.
     required = ('original_overlap', 'adaptive_preview', 'reader_exchange', 'viewer_resolution',
@@ -783,7 +905,9 @@ def check_retry_suite(platform, cases):
                 'film_parallel_preview', 'adaptive_preview_ui-burst')
     if check_memory:
         required += ('cache_buffers', 'memory_reclaim')
-    assert len(cases) == (31 if check_memory else 29)
+    if check_painted:
+        required += ('film_switch',)
+    assert len(cases) == 29 + 2 * int(check_memory) + int(check_painted)
     assert all(cases[k]['version'] == candidate for k in required)
     check_idle_previews(cases)
     check_reused_exports(cases)
@@ -805,7 +929,11 @@ def check_retry_suite(platform, cases):
     switch = cases['adaptive_preview_ui-earlykey-new']
     assert switch['version'] == candidate and 0 < float(switch['scene_switch']) < float(switch['switch_fit_s'])
     if platform.startswith('macOS'):
-        if check_memory:
+        if check_roundtrip:
+            check_zoom_return(platform)
+        elif check_painted:
+            check_painted_zoom(platform)
+        elif check_memory:
             check_memory_pairs(platform)
         else:
             check_large_guard(platform)

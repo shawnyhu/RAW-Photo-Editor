@@ -654,6 +654,29 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.26.zip
 
 安装同一个 ZIP 后，运行 `tests/memory_reclaim.py`、`tests/cache_buffers.py`、`tests/reader_exchange.py` 和 `tests/original_overlap.py`。大图沿用 beta.26 的窗口命令，将 `--large-zoom` 换成 `--large-guard`，可追加 `--large-reserve` 把可用量读数上限设为 3 GiB。该选项只存在于测试，不额外分配内存。追加 `--during-read` 可在预读提交后首次轮询时放大，旧版对照用 `--early-control` 在适屏约一秒时放大。核对原图只解码一次。`PERF_LARGE_DISK_READY` 记录文件可用，`PERF_LARGE_TILE` 记录当前视口首个图块绘制调用完成，`PERF_PASSIVE_DRAW native` 记录完整 Viewer 的绘制回调。按键前测试额外探测一次内存。反序复测的 `PERF_LARGE_LOAD` 增加了 `pixel_ms` 和 `metadata_ms`，记录单次载入内部的像素检查和元数据读取时间。两者已包含在载入时间内。用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.28.zip` 重验归档记录。
 
+#### 首块绘出后延迟绑定与快速返回原尺寸（1.5.1-beta.29–30）
+
+`adaptive_preview._refine` 在首次图块已绘出、串行平移等待结束、Reader 和 Developer 仍共享同一线性 EXR 时尝试 `viewport_tile.defer_painted`。仅允许 macOS 上大于 2400 万且不超过 3300 万像素的 JPEG，单窗口、单视口、六节点、原始曝光、可直接计算的配方、足够内存和仍可用的渲染进程。沿用 `film_preview._session_headroom` 的原尺寸预算。适屏自动扫描的 1200 万像素上限保持不变。大图依旧不能启动第二个平移渲染进程。
+
+首块成功移交后，`_NativeFit` 只保存文件身份、选择序号、配方与视口等可复查信息。Film 使用真实 EXR 和原尺寸，Blender 仍显示放大后的适屏图与已绘制图块。`publish_native` 重新取得当前视口，检查代理、全图、上轮 Film、节点与源文件。确认成功后才在同一次任务完成回调中更新 Reader 和 Film。更新前没有写入全图 Reader，更新时两次文件载入仍可能阻塞主线程。拒绝移交或提交失败时走常规流程，已消费的首次读取标记不会触发无限重试。
+
+beta.30 在该路径增加短暂的适屏返回期。首次观测到缩回时起算 1.5 秒，立即隐藏图块并清空旧的平移目标。新输入、撤销、文件更换、切图、导出或超过期限均沿用失效流程。返回原尺寸时必须复核控制项与原图。如果在适屏时计算已经完成，发布检查仍拒绝此次原尺寸绑定。该时限不会延迟交互或阻塞任务退出。
+
+在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
+blender -b --offline-mode --python-exit-code 1 -P tests/viewer_resolution.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/large-trip-ok --six-stages --native-large --large-guard --large-reserve --during-read --large-roundtrip --trace-gaps --trace-passive --trace-draw
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.30.zip
+```
+
+- `PERF_LARGE_HANDOFF` 以选片为零点。`submits` 含被废弃的整图请求。各 Film 时间对应最后一个原尺寸请求。`film_ready_s` 是主机首次处理完成文件的时间，包含调度延迟。`reader_bind_s` 只计 `apply_image` 调用，完整载入另见 `PERF_LARGE_LOAD`。
+- `scan_samples` 和 `scan_busy` 从首块和最后一次整图提交均已发生时算起，截止主机处理完成文件之前。心跳名义间隔 20 ms。没有回调的停顿不会被计为忙样本，需另看 `max_ms` 与 `peak_calls`。
+- `PERF_LARGE_PAN` 用 Blender 的平移操作，测量到首次 POST_PIXEL 中视口中心移动至少四个原图像素的时间。每步另计定时器调度和前一操作积压。它不能证明新区域已产生独立的高清图块。
+- `PERF_LARGE_RETURN` 在工作进程已取得原生渲染权后按 Z，停留至少 350 ms，再按 Z。核对先后两次所见的图块身份、整图提交次数、完整 Viewer 的焦点和逐像素摘要。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

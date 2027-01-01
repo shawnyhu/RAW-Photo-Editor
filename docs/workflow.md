@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.28**.
+This guide covers **RAW Photo Editor 1.5.1-beta.30**.
 
 ## Originals and adjustments
 
@@ -53,6 +53,10 @@ On a Mac, when a compatible six-card setup can share the Reader decode with Raw 
 If your Mac has too little memory for the full preview, the editor can release reloadable buffers from other photos one at a time and check memory again. For compatible JPEGs over 12 MP and up to about 33 MP, it can also prepare the original on disk while the fitted image stays in view. Press **Z** as usual. If the read is still running, the editor can use the same read. The full Film preview still needs time to render. RAW files keep their usual full-resolution decoding path.
 
 If an early read fails while you zoom in, the editor can try the regular read immediately. To limit disk use during fast browsing, it stops starting early reads when unrequested files reach eight items or the remaining allowance is too small for another photo. This separate 512 MiB allowance counts compressed and uncompressed files. A full-resolution preview request releases its entry. No extra controls are needed.
+
+On a Mac, when you zoom into a compatible JPEG over 24 MP and up to 33 MP, the first detailed area can stay visible while Film scans the full image. With a warm renderer and enough memory, the editor updates Raw Reader and Film together when the scan is ready. This keeps Blender from compositing an intermediate full-size image. You may still notice a pause when the final preview takes over.
+
+If you briefly return to Fit and zoom back in within 1.5 seconds, the editor can reuse the same detail and running scan. It hides the detail at Fit and checks the photo and adjustments again on return. If you stay at Fit, the zoom request cannot force the full image to load. The usual memory checks still apply.
 
 The editor keeps the Film renderer ready for a short time after a preview. If you switch photos while the renderer is still reading the previous image, it can skip the old scan. If Film has already finished and the editor is writing preview files, it can drop that output and keep the renderer ready for the next photo. This happens automatically. When memory is tight it can release the renderer or wait for the full image instead of preparing a second region. The editor can write up to 2 GiB of uncompressed preview files per session to shorten loading delays. Film and, on Macs, eligible full-resolution Reader previews share this allowance. The Reader uses the same full-precision pixels for both formats. It keeps lossless ZIP compression when space is low or **Pack Cache Images** is on. The allowance covers newly written uncompressed files only. Other cache files still use disk space.
 
