@@ -488,6 +488,31 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.18.zip
 - 记录 `PERF_RETURN_COST` 中按键后的 `_read_small` 和 `reuse_thumbnail` 次数与毫秒数。仅当 `PERF_GALLERY_REUSE True` 出现时才能认定主动复用。只看 `_read_small` 为零会把结束过早、作业忙碌或被取消混进来。普通读回测试可能早于缩略图定时器退出，优先检查被动计时。
 - `fit_cache.py` 覆盖同值但属于另一轮的合成结果、同尺寸换图、缩略图替换或缺失、另一个视口、合成中断、再次调参、导出、忙碌、残留覆盖层与空帧恢复。计时测试完成后再独立核对整幅浮点摘要。切换场景的事件时间、GPU 绘制提交、完整合成就绪与实际像素取样分列记录。
 
+#### Reader 合成与原尺寸 Film 提交（1.5.1-beta.21）
+
+在 Blender 5.3.1 的两个独立配置中分别安装 beta.18、beta.21，始终运行同一份 beta.21 探针。每个场景使用新进程和单独的标记文件。JPEG 两组交换运行顺序，DNG 各一组。同机比较同一用例的完整 Film、Viewer 浮点摘要。
+
+```sh
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/native.txt --six-stages
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/zoom.txt --reader-zoom
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/switch.txt --during-film
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/reader-key.txt --reader-switch
+blender -b --offline-mode --python-exit-code 1 -P tests/viewport_region.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/viewer_resolution.py
+blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_scope.py
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.21.zip
+```
+
+- 前两条命令加 `--raw-dng` 重复。正常适屏测试从选中照片计至完整 Viewer 通过检查。`PERF_BIND first` 记录原尺寸 Reader 绑定，`PERF_REFINE first` 覆盖这一轮发布及调度。后者返回时已持有同场景的 Film 作业记为 `launched=True`。以第二次 `PERF_FILM first _start scan` 入口减绑定结束计算提交等待。这是主线程调度间隔，设备仍需读入、渲染及交接。
+- `--reader-zoom` 在原尺寸 Reader 首次可见于测试定时器时放大并平移，允许 Blender 正在合成，也允许 Film 尚未提交。记录 `PERF_READER_ZOOM` 的触发时刻及两个任务状态。目标区域绘制及完整 Viewer 接管均从操作计时，验证交接焦点。比较时同时看从选片到操作的时间。`--during-film` 在全幅扫描已派发且未完成时放大、平移、切图，检查按键时任务状态和下一张照片的归属及颜色。
+- `--reader-switch` 在两版同一个 Reader 事件后放大、平移并于下一轮切图。按旧、新、新、旧顺序。与 `--during-film` 分开报告，旧版后者会比 Reader 绑定晚一次合成。窗口内按键响应取按下至场景变化，下一张适屏以完成的真实 Viewer 为准。不要因场景已切换就认为已显示下一张完整效果。
+- 仅 beta.20 实验记录了 `PERF_CLAIM_WINDOW`。重载时即使额外留出时间仍可能在切图前进入设备调用。beta.21 已移除固定等待，Windows 软件或未知 Vulkan 设备保留常规调度。验收时必须同时检查设备名与 `refine_launched`。`PERF_REGION_OFFER` 报告请求局部时是否仍在合成。只有 `PERF_ZOOM` 的 `source=region` 表示它确实先被用户看到。运行 `viewport_region.py` 验证预读数据在签名复核前禁止显示。
+- 在 `--reader-zoom` 或 `--six-stages` 后另加 `--trace-gaps` 可诊断长间隔。原始最大值含测试过程，`probe_read` 和 `probe_digest` 分别记录当前测试的像素切片与整幅摘要。`max_no_probe_ms` 只统计至少 80 毫秒且不与上述操作重叠的间隔，无法由此推断视频帧率。测完后等待测试进程回收完所有子进程再移除输入图片。
+- 为复现旧窗口，`--learn-scan` 和 `--zoom-in-flight` 的局部竞争、撤回、改参、切图、被动回访测试单独加 `--serial-reader`。只在测试中关闭提前提交，结果记录 `PERF_SERIAL_READER`。这些数据用于验证回退路径，不能混入正常时序的性能统计。
+- `viewer_resolution.py` 与 `staged_detail.py` 约束尺寸、内存、会话、视口和修订号等前提。`film_scope.py` 用同一份包含表头的 4,000,012 字节数据检查系统和回退校验，交错各四次记录中位数，并拒绝单比特损坏。窗口内的 `PERF_SCOPE` 还包括文件读取及样本检查，不应与独立校验耗时相加。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

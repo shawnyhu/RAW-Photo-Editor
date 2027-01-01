@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.18**.
+This guide covers **RAW Photo Editor 1.5.1-beta.21**.
 
 ## Originals and adjustments
 
@@ -19,6 +19,8 @@ In Photo Gallery a highlighted filter icon means filters are active. Open **Filt
 Select a photo to fit it in the Viewer. With the sampling tool active and the pointer over the photo, press **↑** or **←** for the previous photo and **↓** or **→** for the next. The arrows follow the Gallery filters and stop at the first and last match. An existing Image Editor shortcut takes precedence.
 
 The first preview fits the editor. Pause on a photo and the Viewer automatically develops it at the original resolution, keeping your framing. Continue browsing or zoom and pan while **Refining** appears. Going to **1:1** can reuse the same full-size read, even if it is still running. At Fit the entire photo remains visible. Use **1:1** to see individual pixels.
+
+For photos between 2 and 12 megapixels, Film Simulation can start the full-resolution scan while Blender prepares the image. This happens automatically in a single window when memory allows and the six workflow cards can use the existing hardware renderer. Windows uses the regular queue if Film detects a software renderer or cannot identify the Vulkan device. You can zoom in without waiting for the scan to finish.
 
 When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
 

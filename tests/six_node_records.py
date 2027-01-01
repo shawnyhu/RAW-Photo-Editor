@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9 through beta.12 and beta.15–18 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–21 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
@@ -29,8 +29,12 @@ baseline, previous_sha = {
     '1.5.1-beta.16': ('1.5.1-beta.15', 'dcf2f8b7eefb6dd04b025530a52b49f83c724dd79912bc064f39d147ebb18322'),
     '1.5.1-beta.17': ('1.5.1-beta.16', '8c4cb8df058ba4466d58070b5ee7bec4fd8136260904aaadbe48eb0932679885'),
     '1.5.1-beta.18': ('1.5.1-beta.17', '7c68fc67277936f100d51782f83d2378231a231d1ddbfe297d54d85cbb02a939'),
+    '1.5.1-beta.20': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
+    '1.5.1-beta.21': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
 }[candidate]
-check_gallery = candidate == '1.5.1-beta.18'
+check_adapter = candidate == '1.5.1-beta.21'
+check_overlap = check_adapter or candidate == '1.5.1-beta.20'
+check_gallery = check_overlap or candidate == '1.5.1-beta.18'
 check_reader = check_gallery or candidate == '1.5.1-beta.17'
 check_output = check_reader or candidate == '1.5.1-beta.16'
 check_regions = check_output or candidate == '1.5.1-beta.15'
@@ -128,13 +132,96 @@ def check_gallery_visits(cases):
         row = cases['adaptive_preview_ui-' + tag]
         assert int(row['read_small_calls']) >= 0 and float(row['read_small_ms']) >= 0
         assert 0 <= int(row['gallery_reused']) <= int(row['reuse_thumbnail_calls'])
-        if row['version'] == baseline:
+        if not check_overlap and row['version'] == baseline:
             assert row['gallery_reused'] == '0'
         if row['gallery_reused'] != '0':
             assert row['read_small_calls'] == '0' and float(row['read_small_ms']) == 0
-            assert row['version'] == candidate
+            assert check_overlap or row['version'] == candidate
     assert any(cases['adaptive_preview_ui-light-' + tag]['gallery_reused'] == '1'
                for tag in ('new', 'new2'))
+
+
+def check_native_overlap(cases):
+    scope = cases['film_scope']
+    # These particular Windows runs report llvmpipe. Real hardware Vulkan
+    # adapters have the same overlap policy as Metal.
+    software = scope['platform'].startswith('Windows')
+    assert scope['scope_hash_provider'] == 'system'
+    assert int(scope['scope_hash_bytes']) == 4_000_012 and int(scope['scope_hash_trials']) == 4
+    assert all(float(scope['scope_hash_' + method + '_ms']) > 0 for method in ('selected', 'reference'))
+    # Controlled races exercise the fallback. Exclude them from normal timing comparisons.
+    for name, row in cases.items():
+        if name.startswith('adaptive_preview_ui-'):
+            tag = name.removeprefix('adaptive_preview_ui-')
+            serial = tag.startswith(('learn', 'trace-', 'light-', 'key-', 'region')) and 'ref' not in tag
+            assert row['serial_reader'] == ('True' if serial else ''), name
+            if check_adapter and software:
+                assert row['refine_launched'] != 'True' and row['offer_busy'] != 'True', name
+
+    for suffix in ('', '2'):
+        before, after = (cases['adaptive_preview_ui-earlykey-' + tag + suffix] for tag in ('old', 'new'))
+        assert before['job'] == after['job'] and before['version'] == baseline and after['version'] == candidate
+        for row in (before, after):
+            assert float(row['trigger_elapsed']) >= float(row['refine_end']) - .0001
+            assert 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
+            assert int(row['switch_created']) > 0
+            assert row['killed'] in ('True', 'False')
+            if row['claimed'] == 'True' and row['killed'] == 'False':
+                assert int(row['switch_reused']) > 0
+
+    if check_adapter:
+        # A successful process exit alone didn't catch the cold restarts in beta.20.
+        for tag in ('earlykey-new', 'earlykey-new2', 'live', 'live-new2'):
+            row = cases['adaptive_preview_ui-' + tag]
+            assert row['killed'] == 'False' and int(row['switch_reused']) >= 1, tag
+
+    overlaps = 0
+    for old_tag, new_tag in [('base', 'new'), ('base_2', 'new_2'), ('region-ref-dng', 'native-new-dng'),
+                             ('zoom-old', 'zoom-new'), ('zoom-old2', 'zoom-new2'),
+                             ('inspect-old-dng', 'inspect-new-dng')]:
+        before, after = [cases['adaptive_preview_ui-' + tag] for tag in (old_tag, new_tag)]
+        assert before['version'] == baseline and after['version'] == candidate and before['job'] == after['job']
+        for field in ('native_film_sha256', 'native_viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', before[field]) and before[field] == after[field], (new_tag, field)
+        for row in (before, after):
+            assert row['input'] == ('DNG' if old_tag.endswith('-dng') else 'JPEG')
+            assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production'
+            assert row['native_request_count'] == '1'
+            assert 0 < float(row['refine_start']) <= float(row['reader_bind_start'])
+            bound, end = float(row['reader_bind_end']), float(row['refine_end'])
+            request = float(row['native_request_s'])
+            assert float(row['reader_bind_start']) <= bound <= end
+            assert bound <= request < float(row['native_ready_s'])
+            assert abs(1000 * (request - bound) - float(row['native_dispatch_gap_ms'])) < .001
+            assert min(float(row[k]) for k in ('fit_scope_ms', 'native_scope_ms')) > 0
+            # Worker timestamps are printed to four places, binder timestamps to six.
+            if row['refine_launched'] == 'True':
+                assert row is after and request <= end + .0001
+                overlaps += 1
+                if not check_adapter:
+                    if software:
+                        assert 0 < float(row['switch_window_s']) <= .55
+                    else:
+                        assert not row['switch_window_s']
+            else:
+                assert row['refine_launched'] == 'False' and request >= end - .0001
+            if old_tag.startswith(('zoom-', 'inspect-')):
+                assert float(row['trigger_elapsed']) >= end - .0001
+                assert row['draw_source'] in ('region', 'viewer', 'viewer_pixels', 'tile')
+                if row['draw_source'] == 'region':
+                    assert row['offer_busy'] in ('True', 'False') and 0 < int(row['region_pixels']) <= 3_000_000
+                if row['offer_busy'] == 'True':
+                    assert row is after and row['refine_launched'] == 'True'
+                assert all(row[k] in ('True', 'False') for k in ('trigger_busy', 'trigger_running'))
+                assert 0 < float(row['drawn_s']) < float(row['process_s'])
+                assert float(row['zoom_viewer_s']) > 0 and 0 <= float(row['handoff_drift_px']) < 3
+    if check_adapter and software:
+        assert overlaps == 0
+    else:
+        assert overlaps > 0
+    if check_adapter and not software:
+        assert any(cases['adaptive_preview_ui-' + tag]['offer_busy'] == 'True'
+                   for tag in ('zoom-new', 'zoom-new2', 'inspect-new-dng'))
 
 
 def check_transport(process):
@@ -192,6 +279,9 @@ for platform in platforms:
         if check_gallery:
             expected += 1
             check_gallery_visits(cases)
+            if check_overlap:
+                expected += 7
+                check_native_overlap(cases)
         else:
             check_transport(cases['reader_transport_benchmark'])
     assert len(rows) == expected, (platform, len(rows), expected)
