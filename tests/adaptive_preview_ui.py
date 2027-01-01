@@ -51,6 +51,7 @@ the idle JPEG read starts, or --early-control to zoom after one second
 at Fit on builds without disk preparation.
 Add --large-pan with --during-read to measure four real Image Editor
 pans shortly after the full Film request has been submitted.
+Use --large-roundtrip instead to toggle Fit and 1:1 again during the native pass.
 PERF_LARGE_HANDOFF reports explicit large zooms in seconds from selection.
 Busy counts sample COMPOSITE between the first tile and the host observing
 the Film result. The scan subset starts no earlier than Film submission.
@@ -122,6 +123,10 @@ native_large = '--native-large' in args
 large_guard = '--large-guard' in args
 large_reserve = '--large-reserve' in args
 during_read = '--during-read' in args
+large_roundtrip = '--large-roundtrip' in args
+if large_roundtrip:
+    assert during_read and '--large-pan' not in args
+    args.remove('--large-roundtrip')
 large_pan = '--large-pan' in args
 if large_pan:
     assert during_read
@@ -1356,6 +1361,41 @@ def compare_film_scope(scene):
           'payload_bytes', actual.rgb.nbytes, flush=True)
 
 
+def toggle_during_large_scan(window, area, region, photo, start, tiles, scans):
+    """Wait for native-claim to distinguish an active device call from a queued request."""
+    from bl_ext.user_default.raw_photo_editor import viewport_tile
+
+    def toggle():
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+
+    while monotonic() - start < 120:
+        job = film_preview._job
+        if (tiles and scans and job and id(job) == scans[0]['job'] and job.deferred
+                and (job.done.parent / 'native-claim').exists() and not job.done.exists()):
+            break
+        yield
+    else:
+        raise AssertionError('No live scan at the first visible detail')
+    original = viewport_tile._detail
+    assert original and original.drawn and original.prebind and job.deferred.painted
+    assert abs(view(region)[2] - WIDTH) < 2
+    away = monotonic()
+    toggle()
+    while view(region)[2] > region.width * 1.05 or monotonic() - away < .35:
+        assert monotonic() - away < 5., 'Expected a fitted view'
+        yield
+    check_fit(view(region), region)
+    assert photo.scene == window.scene and not job.done.exists()
+    held = viewport_tile._detail is original and original.unconfirmed
+    returned = monotonic()
+    toggle()
+    while abs(view(region)[2] - WIDTH) >= 2.:
+        assert monotonic() - returned < 5., 'Expected 1:1 after fitting'
+        yield
+    return (away, returned, monotonic(), held, id(original))
+
+
 def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
     """Separate timer lateness, operator time and the first matching drawn movement."""
     deadline = start + 240
@@ -1833,13 +1873,16 @@ def check_automatic(window, area, region, red, blue, select):
             from shutil import disk_usage
             from bl_ext.user_default.raw_photo_editor import focus_memory, viewer_resolution, viewport_tile
             first_tile = []
+            roundtrip_paints = []
             draw = viewport_tile.draw_texture_2d
 
             def record_zoom_tile(*a, **kw):
                 result = draw(*a, **kw)
-                if (not first_tile and bpy.context.area == area and bpy.context.region == region
-                        and bpy.context.scene == red.scene):
-                    first_tile.append(monotonic())
+                if bpy.context.area == area and bpy.context.region == region and bpy.context.scene == red.scene:
+                    if not first_tile:
+                        first_tile.append(monotonic())
+                    if large_roundtrip:
+                        roundtrip_paints.append((monotonic(), id(viewport_tile._detail)))
                 return result
 
             patches.enter_context(patch.object(viewport_tile, 'draw_texture_2d', record_zoom_tile))
@@ -1851,6 +1894,8 @@ def check_automatic(window, area, region, red, blue, select):
                 assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
             if during_read:
                 assert waiting(), 'Zoom cancelled a matching native read'
+            if large_roundtrip:
+                trip = yield from toggle_during_large_scan(window, area, region, red, start, first_tile, large_scans)
             if large_pan:
                 yield from pan_during_large_scan(window, area, region, red, start, first_tile, large_scans)
             after = yield from wait_frame(area, region, red, 'large actual pixels', start, full=True, look=look)
@@ -1858,6 +1903,13 @@ def check_automatic(window, area, region, red, blue, select):
                 assert launches == [native[red.uid]], launches
             if first_tile:
                 print('PERF_LARGE_TILE', f'elapsed={first_tile[0]-start:.6f}', flush=True)
+            if large_roundtrip:
+                away, returned, restored, held, detail_id = trip
+                paint = next((t for t, uid in roundtrip_paints if t > returned and uid == detail_id), None)
+                print('PERF_LARGE_RETURN', f'fit_s={away-start:.6f}', f'request_s={returned-start:.6f}',
+                      f'zoom_s={restored-start:.6f}', f'held={int(held)}',
+                      f'tile_s={paint-start if paint is not None else -1:.6f}',
+                      f'first_submit_s={large_scans[0]["submit"]-start:.6f}', flush=True)
             report_large_handoff(start, first_tile, large_binds, large_scans, look.get('native_draw'))
             assert abs(after[2] - WIDTH) < 2 and max(abs(after[:2]-initial[:2])*after[2:]) < 3., (initial, after)
             assert 0 < look['fit'] < look['native'] and red.decode_key == native[red.uid]
