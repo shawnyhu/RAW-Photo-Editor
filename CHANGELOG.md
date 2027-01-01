@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.30 — 2027-01-01
+
+- Returning to 1:1 within a brief pause at Fit can keep the same large JPEG scan on a Mac. A different photo, a changed source or a new grade discards the previous detail.
+
 ## 1.5.1-beta.29 — 2027-01-01
 
 - On Macs, zooming into a compatible JPEG over 24 MP and up to 33 MP can keep the first detailed area in view while Film finishes in the background. The full Reader and Film result then update together, avoiding an intermediate full-size composite.

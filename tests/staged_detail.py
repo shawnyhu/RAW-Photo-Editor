@@ -445,7 +445,7 @@ def publish_native(folder, *, painted=False):
     """A completed scan belongs to one selection, decode and set of Film inputs."""
     cases = ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged')
     if painted:
-        cases += ('stale_source', 'stale_full', 'invalidated', 'cold', 'cancel', 'zoom_out')
+        cases += ('stale_source', 'stale_full', 'invalidated', 'cold', 'cancel', 'zoom_out', 'zoom_return', 'zoom_edit', 'zoom_expire')
     for case in cases:
         with fixture(folder) as s:
             photo, scene = s.photo, s.photo.scene
@@ -514,9 +514,28 @@ def publish_native(folder, *, painted=False):
                     s.exposure += 1.
                 elif case == 'recipe':
                     film_node.recipe.return_value = {'grain': False, 'grain_model': 1}
+                if case in ('zoom_out', 'zoom_return', 'zoom_edit', 'zoom_expire'):
+                    views.return_value = (fit,)
+                    detail.demand = ((.6, .3), (48, 32))
+                    tile.poll(scene, views.return_value)
+                    assert tile._detail is detail and detail.unconfirmed and not detail.demand
+                    assert not job.deferred.invalidated() and not s.inbox.exists()
+                    if case == 'zoom_edit':
+                        replace_file(s.source)
+                    if case == 'zoom_expire':
+                        with patch.object(tile.time, 'monotonic', return_value=detail.fit_until):
+                            tile.poll(scene, views.return_value)
+                        assert not tile.active() and job.deferred.invalidated()
+                    elif case != 'zoom_out':
+                        tile.poll(scene, (s.view,))
+                        if case == 'zoom_edit':
+                            assert not tile.active() and job.deferred.invalidated()
+                        else:
+                            assert tile._detail is detail and not detail.unconfirmed
+                            submit.assert_called_once()
                 views.return_value = (fit,) if case == 'zoom_out' else (replace(s.view, center=(.65, .35)),)
                 result = adaptive.publish_native(job, scene, s.film)
-                if case == 'unchanged':
+                if case in ('unchanged', 'zoom_return'):
                     bind_reader.assert_called_once()
                     assert result == ('full', True) and photo.image is native
                     assert adaptive._swap == (scene.session_uid, 'full', views.return_value)

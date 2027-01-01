@@ -49,6 +49,8 @@ The cap can only reduce measured headroom. No real memory is allocated.
 With --large-reserve add --during-read to zoom on the first tick after
 the idle JPEG read starts, or --early-control to zoom after one second
 at Fit on builds without disk preparation.
+Add --large-pan with --during-read to measure four real Image Editor
+pans shortly after the full Film request has been submitted.
 PERF_LARGE_HANDOFF reports explicit large zooms in seconds from selection.
 Busy counts sample COMPOSITE between the first tile and the host observing
 the Film result. The scan subset starts no earlier than Film submission.
@@ -120,6 +122,10 @@ native_large = '--native-large' in args
 large_guard = '--large-guard' in args
 large_reserve = '--large-reserve' in args
 during_read = '--during-read' in args
+large_pan = '--large-pan' in args
+if large_pan:
+    assert during_read
+    args.remove('--large-pan')
 early_control = '--early-control' in args
 if during_read or early_control:
     assert large_reserve and during_read != early_control
@@ -1350,6 +1356,58 @@ def compare_film_scope(scene):
           'payload_bytes', actual.rgb.nbytes, flush=True)
 
 
+def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
+    """Separate timer lateness, operator time and the first matching drawn movement."""
+    deadline = start + 240
+    while not tiles or not scans:
+        assert monotonic() < deadline, 'Expected a visible tile and a full Film scan'
+        yield
+    scan = scans[0]
+    origin = view(region)
+    assert abs(origin[2] - WIDTH) < 2., origin
+    movement = []
+    fired = None
+
+    def painted():
+        if (fired is None or movement or bpy.context.window != window or bpy.context.area != area
+                or bpy.context.region != region or bpy.context.scene != photo.scene):
+            return
+        frame = view(region)
+        shift = float((frame[0] - previous[0]) * WIDTH)
+        if abs(frame[2] - WIDTH) < 2 and abs(shift) >= 4:
+            movement.append((monotonic(), shift))
+
+    handle = bpy.types.SpaceImageEditor.draw_handler_add(painted, (), 'WINDOW', 'POST_PIXEL')
+    try:
+        # A small reversible movement keeps the subject inside the original
+        # tile. No texture readback, View2D override or synthetic ready flag.
+        for step, offset in enumerate((12, -12, 12, -12)):
+            due = max(tiles[0], scan['submitted']) + .35 + step * .55
+            while monotonic() < due:
+                yield
+            previous = view(region)
+            movement.clear()
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                busy = bpy.app.is_job_running('COMPOSITE')
+                fired = monotonic()
+                active = 'ready' not in scan
+                assert bpy.ops.image.view_pan(offset=(offset, 0)) == {'FINISHED'}
+                returned = monotonic()
+            while not movement:
+                assert monotonic() - fired < 30., ('Pan not drawn', step, previous, view(region))
+                yield
+            draw, dx = movement[0]
+            print('PERF_LARGE_PAN', f'step={step}', f'busy={int(busy)}', f'active={int(active)}',
+                  f'due_s={due-start:.6f}', f'sent_s={fired-start:.6f}', f'draw_s={draw-start:.6f}',
+                  f'operator_ms={(returned-fired)*1000:.3f}', f'input_ms={(draw-fired)*1000:.3f}',
+                  f'total_ms={(draw-due)*1000:.3f}', f'dx={dx:.3f}', flush=True)
+            fired = None
+            yield
+        assert max(abs(view(region)[:2] - origin[:2]) * (WIDTH, HEIGHT)) < 3., (origin, view(region))
+    finally:
+        bpy.types.SpaceImageEditor.draw_handler_remove(handle, 'WINDOW')
+
+
 def report_large_handoff(start, first_tile, binds, scans, viewer):
     """Use only existing callbacks. Missing timestamps are -1, never a fake zero."""
     from bisect import bisect_left
@@ -1793,6 +1851,8 @@ def check_automatic(window, area, region, red, blue, select):
                 assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
             if during_read:
                 assert waiting(), 'Zoom cancelled a matching native read'
+            if large_pan:
+                yield from pan_during_large_scan(window, area, region, red, start, first_tile, large_scans)
             after = yield from wait_frame(area, region, red, 'large actual pixels', start, full=True, look=look)
             if early_control or during_read:
                 assert launches == [native[red.uid]], launches

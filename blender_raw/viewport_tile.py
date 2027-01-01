@@ -135,6 +135,7 @@ class _Detail:
     region_folder: Path | None = None
     region_bound: bool = False
     unconfirmed: bool = False
+    fit_until: float = 0.
     controls: tuple = ()
     check_at: float = 0.
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
@@ -888,10 +889,30 @@ def poll(scene, views):
         from . import jobs
         if (detail.invalidated() or jobs.export_running()
                 or not view or not view.detail_visible or view.size != detail.view.size
-                or view.zoom * max(view.size) < .95 * max(detail.size)
                 or now - detail.started > 300):
             clear()
             return
+        if view.zoom * max(view.size) < .95 * max(detail.size):
+            # A quick Z round trip can still use the exact scan in flight.
+            # Hide the crop and forget the pan. Never promote it while at Fit.
+            from . import film_preview
+            pending = getattr(film_preview._job, 'deferred', None)
+            if (not detail.prebind or not pending or not pending.painted
+                    or pending.token is not detail.prebind or len(views) != 1
+                    or pending.invalidated() or (detail.fit_until and now >= detail.fit_until)
+                    or not _matches_controls(scene, detail) or not _current(scene, detail)):
+                clear()
+                return
+            if not detail.fit_until:
+                detail.fit_until = now + 1.5
+                detail.unconfirmed = True
+                detail.geometry = detail.demand = ()
+            return
+        if detail.fit_until:
+            if now >= detail.fit_until or not _matches_controls(scene, detail):
+                clear()
+                return
+            detail.fit_until = 0.
         # Check the mailbox more often than the upstream graph. A new
         # publication always takes the full validation path before loading.
         if (detail.region_folder and detail.pending and now < detail.check_at
