@@ -196,8 +196,56 @@ def _validate_output(pixels, alpha, *, bounds=None):
         bounds[:] = low, high
 
 
+def _metal_scan(pixels, recipe, engine, timings, output_check):
+    """One serial worker, one immutable source, one exact opaque result or a full retry."""
+    batch = engine._batch.get()
+    if not batch or not batch.preview:
+        return None
+    if __package__:
+        from . import film_tile
+    else:
+        import film_tile
+    height, width = pixels.shape[:2]
+    bands = film_tile.metal_bands(recipe, (width, height))
+    if not bands:
+        return None
+    out = np.empty_like(pixels)
+    covered = 0
+    totals = {}
+    for top, bottom, first, stop in bands:
+        if top and output_check:
+            output_check()
+        # _draft marks the native preview session only. Pixels are already
+        # linear RGBA at original resolution and exposure has been applied.
+        frame = engine.render_rgba(pixels[top:bottom], **recipe, _draft=True,
+                                   _tile=(width, height, 0, top))
+        if timings is not None:
+            sample = {}
+            engine.record_metal_timings(sample)
+            for key, value in sample.items():
+                if key.endswith('_ms'):
+                    totals[key] = totals.get(key, 0.) + value
+                else:
+                    totals[key] = max(totals.get(key, 0), value)
+        # MPS kernels can depend on phase. Never blend, publish, or cache
+        # differing edges. A fallback consumes the untouched original input.
+        if first < covered and not np.array_equal(
+                out[first:covered].view(np.uint32), frame[first-top:covered-top].view(np.uint32)):
+            if timings is not None:
+                timings['band_fallback'] = True
+            return None
+        out[covered:stop] = frame[covered-top:stop-top]
+        del frame
+        covered = stop
+    if timings is not None:
+        timings.update(totals, band_count=len(bands),
+                       band_pixels=sum(width * (b-a) for a, b, _, _ in bands),
+                       band_peak_pixels=max(width * (b-a) for a, b, _, _ in bands))
+    return out
+
+
 def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None,
-                   receipt=None, reuse=False, before_render=None, bounds=None):
+                   receipt=None, reuse=False, before_render=None, bounds=None, output_check=None):
     """Keep exposure, alpha handling and validation identical across Film passes."""
     if timings is not None:
         started = monotonic()
@@ -315,6 +363,10 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         native_start = identified
     if before_render is not None:
         before_render(claim=True)
+    if (before_render is not None and receipt is not None and result is None
+            and alpha is None and not draft and tile is None and not reuse
+            and 16_000_000 < spec.width * spec.height <= 33_000_000):
+        result = _metal_scan(pixels, recipe, spektrafilm_engine, timings, output_check)
     pixels = result if result is not None else spektrafilm_engine.render_rgba(pixels, **recipe)
     if timings is not None:
         timings['renderer_s'] = monotonic()-native_start
@@ -351,7 +403,7 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
                                             draft_cache=draft_cache, timings=timings,
                                             receipt=receipt if interactive and not temporary else None,
                                             reuse=memory and temporary and not interactive,
-                                            before_render=before_render, bounds=measured)
+                                            before_render=before_render, bounds=measured, output_check=output_check)
     if output_check:
         # Announce this only after validated native pixels have returned.
         # The host can now retire the output without losing the GPU session.

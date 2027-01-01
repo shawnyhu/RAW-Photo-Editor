@@ -70,19 +70,8 @@ def visible_box(size, center, span):
     return x, y, x+w, y+h
 
 
-def plan(recipe, size, center, span):
-    """Plan a bottom-origin, half-open detail box and wider native input.
-
-    Center is normalized and span is in full-resolution image pixels. The
-    result can be sent directly to the isolated preview worker as JSON.
-    """
-    box = visible_box(size, center, span)
-    if not box:
-        return None
-    width, height = size
-    x, y, x1, y1 = box
-    w, h = x1-x, y1-y
-
+def _support(recipe, size):
+    """Validate a spatially local recipe and calculate its full-image filter support."""
     # Production grain has a full-frame coordinate path. Halation can
     # measure a global boost and diffusion can use downsampled grids.
     settings = {**(recipe.get('parameters') or {}), **(recipe.get('effects') or {})}
@@ -128,6 +117,58 @@ def plan(recipe, size, center, span):
         # Without the grain filter's halo, the last DIR samples can reach
         # the feather on Metal. Include one extra grid cell on each side.
         padding += 16
+    return padding, active, grain, core, tail
+
+
+def metal_bands(recipe, size):
+    """Plan full-width Metal calls in EXR row order. The host still sees one scan."""
+    width, height = size
+    pixels = width * height
+    if not _METAL or not 16_000_000 < pixels <= 33_000_000:
+        return ()
+    support = _support(recipe, size)
+    if not support:
+        return ()
+    # Same 16-pixel grid as an isolated 1:1 crop. Compare one redundant
+    # cell at every seam, after discarding independent filter halos.
+    halo = ((support[0] + 31) // 16) * 16
+    overlap = 2 * halo + 16
+    # Protected full-size Metal calls reuse DIR buffers. Smaller calls
+    # can use more scratch per pixel, so cap *padded* area and total work.
+    limit = min(14_000_000, pixels * 52 // 100)
+    for count in range(2, 6):
+        total = height + (count - 1) * overlap
+        if total * 4 > height * 7:
+            break
+        rows = ((total + 16 * count - 1) // (16 * count)) * 16
+        step = rows - overlap
+        if width * rows > limit or step < 16:
+            continue
+        return tuple((i * step, i * step + rows if i + 1 < count else height,
+                      i * step + halo if i else 0,
+                      i * step + rows - halo if i + 1 < count else height)
+                     for i in range(count))
+    return ()
+
+
+def plan(recipe, size, center, span):
+    """Plan a bottom-origin, half-open detail box and wider native input.
+
+    Center is normalized and span is in full-resolution image pixels. The
+    result can be sent directly to the isolated preview worker as JSON.
+    """
+    box = visible_box(size, center, span)
+    if not box:
+        return None
+    width, height = size
+    x, y, x1, y1 = box
+    w, h = x1-x, y1-y
+
+    support = _support(recipe, size)
+    if not support:
+        return None
+    padding, active, grain, core, tail = support
+    edge = max(size)
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)
     # The native bridge limits DIR radii to 100 and 1000 µm. Expand one
     # dimension if necessary instead of clamping a compensated parameter.

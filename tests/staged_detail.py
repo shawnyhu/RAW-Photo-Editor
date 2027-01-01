@@ -103,7 +103,12 @@ def admission(s):
     with patch.object(s.photo, 'packed', True):
         refused()
     with patch.object(tile, 'sys', Obj(platform='win32')):
-        refused()
+        refused()  # Already zoomed. Keep the existing first-tile path.
+        assert tile.full_source(s.photo, (s.view,), s.requests)
+        with patch.dict(s.requests[0][1], source=str(s.source.with_suffix('.png'))):
+            assert not tile.full_source(s.photo, (s.view,), s.requests)
+        with patch.dict(s.requests[1][1], key='other'):
+            assert not tile.full_source(s.photo, (s.view,), s.requests)
     with patch.object(s, 'view', replace(s.view, detail_visible=False)):
         refused()
     assert not tile.stage(s.photo, [s.view, s.view], s.requests)
@@ -536,7 +541,7 @@ def completed_fit(s, case, detail, job, views, fit, bind_reader):
             assert not tile.active() and s.photo.decode_key == 'fit' and not adaptive._swap
 
 
-def publish_native(folder, *, painted=False):
+def publish_native(folder, *, painted=False, platform='darwin'):
     """A completed scan belongs to one selection, decode and set of Film inputs."""
     cases = ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged')
     if painted:
@@ -582,6 +587,8 @@ def publish_native(folder, *, painted=False):
                     replace_file(s.source)
 
             with (patch.multiple(adaptive, bpy=ui, _intent=intent, _swap=None, _selection=1),
+                  patch.object(tile, 'sys', Obj(platform=platform)),
+                  patch.object(film_preview, 'sys', Obj(platform=platform)),
                   patch.object(tile, 'bpy', ui),
                   patch.object(adaptive, '_visible', return_value=photo),
                   patch.object(adaptive, '_modal', return_value=False),
@@ -608,6 +615,8 @@ def publish_native(folder, *, painted=False):
                         continue
                 else:
                     assert tile.stage(photo, (fit,), s.requests) and film_preview._job is job
+                    warm.assert_called_once_with(scene, (fit,), native.size, painted=False,
+                                                 deferred_jpeg=platform == 'win32')
                 bind_reader.assert_not_called()
                 if case == 'return':
                     adaptive.selecting(Obj(uid='other'))
@@ -713,5 +722,6 @@ with TemporaryDirectory() as root:
     display_modes()
     invalidation(folder)
     publish_native(folder)
+    publish_native(folder, platform='win32')
     publish_native(folder, painted=True)
 print('STAGED_DETAIL_PASS')

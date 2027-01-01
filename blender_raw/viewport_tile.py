@@ -560,6 +560,11 @@ def stage(photo, views, requests):
         early = full_source(photo, views, requests)
         if not early:
             return False
+        # Windows JPEG staging is for a passive Fit only. If the first
+        # zoom is already visible, preserve the normal priority-tile path.
+        if (sys.platform == 'win32' and requests[0][1]['settings'].get('camera_input') == 'IMAGE'
+                and views[0].zoom * max(views[0].size) >= .96 * max(early[1])):
+            return False
         return bool(_request(photo.scene, views, early) or _detail)
     except Exception as exc:
         clear()
@@ -578,8 +583,12 @@ def full_source(photo, views, requests):
         if (sys.platform not in {'darwin', 'win32'} or settings.get('white_balance') != 'CAMERA'
                 or settings.get('look') != 'NONE'):
             return None
-    elif sys.platform != 'darwin' or settings.get('camera_input') != 'IMAGE':
+    elif settings.get('camera_input') != 'IMAGE':
         return None
+    elif sys.platform != 'darwin':
+        from . import raster
+        if sys.platform != 'win32' or Path(reader['source']).suffix.lower() not in raster.JPEG_EXTENSIONS:
+            return None
     if (not developer or developer.auto_exposure != 'AS_SHOT' or developer.photo_uid != photo.uid
             or developer.error or developer.get('recipe_dirty')
             or settings != developed['settings'] or reader['key'] != developed['key']

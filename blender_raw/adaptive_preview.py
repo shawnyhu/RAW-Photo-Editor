@@ -321,7 +321,8 @@ def publish_native(job, scene, film):
     # An unzoomed deferred scan has the same verified EXR and single
     # Reader binding as a painted zoom. Don't synchronously open it just
     # to replace it with the full Film result in this same timer tick.
-    if not bpy.app.background and sys.platform == 'darwin':
+    if not bpy.app.background and (sys.platform == 'darwin' or
+                                   (sys.platform == 'win32' and reader['settings'].get('camera_input') == 'IMAGE')):
         slots = _reader_slots(photo, developer)
     if slots:
         # The worker consumed this exact EXR and returned a full-size
