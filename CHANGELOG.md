@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.1-beta.40 — 2027-01-01
+
+- Grain-free Film detail on Mac now reads a little more of the original beyond the soft border. This corrects a small difference at the edge of the preview.
+- After a slow frame the progress bar shows current activity as soon as the header can draw again. The photo and node caption still refresh independently.
+
+## 1.5.1-beta.39 — 2027-01-01
+
+- On Mac, zoomed Film detail now lines up the filter input with the full image. This keeps the same pixel positions and physical film size as you pan, including when grain is off. The crop and final renderer are unchanged.
+- The progress bar can refresh on consecutive display frames that take 50–100 ms. Longer frames still leave room for input.
+
+## 1.5.1-beta.38 — 2027-01-01
+
+- On Windows, eligible six-effect previews can read the original while Film renders the fitted image. On Mac, the Viewer can show a verified fitted Film scan without loading the same full Reader twice.
+- Panning reuses covered areas and skips drawing fully hidden tiles. A matching crop from the full scan can replace early detail with the full image’s automatic levels. The previous detail stays visible during upload. An unavailable crop falls back to the full Viewer.
+- The progress bar shares redraws with the editor and leaves time for input after a slow frame. The node label and actual count still update below the bar.
+
 ## 1.5.1-beta.36 — 2027-01-01
 
 - The moving progress bar follows the top edge of the Viewer. It can refresh separately from the photograph. The active node, tile count and elapsed seconds stay directly below it. With a hidden or bottom header the complete indicator stays inside the image area.

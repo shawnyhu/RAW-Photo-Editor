@@ -619,9 +619,9 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.25.zip
 
 #### 原图预读与 Reader 交换（1.5.1-beta.26）
 
-**调度。** `film_preview._interactive` 在 Mac 首次提交适屏直接扫描后调用 `adaptive_preview.offer_original`。六个效果槽位、可直通的上游、Reader 与 Developer 使用相同解码键、按拍摄曝光且预计 200 万至 1200 万像素才会产生提示。提示只包含标识、时间、文件状态和请求数据，2 秒后过期。它不会读取 Viewer 或改变显示尺寸。`jobs.tick` 分配空闲时隙后 `_read_original` 复查当前选择、修改版本、视口交互、其他作业及空间。低优先级进程只写原有缓存键对应的文件，结束后仍由正常预览逻辑按当前意图决定是否绑定。换片、撤销或导出时沿用已有取消和清理路径。
+**调度。** `film_preview._interactive` 在 Mac 和 Windows（自 beta.37 起）首次提交适屏直接扫描后调用 `adaptive_preview.offer_original`。六个效果槽位、可直通的上游、Reader 与 Developer 使用相同解码键、按拍摄曝光且预计 200 万至 1200 万像素才会产生提示。提示只包含标识、时间、文件状态和请求数据，2 秒后过期。它不会读取 Viewer 或改变显示尺寸。`jobs.tick` 分配空闲时隙后 `_read_original` 复查当前选择、修改版本、视口交互、其他作业及空间。低优先级进程只写原有缓存键对应的文件，结束后仍由正常预览逻辑按当前意图决定是否绑定。换片、撤销或导出时沿用已有取消和清理路径。
 
-**磁盘。** `reader_exchange.offer` 只对 Mac 自适应原尺寸 JPEG 和相机 AUTO 路径报价。Film 和 Reader 在同一 Blender 会话内累计新发布的无压缩文件大小，额度 2 GiB。Reader 申请 400 MiB 前需要至少 1200 MiB 剩余额度，活动预约从后续 Film 申请中扣除。解码进程在私有 `.refine-` 目录检查实际 RGB 大小、条带宽度、200 万至 3300 万像素和空闲磁盘至少 2 GiB 加每像素 96 字节。条件不足、含透明度、打包缓存或普通代理使用 ZIP。普通缓存和旧文件另计。两种 EXR 都保留 32 位浮点。缓存键、测光元数据、Film 配方、输出流程不变。
+**磁盘。** `reader_exchange.offer` 只对 Mac 和 Windows（自 beta.37 起）自适应原尺寸 JPEG 和相机 AUTO 路径报价。Film 和 Reader 在同一 Blender 会话内累计新发布的无压缩文件大小，额度 2 GiB。Reader 申请 400 MiB 前需要至少 1200 MiB 剩余额度，活动预约从后续 Film 申请中扣除。解码进程在私有 `.refine-` 目录检查实际 RGB 大小、条带宽度、200 万至 3300 万像素和空闲磁盘至少 2 GiB 加每像素 96 字节。条件不足、含透明度、打包缓存或普通代理使用 ZIP。普通缓存和旧文件另计。两种 EXR 都保留 32 位浮点。缓存键、测光元数据、Film 配方、输出流程不变。
 
 **复测。** 安装同一个扩展包后运行下列命令。大图交换测试仅在 Mac 上运行。窗口测试使用全新配置和互不相同的完成标记，并按旧、新、新、旧的顺序交替启动。Windows 测试窗口可另加 `--gpu-backend opengl`，该选项只选择 Blender 显示后端。记录 Film 在独立进程实际报告的设备。
 
@@ -680,7 +680,15 @@ beta.35 复用编辑器自发重绘。只在确实需要时追加一次请求，
 
 beta.36 在上栏可见并与图像区域相邻时，把活动条放到上栏下边缘，在 HEADER 的 POST_PIXEL 阶段绘制。优先用区域本身的刷新，一个补帧请求等待确认后才允许下一次请求。节点名、计数和整秒计时放在紧接下方的图像区。只有文字变化时才主动刷新图片区域。隐藏或下置上栏会自动恢复同一区域内的绘制与退让策略。不能用标称刷新频率代替真实绘制间隔。核对 `PERF_OVERLAY` 的 `draws`、`headers`、`captions`、`interval_ms`、`p95_ms` 和 `max_ms`，计数以 WINDOW 的实际文字绘制为准。
 
-在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
+beta.37–38 将直接适屏扫描期间的原图预读扩展到 Windows。只对带 `idle_original` 的后台读取降低进程优先级，保留原有软件 Vulkan 的扫描调度。提前完成且选择标识、场景、照片和解码键相同的原图可走 120 ms 的构图稳定检查。Mac 的单一 Reader 与 Developer 绑定，在已验证同一原图和 Film 全幅扫描的情况下也可推迟适屏读取。恢复节点、编辑、撤销和存盘检查见 `tests/scan_preview.py`。
+
+上栏使用独立的 25 ms 刷新期限。beta.37–38 在一次应答耗时超过两个周期后，先给输入留一轮 8 ms 的间隙。beta.39 将门槛改为四个周期，减少软件显示设备在 50–100 ms 的普通帧上反复推迟进度绘制。beta.40 在独立上栏超过期限时直接显示当前进度，去掉额外等待。隐藏或下置上栏仍保留整幅重绘的退让。标签变化合并成一个等待中的 WINDOW 绘制请求。检查视口是否流畅时，同时比较实际进度绘制间隔、主循环心跳和输入至重绘时间。
+
+平移先查可见框是否已由缓存块覆盖，再决定是否建立 Film 配方。仅当最新纹理已完整且不透明内区覆盖整个视口时才省略背景块。在预热平移槽关闭、另起一次局部渲染预计来不及时，`_follow_scan` 向当前进程提交可见框。24 MP 以上只允许已在延迟绑定中的首块请求，最大输入 33 MP、可见框 150 万像素，仍受内存和磁盘检查限制。全幅像素先完成统一测光，再复制选区。不在局部重新测光。若先前已有临时块，新区域在独立纹理中分批上传，完成后换掉整组旧纹理。缺失、过期或失败的区域不能作为最终扫描结果。测试用 `tests/viewport_region.py` 和 `tests/film_region.py`，分别验证最新请求身份、失败回退和区域浮点值。
+
+从 beta.39 起，`film_tile._metal_axis` 按左上原点对齐额外读入的滤镜边缘。Metal 的计算格以 16 像素为步长，先按 EXR 的上边沿计算，再转回 Blender 下边沿。内部平移保持相同读入尺寸，单为对齐每轴最多多读 30 像素。beta.40 在关闭颗粒且 DIR 有效时还会对每个边缘多读 16 像素，保证羽化带也有足够的滤镜输入。可见框保持原样，仍按实际输入检查内存和像素上限。Mac 无颗粒的直通预览也使用原生局部入口，以全幅尺寸计算物理像距，保留原配方。不对这条路径重复缩放 DIR 半径。Windows 沿用原来的 Vulkan 预览。导出仍禁止使用 `_tile`。
+
+在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。大图窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
 
 ```sh
 blender -b --offline-mode --python-exit-code 1 -P tests/scan_preview.py
@@ -701,6 +709,12 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.32.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.33.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.35.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.36.zip
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /tmp/move-ok --reader-zoom --measure-pan
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.37.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.38.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.39.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.40.zip
+blender -b --offline-mode --python-exit-code 1 -P tests/film_tile.py -- --installed --real-film --check-alignment
 ```
 
 - `PERF_OVERLAY` 记录真实绘制的阶段、计数、局部计算范围和纹理上传批次。间隔只取同一次活动中相邻的进度显示调用，时间分位数不能替代完整预览速度。

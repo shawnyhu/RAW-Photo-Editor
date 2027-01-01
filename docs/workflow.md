@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.36**.
+This guide covers **RAW Photo Editor 1.5.1-beta.40**.
 
 ## Originals and adjustments
 
@@ -40,7 +40,7 @@ With the regular image sampling tool, point at a detail in the photo Viewer and 
 
 Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. The editor selects the preview resolution automatically. A previous selection saved in an older project does not lock the Viewer to that size.
 
-In the Raw Photo Editor workspace, the upper left of the Viewer shows a moving bar while the preview is being prepared. The label below names the active node or stage and shows elapsed time. Two labels such as **Reader + Film** indicate simultaneous jobs. **Compositing** covers the pass Blender reports as a single job. A fraction such as **2/5** counts completed parts of the current preview task. The moving highlight shows activity, including when a renderer cannot report a percentage. The bar normally runs along the bottom edge of the top header, just above the label. If you hide the header or move it to the bottom, the bar stays inside the top left of the image area. The indicator clears automatically when the preview settles.
+In the Raw Photo Editor workspace, the upper left of the Viewer shows a moving bar while the preview is being prepared. The label below names the active node or stage and shows elapsed time. Two labels such as **Reader + Film** indicate simultaneous jobs. **Compositing** covers the pass Blender reports as a single job. A fraction such as **2/5** counts completed parts of the current preview task. The moving highlight shows activity, including when a renderer cannot report a percentage. The bar normally runs along the bottom edge of the top header, just above the label. If you hide the header or move it to the bottom, the bar stays inside the top left of the image area. The indicator clears automatically when the preview settles. During a slow draw it yields time for input. A busy Blender window or graphics driver can still delay a refresh.
 
 With the standard sRGB view and a compatible live Film Simulation, zoom to **1:1** and pause briefly. The part of the photo you are inspecting can come into focus while the rest is still developing. Production grain stays anchored to the image. You can pan or move to another photo at any time.
 
@@ -48,11 +48,13 @@ On a large enough view, the first pass can concentrate on the center, then expan
 
 On photos up to 24 MP, the editor uses recent render times and available memory to decide whether a second renderer can prepare a small area sooner. If the full Film scan is likely to finish first, the editor can show the visible part of that scan while Blender composites the whole photo. This path includes the actual grain, halation, diffusion and automatic black and white points from the full image. For opaque Film previews, you can see that detail before the histogram finishes updating. On larger photos the original worker can prepare one more small area before starting the full scan.
 
+On Mac, zoomed detail uses the same filter grid and physical film size as the full image, with or without grain. When a full scan is nearly ready, the editor can replace the first detail with the visible area from that scan. It keeps the earlier image on screen until the new area has finished uploading. If you move again before the replacement arrives, only the matching area can take over. On a Mac this can also work on a 24–33 MP JPEG while the editor is holding a detailed view at 1:1.
+
 The full Viewer takes over automatically. If you change exposure or disable or reorder a card mid-render, the old detail disappears while the new preview develops. Wait for the progress indicator to disappear before judging automatic levels, since an earlier tile can still use the small preview’s levels. Active Retouch adjustments, changes to framing, custom graphs or limited memory can require the full preview. Saving and exporting never use the temporary overlay.
 
 With Live Preview on, the editor can start the Film renderer while the Reader develops the photo. If the adjustments before Film require Blender to render the scene, the editor switches workers automatically. When the fitted image is on screen and the original is ready, the Viewer can start refining sooner. Continue browsing as usual.
 
-On a Mac, when a compatible six-card setup can share the Reader decode with Raw Developer, the editor can begin reading the original in the background during the fitted Film preview. This short head start is limited to photos of roughly 2 to 12 megapixels. You can zoom, switch photos or start an export as usual. Larger photos wait for the fitted preview to settle.
+On Windows and Mac, when a compatible six-card setup can share the Reader decode with Raw Developer, the editor can begin reading the original in the background during the fitted Film preview. This short head start is limited to photos of roughly 2 to 12 megapixels. You can zoom, switch photos or start an export as usual. Larger photos wait for the fitted preview to settle.
 
 If your Mac has too little memory for the full preview, the editor can release reloadable buffers from other photos one at a time and check memory again. For compatible JPEGs over 12 MP and up to about 33 MP, it can also prepare the original on disk while the fitted image stays in view. Press **Z** as usual. If the read is still running, the editor can use the same read. The full Film preview still needs time to render. RAW files keep their usual full-resolution decoding path.
 

@@ -1,0 +1,16 @@
+run,job,platform,blender,suite,test,version,installer_sha256,exit,python_context_warnings,process_s,scales,display_error,film_error,grain_error,renderer
+53127644169,164516900335,Windows-2025Server-10.0.26100-SP0,5.3.1,win-quality,viewport_priority,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,1.485,,,,,
+53127644169,164516900335,Windows-2025Server-10.0.26100-SP0,5.3.1,win-quality,viewport_region,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,1.265,,,,,
+53127644169,164516900335,Windows-2025Server-10.0.26100-SP0,5.3.1,win-quality,film_region,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,7.782,,,,,
+53127644169,164516900335,Windows-2025Server-10.0.26100-SP0,5.3.1,win-quality,film_tile,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,12.64,,,"[0.0, 0.0]","[0.0, 0.0, 0.0]",
+53127644169,164516900335,Windows-2025Server-10.0.26100-SP0,5.3.1,win-quality,viewport_texture,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,3.5,"[1.0, 1.31, 1.125]","[0.0, 0.0, 0.0]",,,D3D12 (Microsoft Basic Render Driver)
+53127644169,164516900386,macOS-15.8.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality15,viewport_priority,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,1.72,,,,,
+53127644169,164516900386,macOS-15.8.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality15,viewport_region,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,1.398,,,,,
+53127644169,164516900386,macOS-15.8.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality15,film_region,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,6.573,,,,,
+53127644169,164516900386,macOS-15.8.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality15,film_tile,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,5.189,,,"[2.3543834686279297e-06, 0.0]","[4.023313522338867e-06, 2.8312206268310547e-06, 0.0]",
+53127644169,164516900386,macOS-15.8.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality15,viewport_texture,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,10.359,"[1.0, 1.31, 1.125]","[0.0, 0.0, 0.0]",,,Metal API
+53127644169,164516900399,macOS-26.7.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality26,viewport_priority,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,1.451,,,,,
+53127644169,164516900399,macOS-26.7.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality26,viewport_region,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,1.75,,,,,
+53127644169,164516900399,macOS-26.7.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality26,film_region,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,8.394,,,,,
+53127644169,164516900399,macOS-26.7.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality26,film_tile,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,6.342,,,"[2.3543834686279297e-06, 0.0]","[4.023313522338867e-06, 2.8312206268310547e-06, 0.0]",
+53127644169,164516900399,macOS-26.7.3-arm64-arm-64bit-Mach-O,5.3.1,mac-quality26,viewport_texture,1.5.1-beta.37,781c9d3115cce922e4767bc9882d4aff6865262b6bbe0e85fce72cec1133d45a,0,0,13.419,"[1.0, 1.31, 1.125]","[0.0, 0.0, 0.0]",,,Metal API

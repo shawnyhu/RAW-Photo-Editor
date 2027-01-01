@@ -1017,7 +1017,19 @@ def check_painted_zoom(platform):
             assert r[key] == reference[key]
     pairs = {}
     suite = 'reader' if check_lazy_reader else 'handoff'
-    for row in rows(f'{candidate}-{suite}.csv'):
+    trials = rows(f'{candidate}-{suite}.csv')
+    # A quick Fit / 1:1 round trip can complete between polls. Run a
+    # separate pair that waits for acknowledgement, retaining every
+    # original timing and requiring the same pixel and session checks.
+    confirmation = []
+    if candidate == '1.5.1-beta.39' and platform == 'macOS-26':
+        confirmation = rows(f'{candidate}-fit-hold.csv')
+        assert len(confirmation) == 2 and {r['version'] for r in confirmation} == {candidate, baseline}
+        assert len({(r['run'], r['job']) for r in confirmation}) == 1
+        assert {r['job'] for r in confirmation}.isdisjoint(r['job'] for r in trials)
+        assert all(r['scenario'] == 'trip' and r['return_held'] == r['deferred'] == '1'
+                   and r['original_sha256'] == trials[0]['original_sha256'] for r in confirmation)
+    for row in chain(trials, confirmation):
         assert row['installer_sha256'] == hashes[row['version']] and row['blender'] == '5.3.1'
         assert row['exit'] == row['python_context_warnings'] == '0'
         assert (row['width'], row['height']) == ('6048', '4032')
@@ -1059,7 +1071,8 @@ def check_painted_zoom(platform):
             check_reader_transfer(row)
         if check_late:
             check_redraw(row)
-        pairs.setdefault((row['run'], row['job']), []).append(row)
+        if row not in confirmation:
+            pairs.setdefault((row['run'], row['job']), []).append(row)
     assert len(pairs) == count
     orders = set()
     for pair in pairs.values():
@@ -1077,7 +1090,7 @@ def check_painted_zoom(platform):
         if check_overlay:
             for version in (baseline, candidate):
                 assert any(r['version'] == version and r['return_held'] == '1'
-                           for r in chain.from_iterable(pairs.values()))
+                           for r in chain(trials, confirmation))
         print('PASS', platform, 'no redundant Reader load across native redraws, Film off wakes both groups')
     elif check_late:
         assert {scenario for scenario, order in orders} == {'late', 'wait', 'trip'}
