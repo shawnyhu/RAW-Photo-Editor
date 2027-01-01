@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import stat
 import sys
 import tempfile
 import uuid
@@ -849,6 +850,48 @@ def _visible_images():
                 elif child := getattr(node, 'node_tree', None):
                     trees.append(child)
     return protected
+
+
+def release_inactive_buffer():
+    """Drop at most one reloadable float cache and estimate its RGBA bytes."""
+    if bpy.app.background or not _recent_images or preview_guard.busy():
+        return 0
+    try:
+        live = _visible_images()
+    except (AttributeError, ReferenceError, RuntimeError):
+        return 0  # An incomplete view of the open graphs cannot prove safety.
+    for name in tuple(_recent_images):
+        try:
+            image = bpy.data.images.get(name)
+            if (not image or image in live or image.library or image.source != 'FILE'
+                    or image.packed_file or not image.has_data or image.is_dirty or not image.is_float):
+                continue
+            key = image.get(_CACHE_KEY)
+            if not key or not image.filepath:
+                continue
+            # Never ask an unloaded Image for its size. Blender would decode it.
+            width, height = image.size
+            size = 16 * width * height
+            if size < 8 << 20:
+                continue
+            path = Path(bpy.path.abspath(image.filepath))
+            if path.name != f'{key}.exr':
+                continue
+            info = path.stat()
+            if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                break
+        except (OSError, ValueError, ReferenceError, RuntimeError):
+            continue  # The usual timer prunes stale names.
+    else:
+        return 0
+    try:
+        image.buffers_free()
+        if image.has_data:
+            return 0
+        _recent_images.remove(name)
+        return size
+    except (ReferenceError, RuntimeError, ValueError):
+        return 0
 
 
 def _trim_cache_buffers():

@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import sys
 import time
 
 import bpy
@@ -438,9 +439,27 @@ class _OriginalHint:
     request: dict
 
 
+def _shared_original(scene, photo):
+    from . import native_effects
+    developer = native_effects.effect_node(scene.compositor_effects[1])
+    if (not developer or developer.photo_uid != photo.uid or developer.auto_exposure != 'AS_SHOT'
+            or developer.error or developer.get('recipe_dirty')):
+        return
+    source = catalog.source_file(photo)
+    stamp = catalog.file_stamp(source)
+    req = catalog.request(photo, 'preview', preview_limit=0)
+    if (req['settings'].get('camera_input') not in {'AUTO', 'IMAGE'}
+            or req['source'] != str(source) or Path(req['output']).exists()
+            or req['key'] != catalog.request(photo, 'preview', developer, preview_limit=0)['key']
+            or photo.decode_key != catalog.request(photo, 'preview')['key']
+            or catalog.packed_decode(photo, req)):
+        return
+    return req, stamp
+
+
 def offer_original(job, scene, node, photo):
     """At direct Fit submission, identify a shared Reader without touching the Viewer."""
-    from . import film_preview, jobs, native_effects
+    from . import film_preview, jobs
     try:
         if (_worker or _swap or _intent or not _has_room_for_original()
                 or photo.packed or photo.status != 'Ready'
@@ -457,19 +476,10 @@ def offer_original(job, scene, node, photo):
         stack = viewport_tile._stack(scene)
         if not stack or stack[:2] != (node, photo.image):
             return
-        developer = native_effects.effect_node(scene.compositor_effects[1])
-        if (not developer or developer.photo_uid != photo.uid or developer.auto_exposure != 'AS_SHOT'
-                or developer.error or developer.get('recipe_dirty')):
+        shared = _shared_original(scene, photo)
+        if not shared:
             return
-        source = catalog.source_file(photo)
-        stamp = catalog.file_stamp(source)
-        req = catalog.request(photo, 'preview', preview_limit=0)
-        if (req['settings'].get('camera_input') not in {'AUTO', 'IMAGE'}
-                or req['source'] != str(source) or Path(req['output']).exists()
-                or req['key'] != catalog.request(photo, 'preview', developer, preview_limit=0)['key']
-                or photo.decode_key != catalog.request(photo, 'preview')['key']
-                or catalog.packed_decode(photo, req)):
-            return
+        req, stamp = shared
         job.original_hint = _OriginalHint(
             _selection, preview_guard.detail_revision, preview_guard.focus_revision, time.monotonic() + 2.,
             (scene.session_uid, photo.uid, photo.decode_key, 0), stamp, size, edge, req)
@@ -512,6 +522,58 @@ def _read_original(job, now):
             work.cancel()
     except (AttributeError, KeyError, IndexError, RuntimeError, OSError, ValueError, ReferenceError, TypeError):
         return  # A miss must not suppress a later explicit zoom or export.
+
+
+def _recover_fit(photo, views, edge, now):
+    """Try once per settled large Fit without promoting or binding a canvas."""
+    global _worker
+    from . import film_preview, jobs, raster
+    canvas = _idle_canvas
+    try:
+        wm = bpy.context.window_manager
+        scene, size = photo.scene, tuple(photo.image.size)
+        if (sys.platform != 'darwin' or not canvas.space_blocked or canvas.disk_attempted
+                or len(wm.windows) != 1 or wm.blender_raw_keep_focus or wm.windows[0].scene != scene
+                or len(views) != 1 or not views[0].detail_visible or views[0].size != size
+                or not edge or min(size) <= 0 or max(size) >= edge or views[0].zoom * max(size) >= .96 * edge
+                or _worker or _intent or _swap or _failure or canvas.released == photo.uid
+                or jobs._active or jobs._pending or jobs._retiring or jobs.export_running()
+                or jobs.gallery_prefetch.running()
+                or film_preview.busy() or film_preview.interacting() or viewport_tile.active()
+                or preview_guard.busy() or _modal() or not canvas.frame
+                or canvas.frame[0] is not edited_preview._settled or canvas.frame[1] != views):
+            return
+        limit = viewer_resolution.idle_jpeg_limit(size, edge)
+        if (not limit or edited_preview._signature(scene) != canvas.frame[0]
+                or catalog.request(photo, 'preview')['key'] != photo.decode_key):
+            return
+        # Recover at most one clean inactive buffer per scheduler turn.
+        # Only the ordinary gate, on a later tick, can promote the canvas.
+        if canvas.reclaims < 3 and catalog.release_inactive_buffer():
+            canvas.reclaims += 1
+            canvas.after = now + .35
+            return
+        canvas.disk_attempted = True
+        if (photo.packed or len(scene.compositor_effects) != 6 or not bound_limit(photo)
+                or not _has_room_for_original() or sum(_unclaimed.values()) + 12 * limit + (1 << 20) > _UNCLAIMED_LIMIT
+                or catalog.source_file(photo).suffix.lower() not in raster.JPEG_EXTENSIONS):
+            return
+        stack = viewport_tile._stack(scene)
+        if not stack or stack[1] != photo.image or not film_preview._result_image(stack[0]):
+            return
+        shared = _shared_original(scene, photo)
+        if not shared:
+            return
+        req, stamp = shared
+        if req['settings'].get('camera_input') != 'IMAGE':
+            return
+        work = _start_decode(photo.uid, dict(req, idle_original=True, idle_jpeg_pixels=limit), now)
+        work.intent = (scene.session_uid, photo.uid, photo.decode_key, 0)
+        _worker = work
+        if work.original[1] != stamp:
+            work.cancel()
+    except (AttributeError, KeyError, IndexError, RuntimeError, OSError, ValueError, ReferenceError, TypeError):
+        return  # Explicit requests must remain eligible after a miss.
 
 
 def _update(now, can_start):
@@ -588,6 +650,10 @@ def _update(now, can_start):
                                           now, film_preview.busy(), film_preview.interacting())
     if limit is None or limit == bound_limit(photo):
         if can_start and not _worker and not film_preview.busy():
+            if _idle_canvas.space_blocked:
+                _recover_fit(photo, views, native, now)
+                if _worker:
+                    return .05
             focus_cache.follow(photo, views, now, edited_preview._settled)
         _intent = _failure = None
         return .12

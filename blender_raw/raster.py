@@ -238,7 +238,7 @@ def resize_strips(pixels, w, h, *, convert=None):
     return result.get_pixels(oiio.FLOAT)
 
 
-def _decode(path, *, thumbnail_limit=None, for_resize=False, prefetch=False):
+def _decode(path, *, thumbnail_limit=None, for_resize=False, prefetch=False, idle_jpeg_pixels=None):
     import numpy as np
     import OpenImageIO as oiio
 
@@ -262,6 +262,11 @@ def _decode(path, *, thumbnail_limit=None, for_resize=False, prefetch=False):
         # Opening the photo explicitly always uses the normal decoder limits.
         if prefetch and (w * h > 24_000_000 or fmt != 'jpeg' or n != 3 or spec.format != oiio.UINT8):
             raise ValueError("Photo outside the Gallery read-ahead budget")
+        # Use the opened header, not a rounded proxy estimate or the suffix.
+        # This path relies on retaining 8-bit RGB codes until strip conversion.
+        if idle_jpeg_pixels is not None and (w * h > idle_jpeg_pixels or fmt != 'jpeg' or n != 3
+                                              or spec.format != oiio.UINT8):
+            raise ValueError("Photo outside the idle JPEG budget")
         alpha = spec.alpha_channel >= 0
         if n - int(alpha) not in (1, 3) or (alpha and spec.alpha_channel != n - 1):
             raise ValueError("Expected RGB or grayscale with optional alpha")
@@ -332,10 +337,12 @@ def _decode(path, *, thumbnail_limit=None, for_resize=False, prefetch=False):
         source.close()
 
 
-def read(path, *, longest=None, percent=100, for_resize=False, prefetch=False):
+def read(path, *, longest=None, percent=100, for_resize=False, prefetch=False, idle_jpeg_pixels=None):
     """Return (linear RGB[A], input name). Deferred sources support strip indexing."""
+    if idle_jpeg_pixels is not None and (not for_resize or Path(path).suffix.lower() not in JPEG_EXTENSIONS):
+        raise ValueError("Expected an encoded idle JPEG source")
     if for_resize:
-        return _decode(path, for_resize=True, prefetch=prefetch)
+        return _decode(path, for_resize=True, prefetch=prefetch, idle_jpeg_pixels=idle_jpeg_pixels)
     pixels, name = _decode(path, for_resize=bool(longest or percent != 100), prefetch=prefetch)
     return resize(pixels, longest, percent), name
 

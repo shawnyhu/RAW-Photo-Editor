@@ -13,6 +13,28 @@ _DWELL = .5
 _RETRY = 3.
 
 
+def _canvas_bytes(pixels):
+    return 768 * _MIB + pixels * 112
+
+
+def idle_jpeg_limit(size, native):
+    """Budget a disk-only JPEG worker when the full composite cannot fit."""
+    # The proxy aspect is rounded. Allow an extra proxy pixel per edge,
+    # and require the worker to verify the JPEG header before allocating.
+    pixels = native * round(native * min(size) / max(size))
+    if not 12_000_000 < pixels <= 33_000_000:
+        return 0
+    limit = min(33_000_000, pixels + native * (native // max(size) + 2))
+    available = focus_memory.available()
+    # No allocation during elevated pressure (reported as zero). Leave
+    # headroom for the foreground, ICC conversion, strips and the decoder.
+    if not (1024 * _MIB + limit * 32 <= available < _canvas_bytes(pixels)):
+        return 0
+    if disk_usage(catalog.cache_dir()).free < 2048 * _MIB + limit * 96:
+        return 0
+    return limit
+
+
 def _enough_space(size, native):
     """Estimate from the actual orientation and sensor area of the Reader."""
     if min(size) <= 0 or native <= 0:
@@ -21,7 +43,7 @@ def _enough_space(size, native):
     # Leave space for linear buffers, compositing, masks and the Film scan.
     # These guards apply only to unsolicited work. Zoom and export still
     # use their own demand-driven paths on memory-constrained machines.
-    if focus_memory.available() < 768 * _MIB + pixels * 112:
+    if focus_memory.available() < _canvas_bytes(pixels):
         return False
     try:
         return disk_usage(catalog.cache_dir()).free >= 1024 * _MIB + pixels * 48
@@ -43,6 +65,9 @@ class IdleCanvas:
         self.prepared = None
         self.prepared_view = None
         self.released = None
+        self.space_blocked = False
+        self.reclaims = 0
+        self.disk_attempted = False
 
     def _hold(self, now):
         if now >= self.check_pressure:
@@ -54,6 +79,7 @@ class IdleCanvas:
 
     def choose(self, photo, views, native, requested, now, busy, interacting):
         """Return a target tier and whether it came from automatic refinement."""
+        self.space_blocked = False
         current = max(photo.image.size)
         if (bpy.app.background or not native or requested == 0 or
                 (requested and requested > current)):
@@ -91,8 +117,12 @@ class IdleCanvas:
             self.after = now if joined else now + (.12 if busy else _DWELL)
         if now < self.after or (busy and prepared):
             return requested, False
-        if (not _enough_space(photo.image.size, native)
-                or edited_preview._signature(scene) != token
+        if not _enough_space(photo.image.size, native):
+            # One opportunity per actual check, never on a debounce tick.
+            self.space_blocked = not busy
+            self.after = now + _RETRY
+            return requested, False
+        if (edited_preview._signature(scene) != token
                 or catalog.request(photo, 'preview')['key'] != photo.decode_key):
             self.after = now + _RETRY
             return requested, False

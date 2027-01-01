@@ -110,7 +110,91 @@ def guards():
     print('PASS busy deferral and background count-only policy')
 
 
+def pressure_guards(folder):
+    class FileBuffer(Buffer):
+        source = 'FILE'
+        library = packed_file = None
+        is_float = True
+        filepath = str(folder / 'cached.exr')
+
+    class Stale(FileBuffer):
+        @property
+        def source(self):
+            raise ReferenceError('expired Image')
+
+    path = Path(FileBuffer.filepath)
+    path.write_bytes(b'fixture')
+    images = dict(stale=Stale(), linked=FileBuffer(), packed=FileBuffer(), dirty=FileBuffer(dirty=True),
+                  viewer=FileBuffer(), unloaded=FileBuffer(), foreign=FileBuffer(), byte=FileBuffer(),
+                  tiny=FileBuffer((1024, 511)), missing=FileBuffer((1024, 512)), moved=FileBuffer((1024, 512)),
+                  first=FileBuffer((1024, 512)), second=FileBuffer((2048, 512)))
+    images['linked'].library = object()
+    images['packed'].packed_file = object()
+    images['viewer'].source = 'VIEWER'
+    images['unloaded'].has_data = False
+    images['foreign'].get = lambda _: None
+    images['byte'].is_float = False
+    images['missing'].filepath = str(folder / 'missing' / path.name)
+    images['moved'].filepath = str(folder / 'reader.exr')
+    recent = ['deleted', *images]
+    api = Obj(data=Obj(images=images), app=Obj(background=True), path=bpy.path)
+    with (patch.object(catalog, 'bpy', api), patch.object(catalog, '_recent_images', recent),
+          patch.object(catalog.preview_guard, 'busy', return_value=False) as busy,
+          patch.object(catalog, '_visible_images', return_value=set()) as visible):
+        assert catalog.release_inactive_buffer() == 0
+        api.app.background = False
+        busy.return_value = True
+        assert catalog.release_inactive_buffer() == 0
+        visible.assert_not_called()
+        busy.return_value = False
+        visible.side_effect = ReferenceError('window closed')
+        assert catalog.release_inactive_buffer() == 0
+        visible.side_effect = None
+        assert catalog.release_inactive_buffer() == 8 << 20
+        assert not images['first'].has_data and 'first' not in recent
+        assert images['second'].has_data and 'second' in recent
+        path.write_bytes(b'')
+        assert catalog.release_inactive_buffer() == 0
+        assert [name for name, image in images.items() if not image.has_data] == ['unloaded', 'first']
+    print('PASS idle reclamation protects stale IDs, live data and unrecoverable files')
+
+
+def pressure_real(folder):
+    key = 'a' * 64
+    path = folder / (key + '.exr')
+    pixels = np.full((512, 1024, 4), .25, dtype=np.float32)
+    assert oiio.ImageBuf(pixels).write(str(path), oiio.FLOAT)
+    images = []
+    try:
+        for _ in range(2):
+            image = bpy.data.images.load(str(path), check_existing=False)
+            images.append(image)
+            image[catalog._CACHE_KEY] = key
+            assert tuple(image.size) == (1024, 512) and image.is_float
+        live, idle = images
+        area = Obj(type='IMAGE_EDITOR', spaces=Obj(active=Obj(image=live)))
+        windows = [Obj(scene=None, screen=Obj(areas=areas)) for areas in ([], [area])]
+        api = Obj(data=bpy.data, app=Obj(background=False), path=bpy.path,
+                  context=Obj(window_manager=Obj(windows=windows)))
+        recent = [live.name, idle.name]
+        with (patch.object(catalog, 'bpy', api), patch.object(catalog, '_recent_images', recent),
+              patch.object(catalog.preview_guard, 'busy', return_value=False)):
+            assert catalog.release_inactive_buffer() == pixels.nbytes
+            assert live.has_data and not idle.has_data and recent == [live.name]
+            assert not catalog.release_inactive_buffer()
+            assert catalog.ensure_cache_pixels(idle)
+            received = np.empty_like(pixels)
+            idle.pixels.foreach_get(received.ravel())
+            assert np.array_equal(received, pixels)
+    finally:
+        for image in images:
+            bpy.data.images.remove(image)
+    print('PASS second-window protection and exact EXR reload after pressure eviction')
+
+
 with TemporaryDirectory() as tmp:
     real_images(Path(tmp))
+    pressure_guards(Path(tmp))
+    pressure_real(Path(tmp))
 limits()
 guards()

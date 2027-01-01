@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.28 — 2027-01-01
+
+- When a large Mac preview cannot fit in memory, the editor can release inactive photo buffers one at a time and recheck available memory. The current view and other open windows stay protected.
+- For compatible JPEGs, a settled fitted preview can prepare the original on disk while waiting for enough memory for a full composite. Zooming to actual pixels can then start directly from the prepared file.
+
 ## 1.5.1-beta.27 — 2027-01-01
 
 - On Mac, zooming to actual pixels during an unsuccessful background read can now start a normal read immediately. Repeated foreground failures still pause retries.

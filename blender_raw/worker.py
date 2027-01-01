@@ -17,6 +17,20 @@ def process_image(req):
         from . import raw_backend
     else:
         import raw_backend
+    # A disk-only original has a tighter, JPEG-specific memory estimate.
+    # Never let a malformed hint fall through to an unrestricted decode.
+    options = req.get('settings') or {}
+    if 'idle_jpeg_pixels' in options:
+        raise ValueError("Idle JPEG budget belongs to the worker request")
+    if 'idle_jpeg_pixels' in req:
+        limit = req['idle_jpeg_pixels']
+        if (sys.platform != 'darwin' or req.get('mode') != 'preview' or req.get('idle_original') is not True
+                or type(limit) is not int or not 1 <= limit <= 33_000_000
+                or options.get('camera_input') != 'IMAGE' or options.get('preview')
+                or 'preview_limit' in options or 'preview_percent' in options
+                or options.get('temporary_output') or options.get('prefetch')
+                or Path(req['source']).suffix.lower() not in raw_backend.raster.JPEG_EXTENSIONS):
+            raise ValueError("Invalid idle JPEG request")
     out = Path(req["output"])
     temp = out.with_name(f".{out.stem}.{uuid.uuid4().hex}{out.suffix}")
     try:
@@ -32,6 +46,8 @@ def process_image(req):
                 settings = dict(settings, fast_zip=True)
                 if req.get('reader_budget'):
                     settings['reader_budget'] = req['reader_budget']
+                if 'idle_jpeg_pixels' in req:
+                    settings['idle_jpeg_pixels'] = req['idle_jpeg_pixels']
             raw_backend.decode(req["source"], str(temp), settings)
         if not temp.is_file() or temp.stat().st_size == 0:
             raise OSError("The decoder did not produce an image")

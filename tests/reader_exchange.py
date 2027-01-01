@@ -42,6 +42,52 @@ def check_pixels(path, codec):
         bpy.data.images.remove(image)
 
 
+def check_idle_jpeg(req, expected):
+    output = Path(req['output'])
+    idle = dict(req, idle_original=True, idle_jpeg_pixels=W*H)
+    settings = req['settings']
+
+    def reject(request):
+        try:
+            worker.process_image(request)
+        except ValueError as error:
+            assert 'idle jpeg' in str(error).lower(), error
+        else:
+            raise AssertionError('Unexpected success for an invalid idle JPEG request')
+        assert not output.exists()
+
+    with patch.object(worker, 'sys', SimpleNamespace(platform='win32')):
+        reject(idle)
+    with patch.object(worker, 'sys', SimpleNamespace(platform='darwin')):
+        # Existing full reads have no hint. A valid disk read gets identical
+        # pixels and metering, including when no plain EXR allowance remains.
+        worker.process_image(idle)
+        assert check_pixels(output, 'zip') == expected
+        output.unlink()
+        assert 'idle_jpeg_pixels' not in req and 'idle_jpeg_pixels' not in settings
+        with patch.object(oiio, 'ImageInput') as decoder:
+            for bad in (True, 0, -1, 33_000_001, None, '100', 5.0):
+                reject(dict(idle, idle_jpeg_pixels=bad))
+            for change in (dict(mode='full'), dict(mode='thumb'), dict(idle_original=False),
+                           dict(source='changed.png'), dict(source='changed.arw')):
+                reject(dict(idle, **change))
+            for change in (dict(camera_input='AUTO'), dict(preview=True), dict(preview_limit=1600),
+                           dict(preview_percent=50), dict(prefetch=True), dict(temporary_output=True)):
+                reject(dict(idle, settings=dict(settings, **change)))
+            reject(dict(req, settings=dict(settings, idle_jpeg_pixels=W*H)))
+            decoder.open.assert_not_called()
+            for fmt, w, n, dtype in (('jpeg', W+1, 3, oiio.UINT8), ('png', W, 3, oiio.UINT8),
+                                     ('jpeg', W, 1, oiio.UINT8), ('jpeg', W, 3, oiio.UINT16)):
+                source = decoder.open.return_value = Mock()
+                source.format_name.return_value = fmt
+                source.spec.return_value = oiio.ImageSpec(w, H, n, dtype)
+                reject(idle)
+                source.read_image.assert_not_called()
+                source.read_scanlines.assert_not_called()
+                source.close.assert_called_once()
+    print('PASS idle JPEG limits before pixel reads, unchanged full-resolution floats and metadata')
+
+
 def check(folder):
     source = folder / 'input.JPG'
     output = folder / 'reader.exr'
@@ -94,6 +140,7 @@ def check(folder):
         worker.process_image(req)
         expected = check_pixels(output, 'zip')
         output.unlink()
+        check_idle_jpeg(req, expected)
 
         def launch(request):
             assert request['reader_budget'] == budget

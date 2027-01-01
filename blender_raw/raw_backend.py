@@ -1126,7 +1126,8 @@ def _decode_image(source, output_path, settings):
     adaptive = settings.get('preview_limit') is not None
     resizing = bool(longest or percent != 100)
     jpeg = Path(source).suffix.lower() in raster.JPEG_EXTENSIONS
-    pixels, name = raster.read(source, for_resize=resizing or jpeg, prefetch=settings.get('prefetch', False))
+    pixels, name = raster.read(source, for_resize=resizing or jpeg, prefetch=settings.get('prefetch', False),
+                               idle_jpeg_pixels=settings.get('idle_jpeg_pixels'))
     matrix, wb = _image_white_balance(pixels, settings)
     appearance = _Rendering({}, 0, 1.0, settings)
     alpha = pixels.shape[2] == 4
