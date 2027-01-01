@@ -102,6 +102,7 @@ class _Decode:
     cancelled: bool = False
     original: tuple | None = None
     reader_budget: int = 0
+    speculative: bool = False
 
     def cancel(self):
         # Keep the slot until poll confirms exit. In particular, an A-B-A
@@ -140,7 +141,20 @@ def _start_decode(uid, req, now):
         staging.cleanup()
         raise
     return _Decode(uid, process, folder, now, _intent, staging, destination, original=original,
-                   reader_budget=budget)
+                   reader_budget=budget, speculative=bool(req.get("idle_original")))
+
+
+# Completed background reads that the Viewer has not yet requested. Bound
+# both ZIP and plain files, separately from Film's uncompressed byte budget.
+# Only one decode slot can publish. Charge the exact size before moving it.
+_UNCLAIMED_LIMIT = 512 << 20
+_unclaimed = {}
+
+
+def _has_room_for_original():
+    # Reserve one typical 12 MP float RGB file plus EXR overhead. Avoid a
+    # growing path collection even on highly compressible photos.
+    return len(_unclaimed) < 8 and sum(_unclaimed.values()) <= _UNCLAIMED_LIMIT - (150 << 20)
 
 
 _worker = None
@@ -288,6 +302,8 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
     if not any(n.bl_idname == compositor.READER_TYPE and n.photo_uid == photo.uid for n in branch):
         return False
     requests = [(None, catalog.request(photo, 'preview', preview_limit=limit))]
+    if not limit and _unclaimed:
+        _unclaimed.pop(Path(requests[0][1]['output']), None)
     if prepare_only:
         # The first Film pass can overlap a native read. Never replace the
         # visible canvas or start a second calibration behind that pass.
@@ -376,18 +392,33 @@ def _poll(now):
     try:
         if not work.cancelled:
             if work.process.returncode:
-                if work.intent == _intent:
+                # Z may now want the same original. Let normal demand make
+                # one foreground attempt before applying its error cooldown.
+                if not work.speculative and work.intent == _intent:
                     raise RuntimeError(jobs._worker_error(work.folder))
             elif not work.destination.is_file():
                 # The native key is also used for exports. Never publish a
                 # decoder result from an original replaced during the read.
                 if work.original and catalog.file_stamp(work.original[0]) != work.original[1]:
                     return True
-                (Path(work.staging.name) / 'preview.exr').replace(work.destination)
+                staged = Path(work.staging.name) / 'preview.exr'
+                if work.speculative and work.intent != _intent:
+                    charge = staged.stat().st_size
+                    if charge + sum(_unclaimed.values()) > _UNCLAIMED_LIMIT:
+                        return True
+                else:
+                    charge = 0
+                staged.replace(work.destination)
+                if charge:
+                    _unclaimed[work.destination] = charge
                 if work.reader_budget:
                     from . import reader_exchange
                     reader_exchange.published(work)
                 _fresh = work.intent, work.destination
+    except OSError:
+        # A disappearing staged file or a failed move is also a miss.
+        if not work.speculative:
+            raise
     finally:
         work.cleanup()
     return True
@@ -411,7 +442,8 @@ def offer_original(job, scene, node, photo):
     """At direct Fit submission, identify a shared Reader without touching the Viewer."""
     from . import film_preview, jobs, native_effects
     try:
-        if (_worker or _swap or _intent or photo.packed or photo.status != 'Ready'
+        if (_worker or _swap or _intent or not _has_room_for_original()
+                or photo.packed or photo.status != 'Ready'
                 or _idle_canvas.released == photo.uid or jobs.developing(photo.uid)
                 or len(scene.compositor_effects) != 6 or film_preview._result_image(node)
                 or not bound_limit(photo) or not (edge := source_edge(photo))):

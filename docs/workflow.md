@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.26**.
+This guide covers **RAW Photo Editor 1.5.1-beta.27**.
 
 ## Originals and adjustments
 
@@ -49,6 +49,8 @@ The full Viewer takes over automatically. If you change exposure or disable or r
 With Live Preview on, the editor can start the Film renderer while the Reader develops the photo. If the adjustments before Film require Blender to render the scene, the editor switches workers automatically. When the fitted image is on screen and the original is ready, the Viewer can start refining sooner. Continue browsing as usual.
 
 On a Mac, when a compatible six-card setup can share the Reader decode with Raw Developer, the editor can begin reading the original in the background during the fitted Film preview. This short head start is limited to photos of roughly 2 to 12 megapixels. You can zoom, switch photos or start an export as usual. Larger photos keep the existing scheduling to limit memory pressure.
+
+If an early read fails while you zoom in, the editor can try the regular read immediately. To limit disk use during fast browsing, it stops starting early reads when unrequested files reach eight items or the remaining allowance is too small for another photo. This separate 512 MiB allowance counts compressed and uncompressed files. A full-resolution preview request releases its entry. No extra controls are needed.
 
 The editor keeps the Film renderer ready for a short time after a preview. If you switch photos while the renderer is still reading the previous image, it can skip the old scan. If Film has already finished and the editor is writing preview files, it can drop that output and keep the renderer ready for the next photo. This happens automatically. When memory is tight it can release the renderer or wait for the full image instead of preparing a second region. The editor can write up to 2 GiB of uncompressed preview files per session to shorten loading delays. Film and, on Macs, eligible full-resolution Reader previews share this allowance. The Reader uses the same full-precision pixels for both formats. It keeps lossless ZIP compression when space is low or **Pack Cache Images** is on. The allowance covers newly written uncompressed files only. Other cache files still use disk space.
 

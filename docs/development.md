@@ -636,6 +636,14 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.26.zip
 
 `PERF_OVERLAP` 表示后台解码请求在首轮适屏扫描期间提交，不能由此推算设备并行时长。`PERF_READER_BUDGET` 仅表示预留，`PERF_READER_PLAIN` 才表示成功计入磁盘用量。`PERF_LARGE_LOAD` 在大图窗口测试记录原尺寸 `catalog._cached_image` 调用。单独核对从选片到首个适屏画面、可见细节及完整原图的总时长。只看放大触发后的耗时会漏掉触发时机的变化。
 
+#### 预读失败后的前台重试（1.5.1-beta.27）
+
+`adaptive_preview._Decode.speculative` 区分适屏提示触发的预读与普通请求。用户按 Z 可能让两种任务的意图相同。预读进程退出异常或暂存文件发布失败时不设置普通解码退避。下一个满足条件的调度时隙按当前实际需求决定是否重读。前台请求仍失败时保留 30 秒退避。不要在预读失败时直接启动新进程，否则会绕过撤销、切图、导出和资源检查。
+
+`_unclaimed` 只记录预读完成但没有对应需求的路径和大小。最多 8 项、512 MiB，剩余少于 150 MiB 就暂停新提示。提交前再核对真实大小，过大只清理私有临时目录。正常原尺寸细化请求会解除相应计费，包括 prepare_only。该限制覆盖 ZIP 和无压缩 EXR，独立于较早的 2 GiB 计费。它不会删除已有缓存。跳过的键即使已被外部清理也可能继续占用名额，普通细化不受影响。
+
+`tests/original_overlap.py` 注入一次预读失败、一次正常读取失败，验证调度器只重试一次。大图窗口测试将上节命令的 `--large-zoom` 改成 `--large-guard`，记录实际内存与磁盘决策。若适屏后 15 秒内无请求，则模拟用户主动放大。这是测试动作，产品内没有强制放大的定时器。用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.27.zip` 校验该补丁与 beta.26 的对照记录。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

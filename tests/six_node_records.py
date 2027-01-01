@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–26 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–27 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -38,8 +38,10 @@ baseline, previous_sha = {
     '1.5.1-beta.24': ('1.5.1-beta.23', 'e63b8898447d24a7c5858a1b13b111e44f60d857e50393a220666cc68428a5b1'),
     '1.5.1-beta.25': ('1.5.1-beta.24', 'c117df2d5f307f95ace89db78eabce05490615b89a58bec5c6682fc863fd06af'),
     '1.5.1-beta.26': ('1.5.1-beta.25', '0ed8f252663650e721622648da1086c7d2e85eb27c983d0d7d2d744135065d73'),
+    '1.5.1-beta.27': ('1.5.1-beta.26', '7f3a2b596f549d5795c437d26f12d16465363ec45f667705dad100229e0cd37b'),
 }[candidate]
-check_original = candidate == '1.5.1-beta.26'
+check_retry = candidate == '1.5.1-beta.27'
+check_original = check_retry or candidate == '1.5.1-beta.26'
 check_direct = check_original or candidate == '1.5.1-beta.25'
 check_geometry = check_direct or candidate in ('1.5.1-beta.23', '1.5.1-beta.24')
 check_deferred = check_geometry or candidate == '1.5.1-beta.22'
@@ -142,7 +144,7 @@ def check_original_read(row):
     decode = float(row['reader_start_s'])
     assert 0 < decode < inf and 0 < start < end < inf
     assert int(row['reader_during_proxy']) == int(start <= decode < end)
-    if row['version'] == baseline or row['platform'].startswith('Windows'):
+    if row['version'] == '1.5.1-beta.25' or row['platform'].startswith('Windows'):
         assert not row['reader_budget'] and not row['reader_plain_bytes']
         assert row['overlap_count'] == '0'
     assert row['overlap_count'] in ('0', '1')
@@ -276,7 +278,7 @@ def check_idle_previews(cases):
     visits = [row for name, row in cases.items() if name.startswith(prefix)]
     assert [row['test'].removeprefix(prefix) for row in visits] == ['old', 'new', 'new2', 'old2']
     assert [row['version'] for row in visits] == [baseline, candidate, candidate, baseline]
-    controls = [cases[name] for name in ('preview_view_ui', 'viewer_keep_focus_ui')]
+    controls = [] if check_retry else [cases[name] for name in ('preview_view_ui', 'viewer_keep_focus_ui')]
     assert all(row['version'] == candidate for row in controls)
     assert visits[0]['job'] and len({row['job'] for row in visits + controls}) == 1
     for row in visits:
@@ -597,6 +599,116 @@ def check_transport(process=None, *, mac=None):
         assert len({r['rgba_sha256'] for r in group}) == 1
 
 
+def check_reused_exports(cases):
+    for tag, source in (('jpeg-reuse', 'JPEG'), ('raw-reuse', 'DNG')):
+        scan = cases['adaptive_preview_ui-' + tag]
+        assert scan['version'] == candidate and scan['input'] == source
+        assert scan['width'] == '2304' and scan['height'] == '1536'
+        assert float(scan['reuse_export_s']) > 0. and float(scan['fresh_export_s']) > 0.
+        assert re.fullmatch('[0-9a-f]{64}', scan['fresh_exr_sha256'])
+        assert scan['fresh_exr_sha256'] == scan['reuse_exr_sha256']
+        if source == 'JPEG':
+            outputs = {scan['fresh_exr_sha256']}
+            for edit in ('levels', 'ev'):
+                assert float(scan[edit + '_offer_s']) > 0 and float(scan[edit + '_fresh_s']) > 0
+                expected = scan[edit + '_fresh_sha256']
+                assert re.fullmatch('[0-9a-f]{64}', expected)
+                assert expected == scan[edit + '_offer_sha256'] and expected not in outputs
+                outputs.add(expected)
+
+
+def check_exports(cases, kinds):
+    for kind in kinds:
+        identity = kind.startswith('identity')
+        previous, current = [cases[f'jpeg_workflow_render-{kind}-{v}'] for v in (baseline, candidate)]
+        assert previous['version'] == baseline and current['version'] == candidate
+        assert previous['job'] == current['job']
+        for sample in (previous, current):
+            assert sample['input'] == ('DNG' if 'dng' in kind else 'JPEG')
+            assert sample['width'] == '2304' and sample['height'] == '1536'
+            assert sample['film'] == 'fujifilm_eterna_250' and sample['grain'] == 'Production'
+            assert 0 < float(sample['film_s']) <= float(sample['render_s'])
+            assert (float(sample['mask_s']) == 0.) == identity
+            if check_reuse or kind.startswith('portrait_r'):
+                total = 0.
+                for clock in ('reader_s', 'developer_s', 'mask_s', 'capture_s', 'film_s', 'levels_and_write_s'):
+                    assert float(sample[clock]) >= 0, clock
+                    total += float(sample[clock])
+                assert total <= float(sample['render_s']) + .001, (total, sample)
+        assert (float(previous['capture_s']) == 0.) == (check_reuse and identity)
+        assert (float(current['capture_s']) == 0.) == identity
+        fields = ['input_sha256', 'settings_sha256', 'film_sha256', 'jpeg_pixels_sha256']
+        if not identity:
+            fields.append('mask_sha256')
+        for field in fields:
+            assert re.fullmatch('[0-9a-f]{64}', current[field]) and current[field] == previous[field], (kind, field)
+
+
+def check_large_guard(platform):
+    with (folder / f'{candidate}-guard.csv').open(newline='', encoding='utf-8') as stream:
+        row, = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    assert row['version'] == candidate and row['installer_sha256'] == hashes[candidate]
+    assert row['blender'] == '5.3.1' and row['exit'] == row['python_context_warnings'] == '0'
+    assert float(row['retry_process_s']) > 0 and int(row['run']) > 0 and int(row['job']) > 0
+    assert row['width'] == '6048' and row['height'] == '4032' and row['overlap_count'] == '0'
+    assert 6048 * 4032 * 12 <= int(row['reader_plain_bytes']) <= 400 << 20
+    fit, read, full = (float(row[k]) for k in ('fit_s', 'reader_start_s', 'native_s'))
+    assert 0 < fit < full < float(row['process_s'])
+    assert 0 < read < full and 0 < float(row['native_renderer_s']) < full
+    gates = json.loads(row['gate_trace'])
+    assert len(gates) == int(row['gate_count'])
+    for probe in gates:
+        assert probe['allowed'] in ('0', '1') and int(probe['free']) > 0 and int(probe['available']) >= 0
+        assert 0 < float(probe['elapsed']) < full
+    if row['automatic'] == '1':
+        assert not row['zoom_s'] and any(probe['allowed'] == '1' for probe in gates)
+    else:
+        assert row['automatic'] == '0' and fit + 15 <= float(row['zoom_s']) <= read + .001
+    with (folder / f'{baseline}-large.csv').open(newline='', encoding='utf-8') as stream:
+        reference = [r for r in csv.DictReader(stream)
+                     if r['platform'].startswith(platform) and r['version'] == baseline]
+    assert len(reference) == 2
+    for key in ('film_sha256', 'viewer_sha256'):
+        assert re.fullmatch('[0-9a-f]{64}', row[key]) and all(r[key] == row[key] for r in reference)
+    print('PASS', platform, '24.4 MP full precision with idle memory checks')
+
+
+def check_retry_suite(platform, cases):
+    # Focused follow-up. The full scheduling matrix is archived with beta.26.
+    required = ('original_overlap', 'adaptive_preview', 'reader_exchange', 'viewer_resolution',
+                'staged_detail', 'focus_handoff', 'viewport_queue', 'preview_binding',
+                'film_parallel_preview', 'adaptive_preview_ui-burst')
+    assert len(cases) == 29
+    assert all(cases[k]['version'] == candidate for k in required)
+    check_idle_previews(cases)
+    check_reused_exports(cases)
+    check_exports(cases, ('identity', 'portrait', 'identity_dng', 'dng'))
+    samples = []
+    for tag in ('idle-old', 'idle-new', 'idle-new2', 'idle-old2'):
+        samples.append(cases['adaptive_preview_ui-' + tag])
+    for left, right, kind in (('zoom-old', 'zoom-new', 'JPEG'), ('inspect-old-dng', 'inspect-new-dng', 'DNG')):
+        old, new = (cases['adaptive_preview_ui-' + key] for key in (left, right))
+        assert old['job'] == new['job'] and (old['version'], new['version']) == (baseline, candidate)
+        for row in (old, new):
+            assert row['input'] == kind and 0 <= float(row['handoff_drift_px']) <= 1
+            assert 0 < float(row['drawn_s']) <= float(row['zoom_viewer_s'])
+            samples.append(row)
+        for key in ('native_film_sha256', 'native_viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', old[key]) and old[key] == new[key]
+    for row in samples:
+        check_session(row)
+    switch = cases['adaptive_preview_ui-earlykey-new']
+    assert switch['version'] == candidate and 0 < float(switch['scene_switch']) < float(switch['switch_fit_s'])
+    if platform.startswith('macOS'):
+        check_large_guard(platform)
+        assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
+                   if r['version'] == candidate)
+    else:
+        assert not any(int(r['overlap_count']) or r['reader_budget'] or r['reader_plain_bytes']
+                       for r in cases.values())
+    print('PASS', platform, len(cases), 'installed processes, retry and 4 matched full six-card exports')
+
+
 targets = ('Windows', 'macOS-26', 'macOS-15') if check_resident else ('Windows', 'macOS-26')
 platforms = (args.platform,) if args.platform else targets
 for platform in platforms:
@@ -605,6 +717,9 @@ for platform in platforms:
         raise SystemExit(f'No installed-package measurements for {platform} in the archive')
     cases = {r['test']: r for r in rows}
     assert len(rows) == len(cases)
+    if check_retry:
+        check_retry_suite(platform, cases)
+        continue
     if check_direct and not check_original:
         check_fit_retests(platform, cases)
         if platform.startswith('macOS'):
@@ -821,47 +936,10 @@ for platform in platforms:
         for sample in (new, cases['adaptive_preview_ui-jpeg-reuse'], cases['adaptive_preview_ui-raw-reuse']):
             assert sample['hash_provider'] == check['hash_provider']
             assert 0 < float(sample['hash_s']) <= float(sample['identify_s'])
-        for tag, source in (('jpeg-reuse', 'JPEG'), ('raw-reuse', 'DNG')):
-            scan = cases['adaptive_preview_ui-' + tag]
-            assert scan['version'] == candidate and scan['input'] == source
-            assert scan['width'] == '2304' and scan['height'] == '1536'
-            assert float(scan['reuse_export_s']) > 0. and float(scan['fresh_export_s']) > 0.
-            assert re.fullmatch('[0-9a-f]{64}', scan['fresh_exr_sha256'])
-            assert scan['fresh_exr_sha256'] == scan['reuse_exr_sha256']
-            if source == 'JPEG':
-                outputs = {scan['fresh_exr_sha256']}
-                for edit in ('levels', 'ev'):
-                    assert float(scan[edit + '_offer_s']) > 0 and float(scan[edit + '_fresh_s']) > 0
-                    expected = scan[edit + '_fresh_sha256']
-                    assert re.fullmatch('[0-9a-f]{64}', expected)
-                    assert expected == scan[edit + '_offer_sha256'] and expected not in outputs
-                    outputs.add(expected)
+        check_reused_exports(cases)
     else:
         kinds.extend(f'portrait_r{i}' for i in range(1, 5))
-    for kind in kinds:
-        identity = kind.startswith('identity')
-        previous, current = [cases[f'jpeg_workflow_render-{kind}-{v}'] for v in (baseline, candidate)]
-        assert previous['version'] == baseline and current['version'] == candidate
-        assert previous['job'] == current['job']
-        for sample in (previous, current):
-            assert sample['input'] == ('DNG' if 'dng' in kind else 'JPEG')
-            assert sample['width'] == '2304' and sample['height'] == '1536'
-            assert sample['film'] == 'fujifilm_eterna_250' and sample['grain'] == 'Production'
-            assert 0 < float(sample['film_s']) <= float(sample['render_s'])
-            assert (float(sample['mask_s']) == 0.) == identity
-            if check_reuse or kind.startswith('portrait_r'):
-                total = 0.
-                for clock in ('reader_s', 'developer_s', 'mask_s', 'capture_s', 'film_s', 'levels_and_write_s'):
-                    assert float(sample[clock]) >= 0, clock
-                    total += float(sample[clock])
-                assert total <= float(sample['render_s']) + .001, (total, sample)
-        assert (float(previous['capture_s']) == 0.) == (check_reuse and identity)
-        assert (float(current['capture_s']) == 0.) == identity
-        fields = ['input_sha256', 'settings_sha256', 'film_sha256', 'jpeg_pixels_sha256']
-        if not identity:
-            fields.append('mask_sha256')
-        for field in fields:
-            assert re.fullmatch('[0-9a-f]{64}', current[field]) and current[field] == previous[field], (kind, field)
+    check_exports(cases, kinds)
     print('PASS', platform, len(rows), 'installed processes,', len(kinds), 'matched full six-card exports')
 
 

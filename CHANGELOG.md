@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.27 — 2027-01-01
+
+- On Mac, zooming to actual pixels during an unsuccessful background read can now start a normal read immediately. Repeated foreground failures still pause retries.
+- Skipping through photos now limits unrequested original previews to eight files and 512 MiB per session. On reaching the limit, the editor waits for normal preview demand before reading more originals.
+
 ## 1.5.1-beta.26 — 2027-01-01
 
 - On Apple Silicon, compatible six-card previews can prepare the original in a low-priority Reader process during the first fitted Film scan. The same full-resolution read can serve a later zoom.
