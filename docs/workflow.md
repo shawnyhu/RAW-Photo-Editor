@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.15**.
+This guide covers **RAW Photo Editor 1.5.1-beta.16**.
 
 ## Originals and adjustments
 
@@ -36,7 +36,7 @@ On photos up to 24 MP, the editor uses recent render times and available memory 
 
 The full Viewer takes over automatically. If you change exposure or disable or reorder a card mid-render, the old detail disappears while the new preview develops. Wait for **Refining** to disappear before judging automatic levels, since an earlier tile can still use the small preview’s levels. Active Retouch adjustments, changes to framing, custom graphs or limited memory can require the full preview. Saving and exporting never use the temporary overlay.
 
-The editor keeps the Film renderer ready for a short time after a preview. If you switch photos while it is still reading the previous image, it can skip the old scan and use the same renderer for the new photo. This happens automatically. When memory is tight it can release the renderer or wait for the full image instead of preparing a second region. Eligible opaque previews can use up to 2 GiB of uncompressed cache files per session to reduce loading delays. Enabling **Pack Cache Images** before rendering keeps new scans compressed.
+The editor keeps the Film renderer ready for a short time after a preview. If you switch photos while the renderer is still reading the previous image, it can skip the old scan. If Film has already finished and the editor is writing preview files, it can drop that output and keep the renderer ready for the next photo. This happens automatically. When memory is tight it can release the renderer or wait for the full image instead of preparing a second region. Eligible opaque previews can use up to 2 GiB of uncompressed cache files per session to reduce loading delays. Enabling **Pack Cache Images** before rendering keeps new scans compressed.
 
 For a sequence with similar framing, enable **Keep 1:1 Focus** using the pin beside the zoom button. Double-click a detail such as an eye, then press **Down** or **Right** to inspect the same position in the next shot. The pin follows the center of the visible area, including when the sidebar is open. It uses the position within the frame, so a moving subject may need a small pan. Different aspect ratios, reflected or cropped frames and paused Film scans open at Fit. Clicking a Gallery thumbnail still fits the image. The pin is off by default and is not saved in the project.
 

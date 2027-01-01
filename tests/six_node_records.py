@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9 through beta.12 and beta.15 against the tested ZIP."""
+"""Check the six-card measurements for beta.9 through beta.12 and beta.15–16 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
@@ -26,8 +26,10 @@ baseline, previous_sha = {
     '1.5.1-beta.11': ('1.5.1-beta.10', '60b7416e6c77cb4e537d7d002b3f7c9bdfc720c15509257ae4cc9e3d8348d2c2'),
     '1.5.1-beta.12': ('1.5.1-beta.11', 'daf2ef7fc3e1940bd9dbbaef7c1a8025b50a34560d656e523d9444b6544f9056'),
     '1.5.1-beta.15': ('1.5.1-beta.12', '29b4ed5e074e168168b23701467958dcef26b3ad80c4876065fd599ef7994d64'),
+    '1.5.1-beta.16': ('1.5.1-beta.15', 'dcf2f8b7eefb6dd04b025530a52b49f83c724dd79912bc064f39d147ebb18322'),
 }[candidate]
-check_regions = candidate == '1.5.1-beta.15'
+check_output = candidate == '1.5.1-beta.16'
+check_regions = check_output or candidate == '1.5.1-beta.15'
 check_schedule = check_regions or candidate == '1.5.1-beta.12'
 check_resident = check_schedule or candidate == '1.5.1-beta.11'
 check_reuse = check_resident or candidate == '1.5.1-beta.10'
@@ -50,6 +52,35 @@ for row in tests:
     assert row['installer_sha256'] == hashes[row['version']]
     assert row['exit'] == row['python_context_warnings'] == '0'
     assert row['blender'] == '5.3.1' and float(row['process_s']) > 0
+
+
+def check_switch_output(cases):
+    # Two opposite pair orders with a JPEG, then a Bayer DNG. All switch
+    # to the same second JPEG immediately after the old crop becomes visible.
+    for a, b, source in [('key-old', 'region-key', 'JPEG'), ('key-old2', 'key-new2', 'JPEG'),
+                         ('key-old-dng', 'key-new-dng', 'DNG')]:
+        before, after = (cases['adaptive_preview_ui-' + name] for name in (a, b))
+        assert before['version'] == baseline and after['version'] == candidate
+        assert before['job'] == after['job']
+        for row in (before, after):
+            assert row['input'] == source and row['draw_source'] == 'region' and int(row['region_draws']) > 0
+            assert row['cold_processes'] == '0' and not row['handoff_drift_px']
+            assert 0 <= float(row['paint_to_key_s']) and 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
+            assert 0 < float(row['switch_start_s']) <= float(row['switch_submit_s']) < float(row['switch_bind_s'])
+            assert float(row['switch_bind_s']) <= float(row['switch_bound_s']) < float(row['switch_fit_s'])
+            assert int(row['switch_prev_pid']) > 0 and int(row['switch_next_pid']) > 0
+            assert row['switch_same_process'] == str(row['switch_prev_pid'] == row['switch_next_pid'])
+            assert row['switch_killed'] in ('True', 'False') and row['switch_cancelled'] in ('True', 'False')
+            assert int(row['switch_width']) > 0 and int(row['switch_height']) > 0
+        for field in ('switch_width', 'switch_height', 'switch_film_sha256', 'switch_viewer_sha256'):
+            assert before[field] == after[field], (field, a, b)
+            if field.endswith('_sha256'):
+                assert re.fullmatch('[0-9a-f]{64}', after[field])
+        # A warm process alone could hide a device reset. Check both layers.
+        assert after['switch_same_process'] == 'True'
+        assert after['switch_killed'] == after['switch_cancelled'] == 'False'
+        assert after['switch_created'] == '1' and int(after['switch_reused']) >= 2
+
 
 targets = ('Windows', 'macOS-26', 'macOS-15') if check_resident else ('Windows', 'macOS-26')
 platforms = (args.platform,) if args.platform else targets
@@ -81,7 +112,7 @@ for platform in platforms:
     repeat_windows = candidate == '1.5.1-beta.10' and platform == 'Windows'
     expected = 41 if repeat_windows else 37
     if check_resident:
-        expected = 65 if check_regions else 60 if check_schedule else 46
+        expected = 71 if check_output else 65 if check_regions else 60 if check_schedule else 46
     assert len(rows) == expected
     if check_resident:
         assert {'film_transport', 'film_exchange', 'viewport_queue', 'viewer_priority'} <= cases.keys()
@@ -142,7 +173,16 @@ for platform in platforms:
                 assert guarded['native_film_sha256'] == cases['adaptive_preview_ui-region-ref']['native_film_sha256']
                 zoom_samples.append(guarded)
                 switched = cases['adaptive_preview_ui-region-key']
-                assert switched['job'] == learned['job'] and switched['version'] == candidate
+                assert switched['version'] == candidate
+                if check_output:
+                    check_switch_output(cases)
+                    fit = cases['adaptive_preview_ui-region-fit']
+                    assert fit['version'] == candidate and fit['job'] == learned['job']
+                    assert 0 < float(fit['withdraw_s']) < 4. and not fit['region_pixels']
+                    for field in ('native_film_sha256', 'native_viewer_sha256'):
+                        assert fit[field] == cases['adaptive_preview_ui-region-ref'][field]
+                else:
+                    assert switched['job'] == learned['job']
                 assert switched['draw_source'] == 'region' and int(switched['region_draws']) > 0
                 assert switched['cold_processes'] == '0' and float(switched['drawn_s']) > 0
                 assert float(switched['paint_to_key_s']) >= 0 and not switched['handoff_drift_px']
@@ -169,7 +209,8 @@ for platform in platforms:
             assert 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
         for row in zoom_samples:
             if row['draw_source'] == 'region':
-                assert check_regions and row['version'] == candidate and row['cold_processes'] == '0'
+                assert check_regions and (check_output or row['version'] == candidate)
+                assert row['cold_processes'] == '0'
                 assert 0 < int(row['region_pixels']) <= 3_000_000
                 assert 0 < float(row['region_s']) < float(row['drawn_s']) < float(row['zoom_viewer_s'])
             else:

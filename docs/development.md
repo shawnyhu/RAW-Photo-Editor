@@ -438,6 +438,23 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 - `tests/film_region.py` 和 `tests/viewport_region.py` 覆盖全图测光、手动五点、行序、透明度、空间限制、取消、编辑失效、平移时旧响应和交接竞争。Fit、导出和调参需撤回尚未被读取的 region.json，若文件已被占用，应直接丢弃结果。合成期间切换照片不等待工作进程退出。绘制前只读当前卡片与曝光等少量属性，完整签名和文件校验在定时器中完成。
 - 校验归档中的单系统数据可用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.15.zip --platform Windows`，或将平台替换为 `macOS-15`、`macOS-26`。不指定平台时要求三个系统全部有记录。
 
+#### 直通扫描结束时切图（1.5.1-beta.16）
+
+在两个独立配置中安装 beta.15 与 beta.16。所有窗口测试均使用本版 `tests/adaptive_preview_ui.py`，每次重启 Blender，使用新的标志文件。先跑上面各项的两个版本对照。再执行以下项目。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/film_transport.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/key.txt --zoom-in-flight --region-switch
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/key-dng.txt --zoom-in-flight --region-switch --raw-dng
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.16.zip
+```
+
+- 后台回归使用新版。覆盖设备提交前、设备计算中、刚返回、写出中途、导出抢占、超时、旧作业完成和快速切回。主进程和工作进程只在当前作业私有目录交换信号。未收到完成标志之前，不复用该进程或清理它的输入输出。
+- 两张图各有标准六节点，开启 Eterna 250 Production 和 Auto Level。用 JPEG 为第一张，按旧版、新版、新版、旧版运行，再以 DNG 为第一张补一对。第二张始终为另一张 JPEG。探针固定选择原尺寸区域以覆盖切换时机，日常默认调度另测。
+- `PERF_REGION_WORKER` 中 `start_s`、`submit_s` 记录从按键到发起和完成派发下一张 Film 的时间，`bind_s`、`bound_s` 为其开始和完成绑定。场景变化时间与 `LOOK_FIT switch` 的首屏时间单列。按键时旧任务未完成，不代表事件真正送达时它仍在运行。确认两个进程对象相同、设备仅创建一次、累计至少复用两次，另查 `killed` 与 `cancelled`。
+- `PERF_SWITCH_FRAME` 比较同机下一张可见适屏图的完整 Film 与 Viewer 摘要。记录颜色、分辨率、图像身份与签名后再读回，仅用于测试。读取时间不计入首屏时间。正常整图及导出仍由上面的独立测试分别核对。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。
