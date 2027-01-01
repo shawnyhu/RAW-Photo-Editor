@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 and beta.35–36 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 and beta.35–38 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -48,8 +48,11 @@ baseline, previous_sha = {
     # beta.34 is diagnostic only. It reproduced a duplicate full scan.
     '1.5.1-beta.35': ('1.5.1-beta.33', '20d77055a77a7080607f6f4064bec012ba5744ce0ce45345f83bdd34fd305cd2'),
     '1.5.1-beta.36': ('1.5.1-beta.33', '20d77055a77a7080607f6f4064bec012ba5744ce0ce45345f83bdd34fd305cd2'),
+    '1.5.1-beta.37': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
+    '1.5.1-beta.38': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
 }[candidate]
-check_header = candidate == '1.5.1-beta.36'
+check_movement = candidate in ('1.5.1-beta.37', '1.5.1-beta.38')
+check_header = check_movement or candidate == '1.5.1-beta.36'
 check_overlay = check_header or candidate == '1.5.1-beta.35'
 check_scan = check_overlay or candidate == '1.5.1-beta.33'
 check_late = check_scan or candidate == '1.5.1-beta.32'
@@ -161,7 +164,9 @@ def check_original_read(row):
     decode = float(row['reader_start_s'])
     assert 0 < decode < inf and 0 < start < end < inf
     assert int(row['reader_during_proxy']) == int(start <= decode < end)
-    if row['version'] == '1.5.1-beta.25' or row['platform'].startswith('Windows'):
+    # Windows can overlap the first Fit and Reader starting with beta.37.
+    windows_control = row['platform'].startswith('Windows') and not (check_movement and row['version'] == candidate)
+    if row['version'] == '1.5.1-beta.25' or windows_control:
         assert not row['reader_budget'] and not row['reader_plain_bytes']
         assert row['overlap_count'] == '0'
     assert row['overlap_count'] in ('0', '1')
@@ -815,7 +820,8 @@ def check_focus_history(platform):
 
 def check_activity(row, *, zoom=False):
     """The frame rate is measured, never implied by the timer request."""
-    if row['version'] != candidate:
+    # beta.36 already drew the progress bar, so validate both installers.
+    if not check_movement and row['version'] != candidate:
         assert not row.get('overlay_draws')
         return
     assert int(row['overlay_draws']) > int(row['overlay_frames']) > 0
@@ -825,7 +831,7 @@ def check_activity(row, *, zoom=False):
         # All qualification windows start with a visible top header.
         assert 0 < int(row['overlay_headers']) <= int(row['overlay_draws'])
         assert int(row['overlay_captions']) > 0
-        assert float(row['overlay_max_ms']) >= float(row['overlay_p95_ms'])
+        assert float(row['overlay_p95_ms']) <= float(row['overlay_max_ms']) < inf
     stages = json.loads(row['overlay_stages'])
     assert any(label == 'Film Simulation' or 'Film' in label.replace(' ', '').split('+')
                for label, _ in stages)
@@ -861,6 +867,9 @@ def check_precision(platform):
     assert draw['renderer'] and json.loads(draw['scales']) == [1., 1.31, 1.125]
     deltas = json.loads(draw['display_error'])
     assert len(deltas) == 3 and max(deltas) < .0003 and min(deltas) >= 0
+    if check_movement:
+        assert len({(r['run'], r['job']) for r in rows}) == 1
+        assert all(delta == 0 for delta in deltas), (platform, deltas)
     for key, count in [('film_error', 2), ('grain_error', 3)]:
         samples = json.loads(cases['film_tile'][key])
         # The native test also checks every pixel with mixed absolute/relative tolerances.
@@ -912,7 +921,7 @@ def check_reader_transfer(row):
         else:
             assert row['return_held'] == '1'
         assert float(row['film_submit_s']) == float(row['return_first_submit_s']) < away
-        deadline = 4. if check_overlay and row['version'] == candidate else 1.5
+        deadline = 4. if check_overlay and (check_movement or row['version'] == candidate) else 1.5
         assert .35 - .000001 <= back - away < deadline
         assert back < drawn < ready and back < zoomed < ready
         assert abs(drawn - back - float(row['until_return_tile_s'])) < .00001
@@ -945,6 +954,25 @@ def check_redraw(row):
         assert timing['ready_resident'] in (0, 1)
     else:
         assert not timing
+
+
+def check_pan_inputs(row, start, end, *, during_scan):
+    """Verify actual movement, input-to-draw timing and return to the initial framing."""
+    moves = json.loads(row['pans'])
+    assert len(moves) == 4
+    for i, move in enumerate(moves):
+        due, sent, draw = (float(move[k + '_s']) for k in ('due', 'sent', 'draw'))
+        assert start < due <= sent <= draw < end and int(move['step']) == i
+        assert move['busy'] in ('0', '1') and move['active'] in ('0', '1')
+        if during_scan:
+            assert move['active'] == '1'
+        assert abs(1000 * (draw - sent) - float(move['input_ms'])) <= .003
+        assert abs(1000 * (draw - due) - float(move['total_ms'])) <= .003
+        assert abs(float(move['dx'])) >= 4
+        if i:
+            assert float(moves[i - 1]['dx']) * float(move['dx']) < 0
+            assert float(moves[i - 1]['draw_s']) <= sent
+    assert abs(sum(float(move['dx']) for move in moves)) < 3
 
 
 def check_painted_zoom(platform):
@@ -1000,19 +1028,10 @@ def check_painted_zoom(platform):
         assert 0 < float(row['p95_ms']) <= float(row['max_ms'])
         assert all(float(row[k]) > 0 for k in ('reader_load_ms', 'film_load_ms', 'native_renderer_s',
                                                'native_metal_gpu_ms', 'native_metal_command_ms'))
-        moves = json.loads(row['pans'])
-        assert len(moves) == (4 if row['scenario'] == 'pan' else 0)
-        for i, move in enumerate(moves):
-            due, sent, draw = (float(move[k + '_s']) for k in ('due', 'sent', 'draw'))
-            assert submitted < due <= sent <= draw < ready and int(move['step']) == i
-            assert move['busy'] in ('0', '1') and move['active'] == '1'
-            assert abs(1000 * (draw - sent) - float(move['input_ms'])) <= .003
-            assert abs(1000 * (draw - due) - float(move['total_ms'])) <= .003
-            assert abs(float(move['dx'])) >= 4
-            if i:
-                assert float(moves[i - 1]['dx']) * float(move['dx']) < 0
-        if moves:
-            assert abs(sum(float(move['dx']) for move in moves)) < 3
+        if row['scenario'] == 'pan':
+            check_pan_inputs(row, submitted, ready, during_scan=True)
+        else:
+            assert json.loads(row['pans']) == []
         if check_overlay:
             check_activity(row, zoom=True)
         if check_lazy_reader:
@@ -1116,7 +1135,9 @@ def check_retry_suite(platform, cases):
         required += ('preview_progress', 'viewport_coverage', 'viewport_texture')
         for tag in ('idle-old', 'idle-new', 'idle-new2', 'idle-old2'):
             check_activity(cases['adaptive_preview_ui-' + tag])
-    assert len(cases) == 29 + 2 * int(check_memory) + int(check_painted) + int(check_scan) + 3 * int(check_overlay)
+    windows_pan = check_movement and platform == 'Windows'
+    expected = 29 + 2 * int(check_memory) + int(check_painted) + int(check_scan) + 3 * int(check_overlay)
+    assert len(cases) == expected + 2 * int(windows_pan)
     assert all(cases[k]['version'] == candidate for k in required)
     check_idle_previews(cases)
     check_reused_exports(cases)
@@ -1124,12 +1145,24 @@ def check_retry_suite(platform, cases):
     samples = []
     for tag in ('idle-old', 'idle-new', 'idle-new2', 'idle-old2'):
         samples.append(cases['adaptive_preview_ui-' + tag])
-    for left, right, kind in (('zoom-old', 'zoom-new', 'JPEG'), ('inspect-old-dng', 'inspect-new-dng', 'DNG')):
+    visits = [('zoom-old', 'zoom-new', 'JPEG'), ('inspect-old-dng', 'inspect-new-dng', 'DNG')]
+    if windows_pan:
+        visits.append(('movement-old', 'movement-new', 'JPEG'))
+    for left, right, kind in visits:
         old, new = (cases['adaptive_preview_ui-' + key] for key in (left, right))
         assert old['job'] == new['job'] and (old['version'], new['version']) == (baseline, candidate)
         for row in (old, new):
             assert row['input'] == kind and 0 <= float(row['handoff_drift_px']) <= 1
             assert 0 < float(row['drawn_s']) <= float(row['zoom_viewer_s'])
+            if left == 'movement-old':
+                assert row['suite'] == 'win-pan' and (row['width'], row['height']) == ('3600', '2400')
+                assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production'
+                # This probe starts after the first visible detail. A full
+                # Viewer can win the race, so record each real scan state.
+                started = float(row['trigger_elapsed']) + float(row['drawn_s'])
+                check_pan_inputs(row, started, float(row['process_s']), during_scan=False)
+                for key in ('native_film_sha256', 'native_viewer_sha256'):
+                    assert row[key] == cases['adaptive_preview_ui-zoom-new'][key]
             samples.append(row)
         for key in ('native_film_sha256', 'native_viewer_sha256'):
             assert re.fullmatch('[0-9a-f]{64}', old[key]) and old[key] == new[key]
@@ -1146,11 +1179,12 @@ def check_retry_suite(platform, cases):
             check_memory_pairs(platform)
         else:
             check_large_guard(platform)
+    if platform.startswith('macOS') or windows_pan:
         assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
                    if r['version'] == candidate)
-    else:
+    if platform == 'Windows':
         assert not any(int(r['overlap_count']) or r['reader_budget'] or r['reader_plain_bytes']
-                       for r in cases.values())
+                       for r in cases.values() if not windows_pan or r['version'] == baseline)
     print('PASS', platform, len(cases), 'installed processes, retry and 4 matched full six-card exports')
 
 

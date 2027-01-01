@@ -99,7 +99,7 @@ def run(folder, mode):
         replace(jobs, '_start', Mock(side_effect=AssertionError('Unexpected renderer')))
         export = replace(jobs, 'export_running', Mock(return_value=False))
         free = replace(focus_memory, 'available', Mock(return_value=2 << 30))
-        if mode == 'follow':
+        if mode in ('follow', 'follow-lost', 'follow-failed'):
             replace(q, '_detail', detail)
             replace(q, '_at_fit', None)
             detail.first_paint = 11.
@@ -117,12 +117,32 @@ def run(folder, mode):
             q._follow_scan(detail, 12.)
             hint = json.loads((folder / 'region.json').read_bytes())
             assert hint['levels'] == 'auto' and not hint['painted_large']
+            if mode != 'follow':
+                # Existing pilot, but no matching final region.
+                if mode == 'follow-failed':
+                    detail.pending.path.with_suffix('.failed').touch()
+                    q.load()
+                    assert detail.tiles and not detail.pending
+                image.return_value = native
+                q.finish_region(job, scene, native)
+                assert not q.active() and not detail.region_bound
+                return
             x, y, r, t = detail.pending.box
             data = np.arange((t-y)*(r-x)*4, dtype='f').reshape(t-y, r-x, 4)
             np.save(detail.pending.path, data)
             q.load()
             assert len(detail.tiles) == 1 and not detail.pending
-            np.testing.assert_array_equal(detail.tiles[0].pixels, data.ravel())
+            assert detail.tiles[0].path.name == 'pilot.npy'
+            np.testing.assert_array_equal(detail.replacement.pixels, data.ravel())
+            detail.replacement.parts = (box, box)
+            texture = Mock(complete=False)
+            with patch.object(q.viewport_texture, 'Mosaic', return_value=texture):
+                q._advance_replacement(detail, (0, 0))
+                assert detail.tiles[0].path.name == 'pilot.npy' and detail.uploading
+                texture.complete = True
+                q._advance_replacement(detail, (0, 0))
+                assert not detail.replacement and len(detail.tiles) == 1
+                assert detail.tiles[0].path == detail.region_request
             assert not detail.pilot
             q.clear()
             return
@@ -219,7 +239,7 @@ def run(folder, mode):
         process.kill.assert_not_called()
 
 
-for test in ('follow', 'early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
+for test in ('follow', 'follow-lost', 'follow-failed', 'early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
              'focus', 'edit', 'export', 'cancel', 'fit', 'pending-export', 'pending-edit',
              'pending-focus', 'unreadable'):
     with TemporaryDirectory() as tmp:

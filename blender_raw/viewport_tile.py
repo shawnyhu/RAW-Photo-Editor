@@ -134,6 +134,8 @@ class _Detail:
     cold_scan: film_timing.Scan | None = None
     cold_area: int = 0
     region_folder: Path | None = None
+    region_request: Path | None = None
+    replacement: _Tile | None = None
     region_bound: bool = False
     unconfirmed: bool = False
     fit_until: float = 0.
@@ -180,7 +182,7 @@ def progress(scene, region):
         return
     if detail.expand:
         return int(detail.drawn), detail.part_count
-    tile = detail.pending or (detail.tiles[-1] if detail.tiles else None)
+    tile = detail.pending or detail.replacement or (detail.tiles[-1] if detail.tiles else None)
     if tile:
         if tile.texture is None:
             # The pilot already covers the first piece of a steady expansion.
@@ -869,6 +871,7 @@ def _offer_region(detail, job, box):
     film_session.publish(folder / 'region.json',
                          dict(name=name, size=detail.size, box=box, levels=detail.signature[1], painted_large=large))
     detail.region_folder = folder
+    detail.region_request = tile.path
     detail.pending = tile
     return True
 
@@ -962,7 +965,10 @@ def finish_region(job, scene=None, image=None):
         load()
         if detail is not _detail:
             return
-        if not detail.tiles:
+        # An old pilot in the list is not proof that the latest pan's
+        # requested crop arrived. A failed worker may even clear pending.
+        latest = detail.replacement or (detail.tiles[-1] if detail.tiles else None)
+        if not latest or (detail.region_request and latest.path != detail.region_request):
             clear()
             return
         # Only the verified Film image can change at this boundary. Keep
@@ -1228,15 +1234,21 @@ def load():
         if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
             raise ValueError('Invalid preview texture')
         tile.pixels = pixels.ravel()
-        if detail.region_folder:
-            # Auto Levels on the first crop used Fit's full field of view.
-            # Drop every provisional texture together. Neither its endpoints
-            # nor its feather may blend back over the authoritative scan.
-            detail.tiles.clear()
-            detail.pilot = detail.expand = ()
-        detail.tiles.append(tile)
         detail.pending = None
         detail.warm_pan = False
+        if detail.tiles and detail.region_request == tile.path:
+            # Auto Levels on the pilot used Fit's whole field of view. Keep
+            # it visible until the exact region is fully uploaded. Never
+            # blend these two sets of black and white points together.
+            while detail.tiles and (len(detail.tiles) >= _MAX_TILES or
+                                    sum(t.area for t in detail.tiles) + tile.area > _MAX_PIXELS):
+                detail.tiles.pop(0)
+            if detail.tiles:
+                detail.replacement = tile
+                detail.uploading = True
+                _redraw(detail)
+                return
+        detail.tiles.append(tile)
         excess = sum(t.area for t in detail.tiles) - _MAX_PIXELS
         if detail.demand and len(detail.tiles) > 1:
             # A reverse pan may have exposed a cached tile while this one
@@ -1257,6 +1269,24 @@ def draw_texture_2d(texture, position, width, height, **kwargs):
     else:
         kwargs.pop('focus', None)
         _draw_texture(texture, position, width, height, **kwargs)
+
+
+def _advance_replacement(detail, focus):
+    """Upload privately, then change the displayed set in a single draw."""
+    tile = detail.replacement
+    if not tile:
+        return
+    if len(tile.parts) > 1:
+        if tile.texture is None:
+            tile.texture = viewport_texture.Mosaic(tile.box, tile.pixels, tile.parts)
+            tile.pixels = None
+        tile.texture.advance(focus)
+        if not tile.texture.complete:
+            detail.uploading = True
+            return
+    detail.tiles[:] = [tile]
+    detail.replacement = None
+    detail.pilot = detail.expand = ()
 
 
 def _draw_tiles(tiles, size, visible):
@@ -1327,6 +1357,7 @@ def _draw():
         gpu.state.blend_set('ALPHA')
         gpu.state.depth_test_set('NONE')
         detail.uploading = False
+        _advance_replacement(detail, (center[0]*detail.size[0], center[1]*detail.size[1]))
         visible = (-u/sx, -v/sy, (ctx.region.width-u)/sx, (ctx.region.height-v)/sy)
         tiles = _draw_tiles(detail.tiles, detail.size, visible)
         for index, tile in enumerate(tiles):

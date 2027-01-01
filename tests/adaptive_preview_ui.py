@@ -113,6 +113,10 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
+measure_pan = '--measure-pan' in args
+if measure_pan:
+    args.remove('--measure-pan')
+    assert '--reader-zoom' in args
 # Optional local camera fixture. Copy to a private test folder. Keep the input
 # path out of gallery names and never include a user's photo in an archive.
 camera_source = None
@@ -1166,6 +1170,12 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
                 print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={sources[0]}', flush=True)
         finally:
             bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
+        if measure_pan:
+            # Measure the same four reversible movements as the 24 MP Mac trace.
+            # The idle disk-only Reader used by that trace is macOS-specific.
+            origin = monotonic()
+            yield from pan_during_large_scan(window, area, region, red, look['start'],
+                                             [origin], [dict(submitted=origin)])
         if force_region:
             assert sources == ['region'], ('Expected visible crop from native scan', sources)
         if region_switch:
@@ -1466,9 +1476,9 @@ def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
 
     handle = bpy.types.SpaceImageEditor.draw_handler_add(painted, (), 'WINDOW', 'POST_PIXEL')
     try:
-        # A small reversible movement keeps the subject inside the original
-        # tile. No texture readback, View2D override or synthetic ready flag.
-        for step, offset in enumerate((12, -12, 12, -12)):
+        # Compare one cache hit pair and one movement beyond the 48 px
+        # feather. Identical events on both builds, no texture readback.
+        for step, offset in enumerate((12, -12, 128, -128)):
             due = max(tiles[0], scan['submitted']) + .35 + step * .55
             while monotonic() < due:
                 yield
@@ -1478,6 +1488,9 @@ def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
                 busy = bpy.app.is_job_running('COMPOSITE')
                 fired = monotonic()
                 active = 'ready' not in scan
+                if measure_pan:
+                    running = film_preview._job
+                    active = bool(running and not running.done.exists())
                 assert bpy.ops.image.view_pan(offset=(offset, 0)) == {'FINISHED'}
                 returned = monotonic()
             while not movement:

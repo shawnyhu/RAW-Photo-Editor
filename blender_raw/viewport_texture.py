@@ -95,8 +95,8 @@ class Mosaic:
 
         return min(self._pending, key=distance)
 
-    def draw(self, position, width, height, *, focus=None):
-        """Draw at the outer box's screen transform. Focus uses absolute photo pixels."""
+    def advance(self, focus):
+        """Stage one bounded batch without compositing over the current image."""
         if self._pending:
             deadline = monotonic() + _DRAW_SECONDS
             if self._texture is None:
@@ -115,4 +115,8 @@ class Mosaic:
                         break
                     if monotonic() >= deadline:
                         break
+
+    def draw(self, position, width, height, *, focus=None):
+        """Draw at the outer box's screen transform. Focus uses absolute photo pixels."""
+        self.advance(focus)
         _display(self._texture, position, width, height)
