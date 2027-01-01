@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–32 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 and beta.35–36 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -45,8 +45,13 @@ baseline, previous_sha = {
     '1.5.1-beta.31': ('1.5.1-beta.30', '9a9eba8c871442ecb2fef50e3480ded64809f40b5a154fc7a2f5c988713bef44'),
     '1.5.1-beta.32': ('1.5.1-beta.31', '1b4041f4490bc53eeb98d7b60b43f9d12870cb65d8c3bf1ade7926764ca0e062'),
     '1.5.1-beta.33': ('1.5.1-beta.32', '656fa025152d54b5c8ba8ea37800ffe5d0668894e71686b58658f027e27de01c'),
+    # beta.34 is diagnostic only. It reproduced a duplicate full scan.
+    '1.5.1-beta.35': ('1.5.1-beta.33', '20d77055a77a7080607f6f4064bec012ba5744ce0ce45345f83bdd34fd305cd2'),
+    '1.5.1-beta.36': ('1.5.1-beta.33', '20d77055a77a7080607f6f4064bec012ba5744ce0ce45345f83bdd34fd305cd2'),
 }[candidate]
-check_scan = candidate == '1.5.1-beta.33'
+check_header = candidate == '1.5.1-beta.36'
+check_overlay = check_header or candidate == '1.5.1-beta.35'
+check_scan = check_overlay or candidate == '1.5.1-beta.33'
 check_late = check_scan or candidate == '1.5.1-beta.32'
 check_lazy_reader = check_late or candidate == '1.5.1-beta.31'
 check_roundtrip = check_lazy_reader or candidate == '1.5.1-beta.30'
@@ -808,6 +813,61 @@ def check_focus_history(platform):
     print('PASS', platform, 'six pinned switches and fresh crops after edit, undo and redo')
 
 
+def check_activity(row, *, zoom=False):
+    """The frame rate is measured, never implied by the timer request."""
+    if row['version'] != candidate:
+        assert not row.get('overlay_draws')
+        return
+    assert int(row['overlay_draws']) > int(row['overlay_frames']) > 0
+    assert 0 < float(row['overlay_interval_ms']) <= float(row['overlay_p95_ms'])
+    assert float(row['overlay_paint_ms']) >= 0
+    if check_header:
+        # All qualification windows start with a visible top header.
+        assert 0 < int(row['overlay_headers']) <= int(row['overlay_draws'])
+        assert int(row['overlay_captions']) > 0
+        assert float(row['overlay_max_ms']) >= float(row['overlay_p95_ms'])
+    stages = json.loads(row['overlay_stages'])
+    assert any(label == 'Film Simulation' or 'Film' in label.replace(' ', '').split('+')
+               for label, _ in stages)
+    for label, counts in stages:
+        assert label
+        if counts:
+            assert label == 'Film Simulation' or label.split('+', 1)[0].strip() == 'Film'
+            assert 0 <= counts[0] < counts[1] <= 5
+    plans = json.loads(row['overlay_plans'])
+    for center, outer in plans:
+        assert all(a <= b for a, b in zip(outer[:2], center[:2]))
+        assert all(a <= b for a, b in zip(center[2:], outer[2:]))
+    uploads = json.loads(row['overlay_uploads'])
+    if zoom:
+        assert plans and uploads
+        assert any(count for label, count in stages)
+        assert any(ready == total for start, ready, total in uploads)
+    for start, ready, total in uploads:
+        assert 0 <= start < ready <= total <= 5
+
+
+def check_precision(platform):
+    with (folder / f'{candidate}-precision.csv').open(newline='', encoding='utf-8') as f:
+        rows = [r for r in csv.DictReader(f) if r['platform'].startswith(platform)]
+    cases = {r['test']: r for r in rows}
+    assert len(rows) == 5 and set(cases) == {
+        'viewport_priority', 'viewport_region', 'film_region', 'film_tile', 'viewport_texture'}
+    for r in rows:
+        assert r['version'] == candidate and r['installer_sha256'] == hashes[candidate]
+        assert r['blender'] == '5.3.1' and r['exit'] == r['python_context_warnings'] == '0'
+        assert 0 < float(r['process_s']) < 330
+    draw = cases['viewport_texture']
+    assert draw['renderer'] and json.loads(draw['scales']) == [1., 1.31, 1.125]
+    deltas = json.loads(draw['display_error'])
+    assert len(deltas) == 3 and max(deltas) < .0003 and min(deltas) >= 0
+    for key, count in [('film_error', 2), ('grain_error', 3)]:
+        samples = json.loads(cases['film_tile'][key])
+        # The native test also checks every pixel with mixed absolute/relative tolerances.
+        assert len(samples) == count and all(0 <= v <= 2e-4 for v in samples)
+    print('PASS', platform, 'center, pan, region, native Film and GPU texture comparisons')
+
+
 def check_reader_transfer(row):
     """The Reader is required at pixel demand, not to size a preview."""
     flags = [row['resident_' + stage] for stage in ('cached', 'bound', 'film', 'pre', 'post', 'after')]
@@ -820,7 +880,7 @@ def check_reader_transfer(row):
     if check_scan:
         # A successful probe verifies normal evaluation on disabling Film,
         # before requesting any original pixels for hashing.
-        bypass = row['version'] == candidate and lazy
+        bypass = (check_overlay or row['version'] == candidate) and lazy
         assert row['proxy'] == ('110000' if bypass else '000000')
         assert flags[3:] == ['0' if bypass else '1'] * 3
         # Largest recorded PRE_VIEW to POST_VIEW overlap, which may
@@ -840,9 +900,20 @@ def check_reader_transfer(row):
             assert float(row['handoff_ms']) <= float(row[k]) + .003
     if row['scenario'] == 'trip':
         away, back, zoomed, drawn = (float(row['return_' + k + '_s']) for k in ('fit', 'request', 'zoom', 'tile'))
-        assert row['return_held'] == '1'
+        if check_overlay:
+            # unconfirmed is sampled once, before the requested return.
+            # When both inputs land between two polls it never becomes true.
+            # The test records a paint only for the original detail's ID.
+            # Require its actual repaint and a single submit in either case.
+            assert row['return_held'] in ('0', '1')
+            if row['return_held'] == '0':
+                assert row['deferred'] == row['submits'] == '1' and drawn > back
+                print('INFO', row['job'], row['version'], 'no Fit pause sampled before return')
+        else:
+            assert row['return_held'] == '1'
         assert float(row['film_submit_s']) == float(row['return_first_submit_s']) < away
-        assert .35 - .000001 <= back - away < 1.5
+        deadline = 4. if check_overlay and row['version'] == candidate else 1.5
+        assert .35 - .000001 <= back - away < deadline
         assert back < drawn < ready and back < zoomed < ready
         assert abs(drawn - back - float(row['until_return_tile_s'])) < .00001
         assert abs(float(row['viewer_s']) - back - float(row['until_return_viewer_s'])) < .00001
@@ -942,6 +1013,8 @@ def check_painted_zoom(platform):
                 assert float(moves[i - 1]['dx']) * float(move['dx']) < 0
         if moves:
             assert abs(sum(float(move['dx']) for move in moves)) < 3
+        if check_overlay:
+            check_activity(row, zoom=True)
         if check_lazy_reader:
             check_reader_transfer(row)
         if check_late:
@@ -961,6 +1034,10 @@ def check_painted_zoom(platform):
     if check_scan:
         scenarios = ('trip', 'pan')
         assert all(r['deferred'] == '1' for r in chain.from_iterable(pairs.values()))
+        if check_overlay:
+            for version in (baseline, candidate):
+                assert any(r['version'] == version and r['return_held'] == '1'
+                           for r in chain.from_iterable(pairs.values()))
         print('PASS', platform, 'no redundant Reader load across native redraws, Film off wakes both groups')
     elif check_late:
         assert {scenario for scenario, order in orders} == {'late', 'wait', 'trip'}
@@ -1034,7 +1111,12 @@ def check_retry_suite(platform, cases):
         required += ('film_switch',)
     if check_scan:
         required += ('scan_preview',)
-    assert len(cases) == 29 + 2 * int(check_memory) + int(check_painted) + int(check_scan)
+    if check_overlay:
+        check_precision(platform)
+        required += ('preview_progress', 'viewport_coverage', 'viewport_texture')
+        for tag in ('idle-old', 'idle-new', 'idle-new2', 'idle-old2'):
+            check_activity(cases['adaptive_preview_ui-' + tag])
+    assert len(cases) == 29 + 2 * int(check_memory) + int(check_painted) + int(check_scan) + 3 * int(check_overlay)
     assert all(cases[k]['version'] == candidate for k in required)
     check_idle_previews(cases)
     check_reused_exports(cases)

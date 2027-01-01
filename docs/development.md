@@ -672,10 +672,24 @@ beta.33 处理全幅 Film 结果就绪后的另一次读取。Blender 5.3 会逐
 
 临时跳过只作用于 Reader 和 Developer 的两个隐藏代理，不能修改用户的卡片或效果开关。依赖图更新和空闲计时器复核当前场景、画面和控制值。Film 输出失效、保存和渲染会恢复代理。撤销、重做和加载后按标记清理，工作进程加载独立快照时也会恢复。不要跨回调保留节点或图像的 RNA 对象。
 
+beta.34 在 `preview_progress.py` 中用 Image Editor 的 POST_PIXEL 绘制当前节点、活动条和已用时间。只在工作区的目标视口有可见任务时请求约 25 ms 一次的区域重绘。同一窗口只保留一个未处理的请求。重绘间隔取决于 Blender 的主线程和 GPU 调度。数字取自实际任务，分块计数不代表整次导出的百分比。合并合成时 Blender 没有提供内部节点进度。不要在绘制回调里读像素、轮询磁盘或等待子进程。
+
+`viewport_tile._priority_plan` 沿用原裁切路径的配方、物理像素间距和滤镜外扩，在完整局部计算仍符合预算、中心含边界计算量不超过原计划 65% 时先请求中心。首次绘出后才允许静止视口自动请求周边。它只能复用当前串行窗口或仍在工作的同一冷启动进程。失效、短时适屏和旧任务仍走原有保护。`viewport_coverage.plan` 为一个已算出的画面划分至多五个互不重叠的区域。`viewport_texture.Mosaic` 以 1∶1 最近邻写入同一张可见区域的 RGBA16F 纹理。所有区域统一变换、采样和使用 Blender 内置的 Rec.709 到 sRGB 着色器。上传每批以 3 ms 为目标，单次 GPU 调用不能抢占。Auto Level 不以分块为单位测量，临时局部预览沿用先前整幅视野的端点，完整结果使用原生全幅统计。
+
+beta.35 复用编辑器自发重绘。只在确实需要时追加一次请求，根据一次重绘到下一次事件循环的用时调节频率。目标间隔 25 ms，拥塞时主动请求间隔最多退到 200 ms，宿主阻塞时两次实际绘制之间还可能更长。并行任务从场景和外层效果树 ID、实际工作节点类型识别。未启动的任务不能覆盖正在执行的任务。已绘出局部的原生扫描仅在同一张图、同一控制状态下跨短暂适屏复用。执行中的上限是 4 秒，已完成的帧最多再等 1.5 秒，不能在适屏期间发布。beta.34 记录包含重复提交的诊断样本，验收直接用 beta.33 与 beta.35 比较。
+
+beta.36 在上栏可见并与图像区域相邻时，把活动条放到上栏下边缘，在 HEADER 的 POST_PIXEL 阶段绘制。优先用区域本身的刷新，一个补帧请求等待确认后才允许下一次请求。节点名、计数和整秒计时放在紧接下方的图像区。只有文字变化时才主动刷新图片区域。隐藏或下置上栏会自动恢复同一区域内的绘制与退让策略。不能用标称刷新频率代替真实绘制间隔。核对 `PERF_OVERLAY` 的 `draws`、`headers`、`captions`、`interval_ms`、`p95_ms` 和 `max_ms`，计数以 WINDOW 的实际文字绘制为准。
+
 在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
 
 ```sh
 blender -b --offline-mode --python-exit-code 1 -P tests/scan_preview.py
+blender -b --offline-mode --python-exit-code 1 -P tests/preview_progress.py
+blender -b --offline-mode --python-exit-code 1 -P tests/viewport_priority.py
+blender -b --offline-mode --python-exit-code 1 -P tests/viewport_coverage.py
+blender --offline-mode --python-exit-code 1 -P tests/viewport_texture.py
+blender -b --offline-mode --python-exit-code 1 -P tests/film_tile.py -- --installed --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/film_region.py -- --real-film
 blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
 blender -b --offline-mode --python-exit-code 1 -P tests/viewer_resolution.py
 blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py
@@ -685,8 +699,11 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.31.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.32.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.33.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.35.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.36.zip
 ```
 
+- `PERF_OVERLAY` 记录真实绘制的阶段、计数、局部计算范围和纹理上传批次。间隔只取同一次活动中相邻的进度显示调用，时间分位数不能替代完整预览速度。
 - `PERF_LARGE_PROXY` 在停止计时并核对 Film 和 Viewer 后记录六个代理的静音状态。`110000` 还要求关闭 Film 的预览开关后，通过一次正常的视图层更新恢复处理，再读取全幅 Reader 核对像素。对照包为 `000000`。
 - `PERF_LARGE_HANDOFF` 以选片为零点。`submits` 含被废弃的整图请求。各 Film 时间对应最后一个原尺寸请求。`film_ready_s` 是主机首次处理完成文件的时间，包含调度延迟。`reader_bind_s` 只计 `apply_image` 调用，完整载入另见 `PERF_LARGE_LOAD`。
 - `scan_samples` 和 `scan_busy` 从首块和最后一次整图提交均已发生时算起，截止主机处理完成文件之前。心跳名义间隔 20 ms。没有回调的停顿不会被计为忙样本，需另看 `max_ms` 与 `peak_calls`。
