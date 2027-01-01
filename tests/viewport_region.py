@@ -82,6 +82,31 @@ def run(folder, mode):
         np.save(first.path, data)
         q.load()
         assert not detail.tiles and detail.pending
+        if mode in ('fit', 'pending-export', 'pending-edit', 'pending-focus', 'unreadable'):
+            detail.check_at = 13.
+            if mode == 'fit':
+                with patch.object(view, 'zoom', .5):
+                    q.poll(scene, [view])
+            elif mode == 'pending-export':
+                export.return_value = True
+                with patch.object(q, '_matches_controls', return_value=True):
+                    q.poll(scene, [view])
+            elif mode == 'unreadable':
+                # A sharing violation must not hold the Viewer or kill Film.
+                with patch.object(Path, 'unlink', side_effect=PermissionError):
+                    q.clear()
+                assert msg.exists()
+            else:
+                if mode == 'pending-edit':
+                    preview_guard.invalidate_detail()
+                else:
+                    preview_guard.invalidate_focus()
+                q.during_composite()
+            assert not q.active(), mode
+            if mode != 'unreadable':
+                assert not msg.exists(), mode
+            process.kill.assert_not_called()
+            return
         if mode != 'lost':
             np.save(detail.pending.path, data)
         if mode == 'cancel':
@@ -123,7 +148,8 @@ def run(folder, mode):
 
 
 for test in ('early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
-             'focus', 'edit', 'export', 'cancel'):
+             'focus', 'edit', 'export', 'cancel', 'fit', 'pending-export', 'pending-edit',
+             'pending-focus', 'unreadable'):
     with TemporaryDirectory() as tmp:
         run(Path(tmp), test)
 print('PASS visible scan region, latest pan, scope, publication races, handoff and invalidation')

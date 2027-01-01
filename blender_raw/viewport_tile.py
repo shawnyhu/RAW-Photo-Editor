@@ -251,7 +251,10 @@ def clear():
             detail.slot.rmdir()
         except OSError:
             pass  # Already closed, or accepted by the renderer.
-    for path in (detail.awaiting_draw, detail.pending.path if detail.pending else None):
+    # Withdraw the hint first. The scan owns its private directory and can
+    # finish normally even if it already opened the request on Windows.
+    hint = detail.region_folder / 'region.json' if detail.region_folder and detail.pending else None
+    for path in (hint, detail.awaiting_draw, detail.pending.path if detail.pending else None):
         if not path:
             continue
         try:
@@ -789,7 +792,8 @@ def poll(scene, views):
             return
         now = time.monotonic()
         view = next((v for v in views if v.key == detail.view.key), None)
-        if (detail.invalidated()
+        from . import jobs
+        if (detail.invalidated() or jobs.export_running()
                 or not view or not view.detail_visible or view.size != detail.view.size
                 or view.zoom * max(view.size) < .95 * max(detail.size)
                 or now - detail.started > 300):

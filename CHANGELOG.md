@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.15 — 2027-01-01
+
+- Going back to Fit, changing an adjustment or starting an export withdraws an unread 1:1 crop request. The full Film scan can finish without writing the unwanted crop.
+
 ## 1.5.1-beta.14 — 2027-01-01
 
 - Hide temporary 1:1 detail as soon as a native preview card is disabled, muted or reordered, or the exposure changes during compositing. This fixes a brief flash of the previous grade.
