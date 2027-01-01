@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.19 — 2027-01-01
+
+- At Fit, eligible six-card photos can start their full-resolution Film scan while Blender is still compositing the original-size Reader. This uses the existing warm renderer and respects memory limits and foreground zoom requests.
+- Film histogram samples use the platform's SHA-256 implementation when available, reducing work on the UI thread while keeping the same integrity checks.
+
 ## 1.5.1-beta.18 — 2027-01-01
 
 - Returning to a completed photo at Fit can keep its gallery thumbnail. This avoids copying a full-resolution frame back to the CPU when the same edit was already shown. Interrupted switches and changed edits keep the usual checks.

@@ -39,6 +39,13 @@ def _identity(image, path):
     return image.session_uid, path.resolve(strict=True), file_stamp(path)
 
 
+def _scope_digest(data, timings=None):
+    # The worker writes the header and RGB separately. Verify both in one
+    # read-only view on the UI thread using the existing SHA-256 provider.
+    from . import film_reuse
+    return film_reuse._pixel_digest(np.frombuffer(data, dtype=np.uint8), timings)
+
+
 def receive(image, exr, path, digest):
     """Called only after a verified Film result is bound, before job cleanup."""
     try:
@@ -47,7 +54,7 @@ def receive(image, exr, path, digest):
             return
         with path.open('rb') as stream:
             data = stream.read(size + 1)
-        if len(data) != size or sha256(data).hexdigest() != digest:
+        if len(data) != size or _scope_digest(data) != digest:
             return
         width, height, low, high = _HEADER.unpack_from(data)
         if (not width or not height or (width, height) != tuple(image.size)

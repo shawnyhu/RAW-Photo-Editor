@@ -441,6 +441,31 @@ def resolution_changed(scene):
         bpy.app.timers.register(_tick, first_interval=0., persistent=True)
 
 
+def start_native_fit(scene, views):
+    """Let the warm direct Film worker overlap Blender's Reader composite."""
+    from . import viewport_tile
+    if (bpy.app.background or busy() or interacting() or jobs.export_running() or preview_guard.busy()
+            or not _session or not _session.rendered or len(views) != 1
+            or not views[0].detail_visible or views[0].zoom >= .96
+            or viewport_tile.active() or viewport_tile.staged()):
+        return
+    # A first-interval timer can run after Blender has started evaluating the
+    # new Reader. Only move submission forward for the bounded direct path.
+    # Keep other windows, custom graphs, masks and cold starts on the timer.
+    try:
+        windows = bpy.context.window_manager.windows
+        if (len(windows) != 1 or windows[0].scene != scene or len(scene.compositor_effects) != 6
+                or not 2_000_000 <= scene.render.resolution_x * scene.render.resolution_y <= _PARALLEL_PIXELS
+                or _session.process.poll() is not None or time.monotonic() - _session.last > _idle_limit(_session)
+                or not viewport_tile.fit_ready(views[0]) or not _session_headroom(scene)):
+            return
+    except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return
+    # Reuse the only scheduler that verifies signatures, recalls prior scans
+    # and owns cancellation. An already queued timer will observe this job.
+    _tick()
+
+
 def _session_headroom(scene):
     from . import focus_memory
     pixels = scene.render.resolution_x * scene.render.resolution_y

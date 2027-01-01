@@ -244,6 +244,8 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
             # Submit through the normal scheduler now, before the Reader
             # composite prevents it from seeing the new resolution.
             film_preview._tick()
+        elif not staged and fresh == (_intent, Path(requests[0][1]['output'])):
+            film_preview.start_native_fit(scene, detail_views)
     jobs.redraw()
     return True
 

@@ -1,14 +1,56 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Installed Blender. Exercise bounded scopes against real float EXR readback."""
 from hashlib import sha256
+import json
 from pathlib import Path
+from statistics import median
+import sys
 from tempfile import TemporaryDirectory
+from time import perf_counter
+from unittest.mock import patch
 
 import bpy
 import numpy as np
 import OpenImageIO as oiio
 
-from bl_ext.user_default.raw_photo_editor import catalog, film_scope, levels_math
+from bl_ext.user_default.raw_photo_editor import catalog, film_reuse, film_scope, levels_math
+
+
+def check_scope_hash(image, dest, path, digest):
+    # 999,999 pixels at stride three fill the largest complete RGB payload.
+    data = path.read_bytes()
+    assert len(data) == film_scope._HEADER.size + (1_000_000 // 3) * 12
+    assert sha256(data).hexdigest() == digest
+    stats = {}
+    assert film_scope._scope_digest(data, stats) == digest
+    if sys.platform in {'win32', 'darwin'}:
+        assert stats['hash_provider'] == 'system'
+    for fallback in (None, lambda address, size: None):
+        with patch.object(film_reuse, '_pixel_provider', return_value=fallback):
+            assert film_scope._scope_digest(data) == digest
+
+    # Flip a low bit in the range and then the samples, preserving size,
+    # valid dimensions and finite floats. Neither may populate the cache.
+    for offset in (8, len(data) - 4):
+        with path.open('r+b') as stream:
+            stream.seek(offset)
+            stream.write(bytes([data[offset] ^ 1]))
+        film_scope.receive(image, dest, path, digest)
+        assert film_scope.lookup(image) is None
+        path.write_bytes(data)
+
+    # Measure only verification, on identical immutable bytes in both orders.
+    reference, selected = [], []
+    pair = [(lambda block: sha256(block).hexdigest(), reference), (film_scope._scope_digest, selected)]
+    for order in (pair, pair[::-1], pair, pair[::-1]):
+        for calculate, samples in order:
+            start = perf_counter()
+            result = calculate(data)
+            samples.append((perf_counter() - start) * 1000)
+            assert result == digest
+    print('PERF_SCOPE_HASH', json.dumps(dict(
+        bytes=len(data), trials=len(selected), provider=stats['hash_provider'],
+        reference_ms=round(median(reference), 4), selected_ms=round(median(selected), 4))), flush=True)
 
 
 def exercise(folder, w, h, index):
@@ -25,11 +67,13 @@ def exercise(folder, w, h, index):
     key = sha256(exr.read_bytes()).hexdigest()
     dest = exr.rename(folder / (key + '.exr'))
     image = catalog._cached_image(dict(key=key, output=str(dest)))
+    if index == 0:
+        check_scope_hash(image, dest, path, digest)
     film_scope.receive(image, dest, path, '0' * 64)
     assert film_scope.lookup(image) is None
     film_scope.receive(image, dest, path, digest)
     sample = film_scope.lookup(image)
-    assert sample is not None and not sample.values.flags.writeable
+    assert sample is not None and not sample.values.flags.writeable and not sample.rgb.flags.writeable
     real = np.empty(w*h*4, dtype=np.float32)
     image.pixels.foreach_get(real)
     reference = levels_math.analyze(real.reshape(h, w, 4))
@@ -41,7 +85,7 @@ def exercise(folder, w, h, index):
 with TemporaryDirectory() as root:
     folder = Path(root)
     for i in range(5):
-        image, dest = exercise(folder, 979 if not i else 29, 687 if not i else 31, i)
+        image, dest = exercise(folder, 1001 if not i else 29, 999 if not i else 31, i)
         if not i:
             first = image
     assert len(film_scope._recent) == 4 and film_scope.lookup(first) is None

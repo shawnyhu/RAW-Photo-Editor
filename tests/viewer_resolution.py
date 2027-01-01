@@ -97,6 +97,61 @@ def policy():
     print('PASS automatic native view, no idle bounce, graph and source validation, low memory and disk')
 
 
+def native_fit_submission():
+    """Only an idle, warm, directly renderable Fit may overlap Reader composition."""
+    from importlib import import_module
+    film = import_module('.film_preview', engine.__package__)
+    tile = engine.viewport_tile
+    render = Obj(resolution_x=3600, resolution_y=2400, resolution_percentage=100)
+    cards = [Obj(node_group=object(), enable_for_preview=True) for _ in range(6)]
+    scene = Obj(session_uid=12, render=render, compositor_effects=cards, get=lambda key: 'photo')
+    view = Obj(key=(12, 11, 10, 9, 8, 7), zoom=.6, detail_visible=True)
+    window = Obj(scene=scene, workspace={'blender_raw_workspace': True})
+    manager = Obj(windows=[window])
+    ui = Obj(app=Obj(background=False), context=Obj(window_manager=manager, scene=scene))
+    process = Obj(poll=lambda: None)
+    session = Obj(rendered=True, last=99., heavy=False, process=process)
+
+    with (patch.multiple(film, bpy=ui, _session=session, _job=None, _mask_job=None,
+                         _pending={}, _dragging=set(), _resized={scene.session_uid}),
+          patch.object(film, 'time', Obj(monotonic=lambda: 100.)),
+          patch.object(film, '_session_headroom', return_value=True),
+          patch.object(film.jobs, 'export_running', return_value=False),
+          patch.object(film.preview_guard, 'busy', return_value=False),
+          patch.object(tile, 'active', return_value=False),
+          patch.object(tile, 'staged', return_value=False),
+          patch.object(tile, 'fit_ready', return_value=True),
+          patch.object(film, '_tick') as tick):
+        film.start_native_fit(scene, (view,))
+        tick.assert_called_once_with()
+        tick.reset_mock()
+        film.start_native_fit(scene, ())
+        film.start_native_fit(scene, (view, view))
+        tick.assert_not_called()
+        # Vary one condition at a time. A rejected hint must never consume
+        # the ordinary timer's pending work or launch a cold renderer.
+        for owner, name, blocked in (
+                (ui.app, 'background', True), (manager, 'windows', [window, window]),
+                (window, 'scene', object()), (view, 'detail_visible', False), (view, 'zoom', .96),
+                (scene, 'compositor_effects', cards[:-1]), (render, 'resolution_x', 800),
+                (render, 'resolution_x', 5001), (film, '_session', None), (session, 'rendered', False),
+                (process, 'poll', lambda: 0), (session, 'last', 0.),
+                (film, '_session_headroom', lambda scene: False), (film, '_job', Obj(draft=False)),
+                (film, '_mask_job', object()), (film, '_pending', {'film': 101.}),
+                (film, '_dragging', {'film'}), (film.jobs, 'export_running', lambda: True),
+                (film.preview_guard, 'busy', lambda: True), (tile, 'active', lambda: True),
+                (tile, 'staged', lambda: True), (tile, 'fit_ready', lambda view: False),
+                (tile, 'fit_ready', Mock(side_effect=ValueError('changed graph')))):
+            with patch.object(owner, name, blocked):
+                film.start_native_fit(scene, (view,))
+                assert not tick.called, (name, blocked)
+        assert film._resized == {scene.session_uid}
+        assert film._session is session
+        film.start_native_fit(scene, (view,))
+        tick.assert_called_once_with()
+    print('PASS native Fit overlaps Reader only for a warm, idle, visible six-card preview')
+
+
 def changed_source(folder):
     from importlib import import_module
     jobs = import_module('.jobs', engine.__package__)
@@ -118,5 +173,6 @@ def changed_source(folder):
 
 
 policy()
+native_fit_submission()
 with TemporaryDirectory() as folder:
     changed_source(Path(folder))

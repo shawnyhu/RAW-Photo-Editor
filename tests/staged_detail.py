@@ -257,9 +257,11 @@ def zoom_during_scan(folder):
                 start.assert_not_called()
                 assert not tile.active() and not s.inbox.exists()
                 if case == 'stale':
-                    assert tile._at_fit is None
+                    assert tile._at_fit is None and not tile.fit_ready(fit)
                     continue
-                assert tile._at_fit
+                assert tile.fit_ready(fit) and not tile.fit_ready(s.view)
+                with patch.object(preview_guard, 'detail_revision', preview_guard.detail_revision + 1):
+                    assert not tile.fit_ready(fit)
                 with patch.object(film_preview, '_job', job), patch.object(film_preview, '_mask_job', None):
                     tile.poll(scene, [fit])
                     tile.poll(scene, [s.view])

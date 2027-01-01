@@ -163,6 +163,11 @@ def active():
     return _detail is not None
 
 
+def fit_ready(view):
+    """The immediately preceding request validated a direct native Film input."""
+    return bool(_at_fit and _at_fit.view is view and not _at_fit.invalidated())
+
+
 def next_poll(normal):
     """Use the normal scheduler, briefly waking sooner for interactive pans."""
     detail = _detail

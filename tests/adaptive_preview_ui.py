@@ -15,6 +15,10 @@ Add --trace-pan to --pan-grain to diagnose worker scheduling separately from tim
 Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
 LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
+Use --reader-zoom for 1:1 at the first timer after full Reader binding,
+even if Film has already finished or Blender is busy. --serial-reader
+keeps a deliberate post-composite race window for the separate region
+and learned-budget regressions. Do not use it to time first previews.
 Use --zoom-in-flight to measure the first visible 1:1 detail when the automatic
 full scan is already rendering. It accepts a verified detail tile, a crop from
 the in-flight full scan or the native Viewer. Add --region-only to disallow
@@ -84,6 +88,10 @@ marker = Path(args[0])
 # In passive traces a ready token is a state transition, not proof of a
 # visible pixel. Keep framebuffer inspection and verify both float buffers
 # outside the timed loop. Ordinary runs still check each transition.
+serial_reader = '--serial-reader' in args
+if serial_reader:
+    args.remove('--serial-reader')
+    assert '--learn-scan' in args or '--zoom-in-flight' in args
 trace_passive = '--trace-passive' in args
 if trace_passive:
     args.remove('--trace-passive')
@@ -98,7 +106,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
                          '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look',
-                         '--large-fit', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export',
+                         '--large-fit', '--reader-zoom', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export',
                          '--region-only', '--region-switch', '--region-controls', '--region-fit'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
@@ -121,7 +129,8 @@ force_region = '--region-only' in args or region_switch or region_controls or re
 if force_region:
     assert '--zoom-in-flight' in args
     assert len(set(args[1:]) - {'--raw-dng'}) == 2
-zoom_in_flight = '--zoom-in-flight' in args or learn_scan
+reader_zoom = '--reader-zoom' in args
+zoom_in_flight = '--zoom-in-flight' in args or learn_scan or reader_zoom
 during_film = '--during-film' in args or zoom_in_flight
 cancel_export = '--cancel-export' in args
 auto_look = ('--auto-look' in args or six_stages or edit_look or during_film
@@ -892,8 +901,12 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
     while True:
         yield
         job = film_preview._job
+        if reader_zoom and red.image and red.image.has_data and tuple(red.image.size) == (WIDTH, HEIGHT):
+            print('PERF_READER_ZOOM', f'elapsed={monotonic()-look["start"]:.5f}',
+                  f'busy={preview_guard.busy()}', f'running={bool(job and not job.done.exists())}', flush=True)
+            break
         if (job and job.key == key and not job.draft and tuple(red.image.size) == (WIDTH, HEIGHT)
-                and not job.done.exists() and not preview_guard.busy()):
+                and not job.done.exists() and (not zoom_in_flight or not preview_guard.busy())):
             break
         assert monotonic() < deadline, ('No native scan in flight', film.status)
     if region_switch:
@@ -990,7 +1003,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
             drift = max(abs(final[:2] - target) * (WIDTH, HEIGHT))
             assert abs(final[2] - WIDTH) < 2 and drift < 3 and not viewport_tile.active(), (final, drift)
             print('PERF_HANDOFF', f'drift_px={drift:.4f}', flush=True)
-            if force_region:
+            if force_region or reader_zoom:
                 if raw_dng:
                     check_raw(red, 'full')
                 frame_digests(red, area.spaces.active.image)
@@ -1003,7 +1016,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
               flush=True)
         del old_scan
     switched = monotonic()
-    pending = not job.done.exists() and film_preview._job is job
+    pending = bool(job and not job.done.exists() and film_preview._job is job)
     look.clear()
     look.update(label='switch', start=switched)
     if trace_gaps:
@@ -1212,6 +1225,41 @@ def check_automatic(window, area, region, red, blue, select):
     changes, stale_draws = [], []
 
     def trace_worker_pipelines(patches):
+        # Distinguish the time spent binding a Reader from the time until
+        # Film dispatch. Capture the end of the call before logging.
+        apply, refine = catalog.apply_image, engine._refine
+        receive = film_preview.film_scope.receive
+
+        def apply_reader(photo, req, **kw):
+            start = monotonic()
+            result = apply(photo, req, **kw)
+            end = monotonic()
+            if photo.uid in native and req['key'] == native[photo.uid]:
+                print('PERF_BIND', look['label'], f'start={start-look["start"]:.6f}',
+                      f'end={end-look["start"]:.6f}', flush=True)
+            return result
+
+        def refine_photo(photo, limit, *args, **kw):
+            start = monotonic()
+            before = photo.decode_key
+            result = refine(photo, limit, *args, **kw)
+            end = monotonic()
+            if not limit and before != photo.decode_key and photo.decode_key == native.get(photo.uid):
+                job = film_preview._job
+                launched = bool(job and job.scan and job.owner_scene == photo.scene.session_uid)
+                print('PERF_REFINE', look['label'], f'start={start-look["start"]:.6f}',
+                      f'end={end-look["start"]:.6f}', f'launched={launched}', flush=True)
+            return result
+
+        def receive_scope(*args, **kw):
+            start = monotonic()
+            result = receive(*args, **kw)
+            print('PERF_SCOPE', look['label'], f'ms={(monotonic()-start)*1000:.4f}', flush=True)
+            return result
+
+        patches.enter_context(patch.object(catalog, 'apply_image', apply_reader))
+        patches.enter_context(patch.object(engine, '_refine', refine_photo))
+        patches.enter_context(patch.object(film_preview.film_scope, 'receive', receive_scope))
         import json
         publish, complete = film_preview.film_session.publish, film_preview._complete
 
@@ -1370,6 +1418,10 @@ def check_automatic(window, area, region, red, blue, select):
             if trace_gaps:
                 trace_preview(patches)
             trace_worker_pipelines(patches)
+            if serial_reader:
+                print('PERF_SERIAL_READER', flush=True)
+                if hasattr(film_preview, 'start_native_fit'):
+                    patches.enter_context(patch.object(film_preview, 'start_native_fit', lambda *_: None))
             for name, index in (('_start', 2), ('_finish', 1), ('_bind_result', 0)):
                 patches.enter_context(instrument(name, index))
             bpy.app.timers.register(heartbeat, first_interval=.02)
