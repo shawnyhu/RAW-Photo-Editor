@@ -40,7 +40,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         if tag.startswith('-trial-'):
             cmd[cmd.index('-P'):cmd.index('-P')]=['-P','tests/film_decode_trial.py']
         if tag.startswith(('-control-', '-trial-')):
-            stages[tag]=['--reader-zoom','--raw-dng','--trace-gaps']
+            stages[tag]=['--reader-zoom','--raw-dng','--trace-gaps','--trace-draw']
         if tag.startswith('-earlykey-'):
             stages[tag]=['--reader-switch']
         if tag in ('-zoom-old','-zoom-new','-zoom-new2','-zoom-old2'):
@@ -101,4 +101,5 @@ for i, overlap in enumerate([0,1,1,0,1,0,0,1]):
     assert pairs.setdefault(i//2,frames)==frames
     assert ('PERF_TRIAL concurrent decode' in data)==bool(overlap)
     assert 'PERF_ZOOM ' in data and 'PERF_HANDOFF ' in data
+    assert sum(x.startswith('PERF_DRAW ') for x in data.splitlines())==2
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'])

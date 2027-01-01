@@ -11,7 +11,8 @@ from time import monotonic
 
 from bl_ext.user_default.raw_photo_editor import adaptive_preview as preview, catalog, film_preview, jobs
 
-assert {'--raw-dng', '--reader-zoom', '--trace-gaps'} == set(sys.argv[sys.argv.index('--') + 2:])
+flags = set(sys.argv[sys.argv.index('--') + 2:])
+assert flags - {'--trace-draw'} == {'--raw-dng', '--reader-zoom', '--trace-gaps'}
 
 
 def trial():

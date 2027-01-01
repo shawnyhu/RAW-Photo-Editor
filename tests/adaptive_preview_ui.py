@@ -66,6 +66,10 @@ Use --pinned-sequence to browse five distinct photos and reverse direction
 to check which visible areas were evicted on the way out.
 Use --pinned-large to revisit two 6048 x 4032 frames at 1:1 and check the
 cached pixels against a separate readback of the final native Viewer.
+With --trace-gaps, --trace-draw records elapsed wall time between Image
+Editor callbacks without reading pixels or synchronizing the GPU.
+Use --camera-source /local/photo width height on its own for passive Fit and
+native timing with a private fixture. Supply the oriented decoded dimensions.
 Use --pinned-follow to enable the pin after settling, then move to a new detail.
 Use --rapid-switch on an adaptive build to switch photos mid-decode instead.
 Use -b with a fresh directory instead of a marker and --charts to save the
@@ -90,9 +94,22 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
+# Optional local camera fixture. Copy to a private test folder. Keep the input
+# path out of gallery names and never include a user's photo in an archive.
+camera_source = None
+if args[1:2] == ['--camera-source']:
+    assert len(args) == 5, 'Use --camera-source /path/to/photo width height'
+    camera_source = Path(args[2]).resolve(strict=True)
+    camera_size = int(args[3]), int(args[4])
+    assert camera_source.is_file() and min(camera_size) > 0 and max(camera_size) > 1024
+    args[1:] = ['--six-stages', '--trace-gaps', '--trace-passive']
 # In passive traces a ready token is a state transition, not proof of a
 # visible pixel. Keep framebuffer inspection and verify both float buffers
 # outside the timed loop. Ordinary runs still check each transition.
+trace_boundaries = '--trace-draw' in args
+if trace_boundaries:
+    args.remove('--trace-draw')
+    assert '--trace-gaps' in args
 serial_reader = '--serial-reader' in args
 if serial_reader:
     args.remove('--serial-reader')
@@ -153,6 +170,8 @@ elif raw_dng:
     assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
     assert not ('--charts' in args and '--trace-pan' in args)
 red_name = 'red.dng' if raw_dng else 'red.jpg'
+if camera_source:
+    red_name = 'red' + camera_source.suffix.lower()
 oriented = '--oriented' in args
 assert not oriented or (pan_grain and '--charts' in args)
 hold_full = '--hold-full' in args
@@ -180,6 +199,8 @@ assert not (rapid_switch and baseline)
 assert not skip_film or (sys.platform == 'linux' and spektrafilm_engine.backend_error())
 assert not marker.exists(), f'Use a fresh marker path: {marker}'
 WIDTH, HEIGHT = (1920, 1280) if pinned else (3600, 2400)
+if camera_source:
+    WIDTH, HEIGHT = camera_size
 if '--large-fit' in args:
     WIDTH, HEIGHT = 4320, 2880
 if edit_look or reuse_export:
@@ -372,7 +393,10 @@ def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
         assert np.isfinite(pixels).all()
         if event == 'PERF_PASSIVE_FRAME' and label == 'viewer':
             center = pixels.reshape(size[1], size[0], 4)[size[1]//2, size[0]//2]
-            assert matches(photo, center), center
+            if camera_source:
+                assert np.ptp(pixels[::4]) > .001, 'Missing detail in the completed Viewer'
+            else:
+                assert matches(photo, center), center
         print(event, label, sha256(pixels).hexdigest(), flush=True)
         del pixels
     if trace_gaps:
@@ -1644,6 +1668,16 @@ def check_automatic(window, area, region, red, blue, select):
 
 def check(folder):
     assert not bpy.app.background
+    if camera_source:
+        from bl_ext.user_default.raw_photo_editor import viewer_resolution
+        from shutil import disk_usage
+        # A camera run writes a full Reader and Film cache in addition to the
+        # working copy. Detect insufficient space before starting the clock.
+        margin = camera_source.stat().st_size + WIDTH * HEIGHT * 32
+        assert disk_usage(folder).free > margin + (1 << 30) + WIDTH * HEIGHT * 48, (
+            'Free space for the temporary camera copy, decoded planes and idle refinement')
+        assert viewer_resolution._enough_space(camera_size, max(camera_size)), (
+            'Insufficient memory or cache space for automatic full-size refinement')
     bpy.context.preferences.view.show_splash = False
     window = bpy.context.window_manager.windows[0]
     window.event_simulate(type='ESC', value='PRESS')
@@ -1663,7 +1697,11 @@ def check(folder):
     gallery_region = next(r for r in left.regions if r.type == 'WINDOW')
     names = ('0red.jpg', '1blue.jpg', '2red.jpg', '3blue.jpg', '4red.jpg') if sequence else (red_name, 'blue.jpg')
     for index, name in enumerate(names):
-        chart(folder / name, name.endswith('blue.jpg'), period=4 + 2*index if sequence else 4)
+        if camera_source and index == 0:
+            from shutil import copyfile
+            copyfile(camera_source, folder / name)
+        else:
+            chart(folder / name, name.endswith('blue.jpg'), period=4 + 2*index if sequence else 4)
         with bpy.context.temp_override(window=window, area=left, region=gallery_region):
             assert bpy.ops.blender_raw.import_photos(filepath=str(folder / name)) == {'FINISHED'}
     photos = list(catalog.library(bpy.context).photos)
@@ -2071,10 +2109,38 @@ def trace_preview(patches, area, region):
 
         patches.enter_context(patch.object(adaptive_preview.preview_view, '_read_size', record_size))
 
+    # Measure only the selected Image Editor. Separate the draw engine
+    # interval from later overlays. No device flush or framebuffer access.
+    boundaries = {}
+    if trace_boundaries:
+        from bl_ext.user_default.raw_photo_editor import viewport_tile
+        for owner, name in ((viewport_tile, '_matches_controls'), (viewport_tile, 'draw_texture_2d'),
+                            (focus_cache, 'draw_texture_2d')):
+            patches.enter_context(patch.object(owner, name, trace_call(name, getattr(owner, name))))
+
+        def draw_boundary(stage):
+            if bpy.context.area != area or bpy.context.region != region:
+                return
+            now = monotonic()
+            if stage == 'PRE_VIEW':
+                boundaries.clear()
+                boundaries['start'] = now
+            elif 'start' in boundaries:
+                boundaries['post'] = now
+
+        for stage in ('PRE_VIEW', 'POST_VIEW'):
+            handle = bpy.types.SpaceImageEditor.draw_handler_add(draw_boundary, (stage,), 'WINDOW', stage)
+            patches.callback(bpy.types.SpaceImageEditor.draw_handler_remove, handle, 'WINDOW')
+
     def paint():
         global passive_draw
         now = monotonic()
         trace_draws.append(now)
+        if trace_boundaries and bpy.context.area == area and bpy.context.region == region:
+            if 'post' in boundaries:
+                trace_spans.append((boundaries['start'], boundaries['post'], 'pre_to_post_view'))
+                trace_spans.append((boundaries['post'], now, 'post_view_to_pixel'))
+            boundaries.clear()
         if passive_six and bpy.context.area == area and bpy.context.region == region:
             viewer = area.spaces.active.image
             token = edited_preview._finished or edited_preview._settled
@@ -2102,6 +2168,11 @@ def trace_report():
               f'max_ms={max(geometry_times, default=0.):.5f}',
               'fallback=' + (str(size_reads.count((WIDTH, HEIGHT))) if hasattr(preview_view, '_read_size') else 'NA'),
               flush=True)
+    if trace_boundaries:
+        for stage in ('pre_to_post_view', 'post_view_to_pixel'):
+            ms = [(end - start)*1000 for start, end, kind in trace_spans if kind == stage]
+            assert ms, f'No complete Image Editor draw for {stage}'
+            print('PERF_DRAW', stage, f'count={len(ms)}', f'max_ms={max(ms):.3f}', flush=True)
     from bisect import bisect_left
     from collections import Counter
     import json
