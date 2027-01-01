@@ -112,6 +112,66 @@ def check_handoff():
         assert requests[1].decode_key == 'reader'
         assert edited._fit_views() is None and not requests
         assert restore.call_count == refine.call_count == 2
+
+        # A normal cached Fit can paint before the add-on asks for a
+        # fresh composite. Waiting never authorizes a stale thumbnail.
+        class Effects:
+            updates = 0
+            card = object()
+
+            @property
+            def active(self):
+                return self.card
+
+            @active.setter
+            def active(self, card):
+                assert card is self.card
+                self.updates += 1
+
+        effects = scene.compositor_effects = Effects()
+        api.context.window = window
+        api.context.window_manager.blender_raw_keep_focus = False
+        photo.uid, photo.image, photo.packed = 'red', Mock(has_data=True), False
+        with (patch.object(edited.jobs, 'export_running', return_value=False) as exporting,
+              patch.object(edited.focus_cache, 'fit_candidate', return_value=True) as candidate):
+            def pending(**kwargs):
+                requests[1] = edited._FitRequest(20, 10, 'red', **kwargs)
+                return edited.defer_cached_fit(api.context, photo)
+
+            window.modal_operators = {'IMAGE_OT_view_pan': object()}
+            assert not pending()
+            window.modal_operators = {}
+            assert not pending(verify_pixels=True)
+            candidate.return_value = False
+            assert not pending()
+            candidate.return_value = True
+            exporting.return_value = True
+            assert not pending()
+            exporting.return_value = False
+            assert pending(cached_fit=True)
+            assert edited._fit_views() == .02 and effects.updates == 0
+            requests[1].painted = ('crop', 7)
+            assert edited._fit_views() == .15 and effects.updates == 1
+            assert not requests[1].activate_by and not requests[1].verify_pixels
+            edited._post(scene)
+            assert edited._fit_views() is None and effects.updates == 1
+
+            # Missed draw, failed validation, and a scene change mid-wait.
+            assert pending(cached_fit=True)
+            clock.monotonic.return_value += .11
+            assert edited._fit_views() == .15 and effects.updates == 2
+            assert pending()
+            edited.resume_missed_fit(window, requests[1])
+            assert not requests[1].activate_by and effects.updates == 3
+            assert pending(cached_fit=True)
+            window.screen.session_uid = 21
+            assert edited._fit_views() is None and not requests and effects.updates == 3
+            window.screen.session_uid = 20
+            # A natural completion wins, even before the first timer.
+            assert pending(cached_fit=True)
+            edited._post(scene)
+            assert edited._fit_views() is None and effects.updates == 3
+        print('PASS first cached redraw, bounded refresh, stale screen and native completion')
     print('PASS pinned Viewer completion, bounded busy retry and missing signature fallback')
 
 

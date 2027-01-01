@@ -1055,8 +1055,10 @@ def check_viewer_pixels(scene, viewer, *, empty=None):
     uid = scene.get(PHOTO_TAG)
     if _viewer_retries.get(scene.session_uid) != (uid, 0) or empty is False:
         return
-    if empty is None and viewer and viewer.has_data and min(viewer.size) > 0:
-        return
+    if empty is None and viewer and viewer.has_data:
+        from . import preview_view
+        if min(preview_view.completed_size(scene, viewer)) > 0:
+            return
     photo = catalog.lookup_photo(scene, uid)
     if not photo or not photo.image or not photo.image.has_data:
         return
@@ -1191,7 +1193,7 @@ def refresh_photo(photo, *, preview=None, developments=None):
             _refresh_developer(node, photo, preview=preview)
 
 
-def open_photo(context, photo, *, await_reader=False):
+def open_photo(context, photo, *, await_reader=False, try_fit=False):
     scene = ensure_photo_scene(context, photo)
     _set_dimensions(scene, photo)
     window = context.window
@@ -1236,10 +1238,11 @@ def open_photo(context, photo, *, await_reader=False):
             # Scene browsing alone does not invalidate a previously evaluated
             # compositor. Reassigning the same active effect sends Blender's
             # native compositor update without changing the selected card.
-            active = scene.compositor_effects.active
-            if active and not deferred:
-                scene.compositor_effects.active = active
             edited_preview.fit_on_switch(context, scene, photo.uid, deferred, verify_pixels=verify_pixels)
+            active = scene.compositor_effects.active
+            if (active and not deferred
+                    and not (try_fit and edited_preview.defer_cached_fit(context, photo))):
+                scene.compositor_effects.active = active
             _viewer_retries[scene.session_uid] = (photo.uid, 0)
             if not bpy.app.background:
                 _schedule_viewer_check(scene.session_uid, photo.uid)

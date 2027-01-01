@@ -88,7 +88,7 @@ class BR_OT_open_photo(bpy.types.Operator):
         lib.active_index = index
         photo = lib.photos[index]
         try:
-            compositor.open_photo(context, photo, await_reader=True)
+            compositor.open_photo(context, photo, await_reader=True, try_fit=not self.pinned)
             jobs.open_preview(photo, pinned=self.pinned)
             if not self.pinned:
                 from . import focus_cache

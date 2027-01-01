@@ -36,6 +36,7 @@ class _FitRequest:
     # Unlike interrupted, this stays set after the recovery composite.
     verify_pixels: bool = False
     painted: tuple | None = None
+    activate_by: float = 0.
 
     def matches(self, window):
         return (window and window.screen.session_uid == self.screen_id
@@ -63,6 +64,38 @@ def fit_on_switch(context, scene, uid, deferred=(), *, verify_pixels=False):
                                              interrupted=bool(previous),
                                              verify_pixels=bool(previous or deferred or verify_pixels))
     _schedule_fit()
+
+
+def defer_cached_fit(context, photo):
+    """Let a cached Fit get the first redraw before explicitly requesting a full composite."""
+    window = context.window
+    if (bpy.app.background or not window or len(context.window_manager.windows) != 1
+            or context.window_manager.blender_raw_keep_focus or not window.workspace.get('blender_raw_workspace')
+            or not photo.image or not photo.image.has_data or photo.status != 'Ready' or photo.packed):
+        return False
+    # The gallery activates on mouse release, just before its modal operator exits.
+    modal = window.modal_operators
+    if modal and (len(modal) != 1 or modal.get('BLENDER_RAW_OT_gallery_click') is None):
+        return False
+    request = _fit_requests.get(window.as_pointer())
+    if (not request or request.verify_pixels or not request.matches(window) or photo.uid != request.uid
+            or not focus_cache.fit_candidate(window.scene) or jobs.export_running()):
+        return False
+    # show_fit runs later in the same operator, after Reader validation.
+    # A missed draw or an invalidated overlay must not strand the refresh.
+    request.activate_by = time.monotonic() + .10
+    return True
+
+
+def resume_missed_fit(window, request):
+    # Don't wait even one timer tick if the full stamp or framing check failed.
+    if (request and request.activate_by and not request.cached_fit and not request.decode_key
+            and request.matches(window) and not bpy.app.is_job_running('COMPOSITE')
+            and not bpy.app.is_job_running('RENDER') and not jobs.export_running()):
+        request.activate_by = 0.
+        effects = window.scene.compositor_effects
+        if effects.active:
+            effects.active = effects.active
 
 
 def fitting(scene):
@@ -193,6 +226,21 @@ def _fit_views():
                 if request.refresh_large:
                     request.refresh_large = False
                     compositor.tag_preview_effects(scene)
+                scene.compositor_effects.active = scene.compositor_effects.active
+                retry = True
+                continue
+        if request.activate_by:
+            if bpy.app.is_job_running('RENDER') or jobs.export_running():
+                retry = True
+                continue
+            # A native composite triggered by the switch itself may have
+            # completed before the timer. Never schedule a duplicate.
+            if request.cached_fit and not request.verify_pixels and not request.painted and not request.decode_key:
+                if not window.modal_operators and time.monotonic() < request.activate_by:
+                    finishing = True
+                    continue
+            request.activate_by = 0.
+            if not request.decode_key and scene.compositor_effects.active:
                 scene.compositor_effects.active = scene.compositor_effects.active
                 retry = True
                 continue

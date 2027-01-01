@@ -64,6 +64,8 @@ class _Overlay:
 
 def dismiss():
     global _overlay
+    if _overlay and _overlay.fit and getattr(_overlay.request, 'activate_by', 0.):
+        _overlay.request.activate_by = -1.  # Expired, still requires a native refresh.
     _overlay = None
 
 
@@ -332,9 +334,11 @@ def remember(scene, photo, stack, source, viewer):
     manager = bpy.context.window_manager
     uid = scene.session_uid
     try:
-        size = source.shape[1::-1] if source is not None else tuple(viewer.size)
         if (_overlay or len(manager.windows) != 1 or edited_preview.fitting(scene)
-                or not photo or not photo.image or photo.image.size[:] != size):
+                or not photo or not photo.image or (source is None and not manager.blender_raw_keep_focus)):
+            return
+        size = source.shape[1::-1] if source is not None else preview_view.completed_size(scene, viewer)
+        if photo.image.size[:] != size:
             return
         if not manager.blender_raw_keep_focus:
             _remember_fit(scene, photo, stack, source, viewer)
@@ -419,15 +423,25 @@ def _refresh_large(scene, request):
         compositor.tag_preview_effects(scene)
 
 
+def fit_candidate(scene):
+    """Scheduling hint only. show_fit must validate the complete stamp before any draw."""
+    item = _fits.get(scene.session_uid)
+    if not item or item.native_keys:
+        return False
+    w, h = item.view.size
+    return (_FIT_REUSE_PIXELS < w*h <= _THUMBNAIL_PIXELS
+            and (w, h) == (scene.render.resolution_x, scene.render.resolution_y))
+
+
 def show_fit(context, photo):
     """Bridge a normal return while Blender composites the same canvas again."""
     global _overlay
     from . import catalog, edited_preview, jobs
     if not _fits or bpy.app.background or not context.window:
         return
+    window = context.window
+    request = edited_preview._fit_requests.get(window.as_pointer())
     try:
-        window = context.window
-        request = edited_preview._fit_requests.get(window.as_pointer())
         scene = window.scene
         item = _fits.get(scene.session_uid)
         if (not item or item.native_keys or not request or request.focus or request.decode_key
@@ -467,6 +481,8 @@ def show_fit(context, photo):
         area.tag_redraw()
     except (AttributeError, IndexError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
         dismiss()
+    finally:
+        edited_preview.resume_missed_fit(window, request)
 
 
 def show(context, photo, request):

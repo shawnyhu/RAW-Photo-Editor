@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.24 — 2027-01-01
+
+- When you zoom in during a full Film preview, the visible area can appear as soon as the entire scan passes validation. Auto Level still uses the black and white points from the whole photo.
+- On a return to a cached mid-sized photo, the editor gives the fitted image a chance to draw before requesting another full composite.
+
 ## 1.5.1-beta.23 — 2027-01-01
 
 - The Image Editor can check a composited photo’s dimensions using the native display geometry. This avoids copying a full frame from the GPU just to check its size during zoom, Fit and preview handoff. Ambiguous views still use Blender’s image dimensions.

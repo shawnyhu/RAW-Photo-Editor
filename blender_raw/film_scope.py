@@ -19,6 +19,30 @@ _HEADER = struct.Struct('<IIff')
 _recent = OrderedDict()
 
 
+def write_opaque(path, pixels, measured):
+    """Sample a validated opaque Film scan in the same order as analyze(flip_y=True)."""
+    height, width = pixels.shape[:2]
+    total = width * height
+    step = math.ceil(total / (1_000_000 // 3))
+    count = math.ceil(total / step)
+    data = bytearray(_HEADER.size + count * 12)
+    _HEADER.pack_into(data, 0, width, height, *measured)
+    rgb = np.frombuffer(data, dtype=np.float32, offset=_HEADER.size).reshape(count, 3)
+    bottom_up = pixels[::-1]
+    if step == 1:
+        rgb.reshape(height, width, 3)[:] = bottom_up[..., :3]
+    else:
+        # Reversing rows and then flattening to sample would copy the frame.
+        # Compute only the selected addresses, in bounded batches.
+        for start in range(0, count, 32768):
+            end = min(start + 32768, count)
+            rows, cols = np.divmod(np.arange(start * step, end * step, step, dtype=np.intp), width)
+            rgb[start:end] = bottom_up[rows, cols, :3]
+    digest = _scope_digest(data)
+    path.write_bytes(data)
+    return digest
+
+
 def write(path, pixels, *, bounds=None):
     """The EXR has top-down rows. Match image.pixels sampling from the bottom."""
     sample = levels_math.analyze(pixels, flip_y=True)
@@ -40,9 +64,11 @@ def _identity(image, path):
 
 
 def _scope_digest(data, timings=None):
-    # The worker writes the header and RGB separately. Verify both in one
-    # read-only view on the UI thread using the existing SHA-256 provider.
-    from . import film_reuse
+    # Both the isolated preview worker and the UI verify the exact wire bytes.
+    if __package__:
+        from . import film_reuse
+    else:
+        import film_reuse
     return film_reuse._pixel_digest(np.frombuffer(data, dtype=np.uint8), timings)
 
 

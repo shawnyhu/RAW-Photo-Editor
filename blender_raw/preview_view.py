@@ -98,7 +98,7 @@ def completed_size(scene, viewer):
     return _read_size(viewer)
 
 
-def _viewers(scene):
+def _viewers(scene, *, check_size=True):
     if bpy.app.background or not scene:
         return
     for window in bpy.context.window_manager.windows:
@@ -113,7 +113,8 @@ def _viewers(scene):
                     or not image.has_data):
                 continue
             region = next((r for r in area.regions if r.type == 'WINDOW'), None)
-            if region and min(region.width, region.height) > 1 and min(viewer_size(scene, area, region)) > 0:
+            if (region and min(region.width, region.height) > 1
+                    and (not check_size or min(viewer_size(scene, area, region)) > 0)):
                 yield window, area, region
 
 
@@ -136,7 +137,8 @@ def _snapshot(window, area, region):
 
 def capture_views(scene):
     """Read every visible photo Viewer without changing the active editor."""
-    return tuple(_snapshot(*viewer) for viewer in _viewers(scene))
+    views = (_snapshot(*viewer) for viewer in _viewers(scene, check_size=False))
+    return tuple(view for view in views if min(view.size) > 0)
 
 
 def _same_aspect(before, after):

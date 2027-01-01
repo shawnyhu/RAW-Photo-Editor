@@ -1058,14 +1058,37 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
     look.clear()
     look.update(label='switch', start=switched)
     if trace_gaps:
+        import json
         from unittest.mock import patch
         draw = focus_cache.draw_texture_2d
+        timings = {}
+        position = focus_cache._position
+        show = focus_cache.show_fit
+
+        def record_show(*a, **kw):
+            value = show(*a, **kw)
+            state = focus_cache._overlay
+            timings['offered_s'] = monotonic() - switched
+            timings['deferred'] = int(bool(state and getattr(state.request, 'activate_by', 0.)))
+            return value
+
+        def record_position(*a, **kw):
+            value = position(*a, **kw)
+            if value is not None and 'position_s' not in timings:
+                timings['position_s'] = monotonic() - switched
+                timings['composite'] = int(bpy.app.is_job_running('COMPOSITE'))
+            return value
+
         def record_draw(*a, **kw):
+            entered = monotonic()
             value = draw(*a, **kw)
             if 'cache_draw' not in look:
                 assert bpy.context.scene == blue.scene and focus_cache._overlay.fit
                 look['cache_draw'] = monotonic() - switched
+                timings['draw_s'] = entered - switched
             return value
+        patches.enter_context(patch.object(focus_cache, 'show_fit', record_show))
+        patches.enter_context(patch.object(focus_cache, '_position', record_position))
         patches.enter_context(patch.object(focus_cache, 'draw_texture_2d', record_draw))
     if region_switch:
         look['blue_key'] = blue_key
@@ -1093,6 +1116,9 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
         returned_frame = blue, viewer
     if trace_gaps:
         print('PERF_RETURN_PAINT', look.get('cache_draw', 'none'), flush=True)
+        if 'cache_draw' in look:
+            assert 0 < timings['offered_s'] <= timings['position_s'] <= timings['draw_s'] <= look['cache_draw']
+            print('PERF_RETURN_STAGES', json.dumps(timings), flush=True)
         # These can overlap. Keep all calls, including the short ones that
         # cannot appear in the list of long heartbeat intervals.
         for path in ('open_photo', '_set_dimensions', '_read_small', 'reuse_thumbnail'):

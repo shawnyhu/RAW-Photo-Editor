@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–23 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–24 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
@@ -34,8 +34,9 @@ baseline, previous_sha = {
     '1.5.1-beta.21': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
     '1.5.1-beta.22': ('1.5.1-beta.21', '53c176cfadef55cc17f0260c2928364a1f6a8b4c1ad23f11a9a07917f79b15fd'),
     '1.5.1-beta.23': ('1.5.1-beta.22', 'be294f0c542e5c9c2e52bab19f99692b4c235e0a278377557b4c95184cb81ce2'),
+    '1.5.1-beta.24': ('1.5.1-beta.23', 'e63b8898447d24a7c5858a1b13b111e44f60d857e50393a220666cc68428a5b1'),
 }[candidate]
-check_geometry = candidate == '1.5.1-beta.23'
+check_geometry = candidate in ('1.5.1-beta.23', '1.5.1-beta.24')
 check_deferred = check_geometry or candidate == '1.5.1-beta.22'
 check_adapter = check_deferred or candidate == '1.5.1-beta.21'
 check_overlap = check_adapter or candidate == '1.5.1-beta.20'
@@ -197,7 +198,8 @@ def check_idle_previews(cases):
         assert 0 < float(row['fit_draw_s']) <= fit + .001, name
         assert fit < float(row['full_draw_s']) <= full + .001, name
         assert int(row['geo_calls']) > 0 and 0 <= float(row['geo_max_ms']) < inf, name
-        assert row['geo_fallback'] == ('NA' if row['version'] == baseline else '0'), name
+        # Only beta.22 predates the instrumented Viewer size fallback.
+        assert row['geo_fallback'] == ('NA' if row['version'] == '1.5.1-beta.22' else '0'), name
         assert 0 < float(row['p95_ms']) <= float(row['max_ms']) < inf, name
     for left, right in (visits[:2], visits[2:]):
         for field in ('passive_film_sha256', 'passive_viewer_sha256'):
@@ -259,7 +261,7 @@ def check_retest():
 
 def deferred_handoff(row, software):
     # Metal uses deferred submission from beta.22 onward, including
-    # the baseline in the beta.23 archive. Windows here uses llvmpipe.
+    # both versions in the beta.23 and later archives. Windows here uses llvmpipe.
     return check_deferred and not software and (check_geometry or row['version'] == candidate)
 
 
@@ -344,7 +346,7 @@ def check_native_overlap(cases):
         assert before['version'] == baseline and after['version'] == candidate and before['job'] == after['job']
         for field in ('native_film_sha256', 'native_viewer_sha256'):
             assert re.fullmatch('[0-9a-f]{64}', before[field]) and before[field] == after[field], (new_tag, field)
-        # Only the .21 baseline overlaps in .22. Neither version does in .23.
+        # Only the .21 baseline overlaps in .22. Neither version does from .23 onward.
         overlap = None if no_overlap else before if check_deferred else after
         for row in (before, after):
             assert row['input'] == ('DNG' if old_tag.endswith('-dng') else 'JPEG')
@@ -423,7 +425,7 @@ for platform in platforms:
     assert len(rows) == len(cases)
     if check_geometry:
         check_idle_previews(cases)
-        if platform == 'macOS-26':
+        if candidate == '1.5.1-beta.23' and platform == 'macOS-26':
             check_reader_trial()
             check_retest()
     elif check_deferred:

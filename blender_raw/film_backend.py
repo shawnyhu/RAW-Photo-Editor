@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linear Rec.709 exchange with the native film renderer."""
+import math
 from pathlib import Path
 from shutil import disk_usage
 from time import monotonic
@@ -160,8 +161,43 @@ def _quick_exchange(path, width, height, budget):
         return False
 
 
+def _validate_output(pixels, alpha, *, bounds=None):
+    """Restore coverage and validate the native output before publishing anything."""
+    # The preview worker can measure the opaque RGB range while validating.
+    # Never allocate a frame-sized finiteness mask or reverse the whole scan.
+    measure = (bounds is not None and alpha is None and pixels.shape[2] == 4
+               and pixels.dtype == np.float32 and pixels.flags.c_contiguous)
+    low, high = math.inf, -math.inf
+    for y in range(0, len(pixels), 64):
+        strip = pixels[y:y + 64]
+        if alpha is not None:
+            strip[..., :3] *= alpha[y:y + 64]
+            strip[..., 3:4] = alpha[y:y + 64]
+        elif strip.shape[2] == 4:
+            strip[..., 3] = 1
+        if not measure:
+            if not np.isfinite(strip).all():
+                raise RuntimeError("Spektrafilm returned invalid pixels")
+            continue
+        # min/max propagate NaNs, and either infinity appears at an endpoint.
+        lo, hi = float(strip.min()), float(strip.max())
+        if not math.isfinite(lo) or not math.isfinite(hi):
+            raise RuntimeError("Spektrafilm returned invalid pixels")
+        # Only a bound equal to 1 can have come from the alpha channel.
+        if lo == 1.:
+            lo = min(float(strip[..., i].min()) for i in range(3))
+        if hi == 1.:
+            hi = max(float(strip[..., i].max()) for i in range(3))
+        low, high = min(low, lo), max(high, hi)
+        if (lo == 0. or hi == 0.) and np.any(strip.view(np.uint32) == 0x80000000):
+            # Preserve the legacy bottom-up reduction order for signed ties.
+            measure = False
+    if measure:
+        bounds[:] = low, high
+
+
 def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draft_cache=None, timings=None,
-                   receipt=None, reuse=False, before_render=None):
+                   receipt=None, reuse=False, before_render=None, bounds=None):
     """Keep exposure, alpha handling and validation identical across Film passes."""
     if timings is not None:
         started = monotonic()
@@ -285,27 +321,21 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
         timings['renderer_s'] = monotonic()-native_start
     if len(channels) == 3 and raw_exposure is None:
         pixels = pixels[..., :3]
-    # Validate each strip while the restored output is still hot in cache.
-    # A frame-sized finiteness mask costs another 125 MiB at 7008 × 4672.
-    for y in range(0, len(pixels), rows):
-        strip = pixels[y:y + rows]
-        if alpha is not None:
-            strip[..., :3] *= alpha[y:y + rows]
-            strip[..., 3:4] = alpha[y:y + rows]
-        elif strip.shape[2] == 4:
-            strip[..., 3] = 1
-        if not np.isfinite(strip).all():
-            raise RuntimeError("Spektrafilm returned invalid pixels")
+    _validate_output(pixels, alpha, bounds=bounds)
     return pixels, domain, alpha is None
 
 
-def _write_scope(scope, destination, pixels, *, bounds=None):
+def _write_scope(scope, destination, pixels, *, bounds=None, measured=None):
     if __package__:
         from . import film_scope
     else:
         import film_scope
     try:
-        scope['digest'] = film_scope.write(Path(destination).with_suffix('.rgb'), pixels, bounds=bounds)
+        path = Path(destination).with_suffix('.rgb')
+        if measured:
+            scope['digest'] = film_scope.write_opaque(path, pixels, measured)
+        else:
+            scope['digest'] = film_scope.write(path, pixels, bounds=bounds)
     except (MemoryError, OSError, ValueError, OverflowError, RuntimeError):
         pass  # Optional. The host can always sample the loaded image.
 
@@ -314,11 +344,12 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
             released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None,
             receipt=None, exchange_budget=0, before_render=None, region=None, output_check=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
+    measured = [] if scope is not None and interactive and not temporary and not draft else None
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
                                             draft_cache=draft_cache, timings=timings,
                                             receipt=receipt if interactive and not temporary else None,
                                             reuse=memory and temporary and not interactive,
-                                            before_render=before_render)
+                                            before_render=before_render, bounds=measured)
     if output_check:
         # Announce this only after validated native pixels have returned.
         # The host can now retire the output without losing the GPU session.
@@ -332,10 +363,10 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
                     from . import film_session
                 else:
                     import film_session
-                # Run the usual histogram once, just earlier. Auto uses the
-                # exact extrema of this native frame, including off-screen pixels.
-                bounds = []
-                if scope is not None:
+                # Auto needs the exact whole-frame extrema, but does not need
+                # to wait for histogram samples, their digest or the scope file.
+                bounds = measured or []
+                if not bounds and scope is not None:
                     _write_scope(scope, destination, pixels, bounds=bounds)
                     scope = None
                 if timings is not None:
@@ -398,7 +429,7 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         timings['write_s'] = monotonic()-writing
         timings['stored_channels'] = spec.nchannels
     if scope is not None and interactive and not draft and opaque and count == 4:
-        _write_scope(scope, destination, pixels)
+        _write_scope(scope, destination, pixels, measured=measured)
         if output_check:
             output_check()
     return domain

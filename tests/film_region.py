@@ -14,7 +14,7 @@ import numpy as np
 import OpenImageIO as oiio
 
 from bl_ext.user_default.raw_photo_editor import (
-    film_backend, film_preview, film_scope, film_session, film_tile, levels_math,
+    film_backend, film_preview, film_reuse, film_scope, film_session, film_tile, levels_math, spektrafilm_engine,
 )
 
 
@@ -136,6 +136,34 @@ def exercise(folder, pixels):
     print('PASS absent or corrupt input, failed publication, alpha, draft and export bypass')
 
 
+def measured(folder, pixels):
+    """Exercise the actual read, validate, crop, EXR and scope order without a GPU."""
+    source, target = folder / 'source.exr', folder / 'result.exr'
+    assert oiio.ImageBuf(pixels).write(str(source), oiio.FLOAT)
+    original = pixels.tobytes()
+    expected_scope = film_scope.write(folder / 'reference.rgb', pixels)
+    output = request(folder)
+    scope = {}
+    write = film_scope.write_opaque
+
+    def after_region(*args):
+        assert output.is_file()
+        return write(*args)
+
+    with (patch.object(spektrafilm_engine, 'render_rgba', return_value=pixels),
+          patch.object(film_reuse, 'identify'),
+          patch.object(levels_math, 'analyze', side_effect=AssertionError('second scan')),
+          patch.object(film_scope, 'write_opaque', side_effect=after_region) as observed):
+        assert film_backend.process(source, target, {}, interactive=True, raw_exposure=0.,
+                                    receipt={}, scope=scope, region=folder / 'region.json') == SIZE
+        observed.assert_called_once()
+    assert scope == {'digest': expected_scope}
+    assert (folder / 'result.rgb').read_bytes() == (folder / 'reference.rgb').read_bytes()
+    assert pixels.tobytes() == read(target).tobytes() == original
+    check_pixels(output, expected(pixels, BOX, 'auto'))
+    print('PASS native crop before scope sampling with unchanged full-frame auto levels and float EXR')
+
+
 def real(folder, pixels):
     image = folder / 'source.exr'
     assert oiio.ImageBuf(pixels).write(str(image), oiio.FLOAT)
@@ -180,5 +208,7 @@ with TemporaryDirectory() as tmp:
     pixels[0, 0, :2] = [.13, .81]
     (root / 'cases').mkdir()
     exercise(root / 'cases', pixels)
+    (root / 'measured').mkdir()
+    measured(root / 'measured', pixels)
     if '--real-film' in sys.argv:
         real(root, pixels)

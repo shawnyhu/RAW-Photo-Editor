@@ -13,7 +13,51 @@ import bpy
 import numpy as np
 import OpenImageIO as oiio
 
-from bl_ext.user_default.raw_photo_editor import catalog, film_reuse, film_scope, levels_math
+from bl_ext.user_default.raw_photo_editor import catalog, film_backend, film_reuse, film_scope, levels_math
+
+
+def check_measured(folder):
+    """Match the legacy bottom-up byte stream, including exact RGB bounds."""
+    path = folder / 'measured.rgb'
+    rng = np.random.default_rng(237)
+
+    def check(pixels, fast):
+        before = pixels.tobytes()
+        expected = film_scope.write(path, pixels)
+        data = path.read_bytes()
+        measured = []
+        film_backend._validate_output(pixels, None, bounds=measured)
+        assert bool(measured) == fast
+        if fast:
+            with patch.object(levels_math, 'analyze', side_effect=AssertionError('second scan')):
+                digest = film_scope.write_opaque(path, pixels, measured)
+            assert path.read_bytes() == data and digest == expected == sha256(data).hexdigest()
+        assert pixels.tobytes() == before
+
+    # Odd and prime dimensions, one-pixel strips, partial batches, and
+    # ranges where including opaque alpha would produce the wrong endpoint.
+    for w, h, low, high in ((1, 1, 1., 1.), (1, 127, 1.2, 4.), (1001, 999, .1, .9),
+                            (2017, 611, -.4, .7), (1003, 1399, -1., 2.)):
+        rgba = rng.random((h, w, 4), dtype=np.float32) * (high - low) + low
+        rgba[..., 3] = 1
+        rgba[0, 0, 0], rgba[-1, -1, 2] = low, high
+        check(rgba, True)
+    check(rgba[::-1, ::2], False)
+    rgba = np.ones((129, 13, 4), dtype=np.float32)
+    rgba[0, 0, 0] = 0.
+    check(rgba, True)
+    rgba[64, 2, 1] = -0.
+    check(rgba, False)
+    for invalid in (np.nan, np.inf, -np.inf):
+        rgba[-1, -1, 2] = invalid
+        bounds = []
+        try:
+            film_backend._validate_output(rgba, None, bounds=bounds)
+        except RuntimeError:
+            assert not bounds
+        else:
+            raise AssertionError('Invalid output accepted after a signed-zero tie')
+    print('PASS measured scope matches reference bytes, opaque extrema and signed-zero fallback')
 
 
 def check_scope_hash(image, dest, path, digest):
@@ -84,6 +128,7 @@ def exercise(folder, w, h, index):
 
 with TemporaryDirectory() as root:
     folder = Path(root)
+    check_measured(folder)
     for i in range(5):
         image, dest = exercise(folder, 1001 if not i else 29, 999 if not i else 31, i)
         if not i:
