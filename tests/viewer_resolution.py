@@ -123,7 +123,7 @@ def native_fit_submission():
           patch.object(tile, 'fit_ready', return_value=True),
           patch.object(film, '_tick') as tick):
         film.start_native_fit(scene, (view,))
-        tick.assert_called_once_with()
+        tick.assert_called_once_with(native_fit=scene.session_uid)
         tick.reset_mock()
         film.start_native_fit(scene, ())
         film.start_native_fit(scene, (view, view))
@@ -148,7 +148,7 @@ def native_fit_submission():
         assert film._resized == {scene.session_uid}
         assert film._session is session
         film.start_native_fit(scene, (view,))
-        tick.assert_called_once_with()
+        tick.assert_called_once_with(native_fit=scene.session_uid)
     print('PASS native Fit overlaps Reader only for a warm, idle, visible six-card preview')
 
 

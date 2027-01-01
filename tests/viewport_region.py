@@ -23,6 +23,49 @@ view = Obj(size=(1024, 683), key=(7,), detail_visible=True, zoom_drawn=True,
            zoom=3600/1024, width=480, height=360, center=(.5, .5))
 
 
+def fit_region(detail, job, changed):
+    """A busy compositor can schedule the visible box but cannot certify it."""
+    demand = view.center, (view.width, view.height)
+    job.early_fit = True
+    job.scan.window = Mock(return_value=(.5, 2.))
+    hint = job.done.with_name('region.json')
+    for obj, field, value in (
+            (detail, 'due', 12.1), (detail, 'revision', -1), (detail, 'demand', ()),
+            (job, 'early_fit', False), (job, 'interactive', False), (job, 'owner_scene', 8),
+            (job, 'switch_requested', True), (job, 'retire_at', 12.2),
+            (job, 'signature', ('new', True)), (job, 'key', ('other', 78)),
+            (job.scan, 'window', Mock(return_value=(3., 2.)))):
+        detail.demand, detail.due = demand, 11.9
+        with patch.object(q, '_at_fit', detail), patch.object(obj, field, value):
+            q._offer_fit_region(12.)
+            assert not q.active() and not hint.exists(), field
+
+    detail.demand, detail.due = demand, 11.9
+    q.during_composite()
+    q._stack.assert_not_called()
+    assert q._at_fit is None and q._detail is detail and detail.unconfirmed
+    assert not detail.worker and detail.pending.process is job.process
+    x, y, r, t = q.film_tile.visible_box(size, *demand)
+    assert json.loads(hint.read_bytes())['box'] == [x, y, r, t]
+    np.save(detail.pending.path, np.ones((t-y, r-x, 4), dtype='f'))
+    q.load()
+    assert detail.tiles and detail.unconfirmed
+    # Unverified pixels must not reach Blender's draw context or the GPU.
+    with patch.object(q, 'bpy', Obj(app=Obj(is_job_running=lambda _: False))):
+        q._draw()
+    if changed:
+        film_preview._signature.return_value = (('edited', True), False)
+    q.poll(scene, [view])
+    q._stack.assert_called_with(scene)
+    if changed:
+        assert not q.active()
+    else:
+        assert q._detail is detail and not detail.unconfirmed and detail.tiles
+        q.clear()
+    jobs._start.assert_not_called()
+    job.process.kill.assert_not_called()
+
+
 def run(folder, mode):
     for name in ('input', 'fit', 'native'):
         (folder / name).touch()
@@ -56,6 +99,8 @@ def run(folder, mode):
         replace(jobs, '_start', Mock(side_effect=AssertionError('Unexpected renderer')))
         export = replace(jobs, 'export_running', Mock(return_value=False))
         free = replace(focus_memory, 'available', Mock(return_value=2 << 30))
+        if mode in ('early-fit', 'early-edit'):
+            return fit_region(detail, job, mode == 'early-edit')
         assert not q._offer_region(detail, job, (0, 0, 2000, 1501))
         free.return_value = 512 << 20
         assert not q._offer_region(detail, job, box)
@@ -147,7 +192,7 @@ def run(folder, mode):
         process.kill.assert_not_called()
 
 
-for test in ('early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
+for test in ('early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
              'focus', 'edit', 'export', 'cancel', 'fit', 'pending-export', 'pending-edit',
              'pending-focus', 'unreadable'):
     with TemporaryDirectory() as tmp:

@@ -34,6 +34,7 @@ class PreviewJob:
     retire_at: float = 0.
     scan: film_timing.Scan | None = None
     switch_requested: bool = False
+    early_fit: bool = False
 
     @property
     def done(self):
@@ -463,7 +464,7 @@ def start_native_fit(scene, views):
         return
     # Reuse the only scheduler that verifies signatures, recalls prior scans
     # and owns cancellation. An already queued timer will observe this job.
-    _tick()
+    _tick(native_fit=scene.session_uid)
 
 
 def _session_headroom(scene):
@@ -811,7 +812,7 @@ def _exchange_budget():
     return max(0, _EXCHANGE_LIMIT - _exchange_bytes)
 
 
-def _interactive(key, scene, node, scratch, direct, token, draft):
+def _interactive(key, scene, node, scratch, direct, token, draft, *, early_fit=False):
     folder = Path(scratch.name)
     warm_session()
     recipe = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
@@ -836,17 +837,22 @@ def _interactive(key, scene, node, scratch, direct, token, draft):
         if sys.platform == 'win32' and film_node._software_vulkan(spektrafilm_engine.backend_info().vulkan_device):
             device = 'software'
         size = (scene.render.resolution_x, scene.render.resolution_y)
-        scan = film_timing.Scan.begin(device, recipe, size, time.monotonic())
+        now = time.monotonic()
+        scan = film_timing.Scan.begin(device, recipe, size, now)
+        if early_fit and device == 'software':
+            # A software renderer can take several seconds to restart. Keep
+            # input preparation concurrent with Blender's initial redraws.
+            request['claim_after'] = now + film_session.SWITCH_WINDOW
     film_session.publish(_session.folder / 'next.json', request)
     if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
         _session.heavy = True
     _session.last = time.monotonic()
     return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
                       interactive=True, draft=draft, input_token=token, timeout=_render_timeout(scene, draft),
-                      owner_scene=scene.session_uid if scan else 0, scan=scan)
+                      owner_scene=scene.session_uid if scan else 0, scan=scan, early_fit=early_fit)
 
 
-def _start(key, scene, node, *, draft=False):
+def _start(key, scene, node, *, draft=False, early_fit=False):
     from . import film_bake, film_node
     scratch = TemporaryDirectory(prefix="BlenderPhotoEditor-film-")
     folder = Path(scratch.name)
@@ -859,7 +865,7 @@ def _start(key, scene, node, *, draft=False):
                 direct = viewport_tile.direct_input(scene, node)
             token = _input_key(scene, node)
             if token:
-                return _interactive(key, scene, node, scratch, direct, token, draft)
+                return _interactive(key, scene, node, scratch, direct, token, draft, early_fit=early_fit)
         if draft:
             scratch.cleanup()
             return None
@@ -1064,7 +1070,7 @@ def _parallel_pair(active, now):
         return film_key, mask_key
 
 
-def _launch(key, active, draft=False):
+def _launch(key, active, draft=False, *, native_fit=None):
     scene, node, _ = active[key]
     _dragging.discard(key)
     _quick.discard(key)
@@ -1072,6 +1078,8 @@ def _launch(key, active, draft=False):
         del _pending[key]
     try:
         node.status = _DETECTING if node.bl_idname == retouch_node.TYPE else "Rendering film preview"
+        if not draft and native_fit is not None and scene.session_uid == native_fit:
+            return _start(key, scene, node, early_fit=True)
         return _start(key, scene, node, draft=True) if draft else _start(key, scene, node)
     except Exception as exc:
         _restore_draft(node)
@@ -1201,7 +1209,7 @@ def _poll_job(job, active, now):
         job.cleanup()
 
 
-def _tick():
+def _tick(*, native_fit=None):
     global _job, _mask_job, _session
     if preview_guard.busy():
         return .09
@@ -1375,7 +1383,7 @@ def _tick():
                 if _job and _job.interactive:
                     _job.waiting_mask = (pair[1], _seen[pair[1]], False)
             else:
-                _job = _launch(key, active, draft)
+                _job = _launch(key, active, draft, native_fit=native_fit)
             break
     if _job and _job.waiting_mask:
         _mask_job = _launch_mask(_job, active, now)

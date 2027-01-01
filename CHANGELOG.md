@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.20 — 2027-01-01
+
+- Zooming while Blender prepares the original-size Reader can now request the visible area from the full Film scan. The Viewer checks the scene, source and settings before displaying the result.
+- On Windows software Vulkan, an early switch can cancel the upcoming full scan while keeping the renderer ready for the next photo. The time available to switch includes input preparation.
+
 ## 1.5.1-beta.19 — 2027-01-01
 
 - At Fit, eligible six-card photos can start their full-resolution Film scan while Blender is still compositing the original-size Reader. This uses the existing warm renderer and respects memory limits and foreground zoom requests.

@@ -133,6 +133,7 @@ class _Detail:
     cold_area: int = 0
     region_folder: Path | None = None
     region_bound: bool = False
+    unconfirmed: bool = False
     controls: tuple = ()
     check_at: float = 0.
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
@@ -740,6 +741,9 @@ def finish_region(job, scene=None, image=None):
             clear()
             return
         detail.region_bound = True
+        if detail.unconfirmed:
+            detail.unconfirmed = False
+            _redraw(detail)
     except Exception as exc:
         clear()
         print('Photo detail handoff unavailable:', exc)
@@ -816,6 +820,10 @@ def poll(scene, views):
         if not _current(scene):
             clear()
             return
+        if detail.unconfirmed:
+            detail.unconfirmed = False
+            if detail.tiles:
+                _redraw(detail)
         detail.check_at = now + .15
         load()
         if _detail is detail:
@@ -828,8 +836,44 @@ def poll(scene, views):
         print('Photo detail expired:', exc)
 
 
+def _offer_fit_region(now):
+    """Offer a rectangle before the Reader composite releases the main scheduler."""
+    global _detail, _at_fit
+    detail = _at_fit
+    if (_detail or not detail or not detail.demand or now < detail.due or detail.invalidated()
+            or now - detail.started > 300 or bpy.app.is_job_running('RENDER')):
+        return
+    from . import film_preview, jobs
+    job = film_preview._job
+    if (not job or not job.early_fit or not job.interactive or not job.scan or job.key != detail.key
+            or job.signature != detail.signature[0] or job.owner_scene != detail.view.key[0]
+            or job.cancelled or job.draft or job.retire_at or job.switch_requested or film_preview._pending
+            or film_preview._mask_job or jobs.export_running() or job.process.poll() is not None):
+        return
+    box = film_tile.visible_box(detail.size, *detail.demand)
+    if not box:
+        return
+    x, y, right, top = box
+    remaining, budget = job.scan.window(now, (right - x) * (top - y))
+    if remaining >= budget:
+        # Preserve the normal chance of a faster independent tile.
+        return
+    if _offer_region(detail, job, box):
+        # Do not traverse the graph during a composite. The idle poll or
+        # verified result handoff must check the entire stack before drawing.
+        detail.unconfirmed = True
+        detail.started, detail.due, detail.demand = now, 0., ()
+        _detail, _at_fit = detail, None
+
+
 def during_composite():
-    """Send only the visible rectangle to an already running detail worker."""
+    """Send only the visible rectangle to an already running worker."""
+    if not _detail and _at_fit and _at_fit.demand:
+        try:
+            _offer_fit_region(time.monotonic())
+        except (OSError, RuntimeError, TypeError, ValueError, ReferenceError):
+            clear()
+            return
     load()
     detail = _detail
     if (not detail or not detail.slot or not detail.demand or detail.pending
@@ -904,7 +948,12 @@ def load():
 
 def _draw():
     detail = _detail
-    if not detail or detail.invalidated():
+    if not detail and _at_fit and bpy.app.is_job_running('COMPOSITE'):
+        from . import film_preview
+        job = film_preview._job
+        if job and job.early_fit and job.key == _at_fit.key:
+            detail = _at_fit
+    if not detail or detail.unconfirmed or detail.invalidated():
         return
     if detail.region_folder:
         from . import jobs
@@ -921,7 +970,7 @@ def _draw():
     # Native card toggles, reordering and input sockets can change while
     # COMPOSITE suppresses the ordinary signature poll. Do not show an old
     # grade until the next idle tick. This guard never reads pixels.
-    if not _matches_controls(ctx.scene, detail):
+    if detail is not _at_fit and not _matches_controls(ctx.scene, detail):
         return
     bounds = viewer_background.image_bounds(ctx.region)
     if not bounds:
@@ -929,6 +978,9 @@ def _draw():
     u, v, right, top = bounds
     sx, sy = (right-u)/detail.size[0], (top-v)/detail.size[1]
     if min(sx, sy) < .94:
+        if detail is _at_fit:
+            detail.geometry = detail.demand = ()
+            detail.due = 0.
         return
     # Read the actual post-draw geometry. Only the timer may enqueue work.
     center = ((ctx.region.width * .5 - u) / (right - u),
@@ -936,7 +988,7 @@ def _draw():
     demand = (center, (ctx.region.width / sx, ctx.region.height / sy))
     if detail.geometry != demand:
         _move(detail, demand, time.monotonic())
-    if not detail.tiles:
+    if detail is _at_fit or not detail.tiles:
         return
     blend, depth = gpu.state.blend_get(), gpu.state.depth_test_get()
     try:

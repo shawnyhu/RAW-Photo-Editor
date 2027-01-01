@@ -16,7 +16,8 @@ Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
 LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
 Use --reader-zoom for 1:1 at the first timer after full Reader binding,
-even if Film has already finished or Blender is busy. --serial-reader
+even if Film has already finished or Blender is busy. --reader-switch
+zooms at that same instant, then switches on the next tick. --serial-reader
 keeps a deliberate post-composite race window for the separate region
 and learned-budget regressions. Do not use it to time first previews.
 Use --zoom-in-flight to measure the first visible 1:1 detail when the automatic
@@ -33,7 +34,8 @@ that no old region is drawn again. --region-fit returns to Fit during the scan
 and verifies that the pending write was withdrawn. These diagnostics change the cold-start budget. Keep them separate from normal timings.
 Use --learn-scan to run the same zoom after settling a different photo. It
 checks the new decision against the first worker's actual service time.
-Add --trace-gaps to record timer intervals and overlapping viewport operations.
+Add --trace-gaps to --learn-scan, --reader-zoom or --six-stages to record
+timer intervals, viewport operations, test pixel reads and full-frame checks.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -99,14 +101,14 @@ if trace_passive:
 trace_gaps = '--trace-gaps' in args
 if trace_gaps:
     args.remove('--trace-gaps')
-    assert '--learn-scan' in args
+    assert set(args[1:]) & {'--learn-scan', '--reader-zoom', '--six-stages'}
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
                          '--pinned-rapid', '--pinned-sequence', '--pinned-large', '--pinned-follow', '--raw-dng',
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
                          '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look',
-                         '--large-fit', '--reader-zoom', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export',
+                         '--large-fit', '--reader-zoom', '--reader-switch', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export',
                          '--region-only', '--region-switch', '--region-controls', '--region-fit'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
@@ -129,9 +131,10 @@ force_region = '--region-only' in args or region_switch or region_controls or re
 if force_region:
     assert '--zoom-in-flight' in args
     assert len(set(args[1:]) - {'--raw-dng'}) == 2
+reader_switch = '--reader-switch' in args
 reader_zoom = '--reader-zoom' in args
 zoom_in_flight = '--zoom-in-flight' in args or learn_scan or reader_zoom
-during_film = '--during-film' in args or zoom_in_flight
+during_film = '--during-film' in args or zoom_in_flight or reader_switch
 cancel_export = '--cancel-export' in args
 auto_look = ('--auto-look' in args or six_stages or edit_look or during_film
              or '--large-fit' in args or cancel_export)
@@ -342,6 +345,7 @@ def matches(photo, rgba):
 
 def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
     """Only read both float buffers after the timed observation is complete."""
+    begin = monotonic()
     from hashlib import sha256
     size = size or (WIDTH, HEIGHT)
     film = native_effects.effect_node(photo.scene.compositor_effects[4])
@@ -356,6 +360,8 @@ def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
             assert matches(photo, center), center
         print(event, label, sha256(pixels).hexdigest(), flush=True)
         del pixels
+    if trace_gaps:
+        trace_spans.append((begin, monotonic(), 'probe_digest'))
 
 
 def observe_look(look, region, photo, viewer, size):
@@ -901,7 +907,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
     while True:
         yield
         job = film_preview._job
-        if reader_zoom and red.image and red.image.has_data and tuple(red.image.size) == (WIDTH, HEIGHT):
+        if (reader_zoom or reader_switch) and red.image and red.image.has_data and tuple(red.image.size) == (WIDTH, HEIGHT):
             print('PERF_READER_ZOOM', f'elapsed={monotonic()-look["start"]:.5f}',
                   f'busy={preview_guard.busy()}', f'running={bool(job and not job.done.exists())}', flush=True)
             break
@@ -1081,7 +1087,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
             frame_digests(blue, viewer, size=size, event='PERF_SWITCH_FRAME')
     else:
         print('PERF_SWITCH', f'claimed={bool(getattr(job, "retire_at", 0))}',
-              f'killed={job.cancelled}', flush=True)
+              f'killed={bool(job and job.cancelled)}', flush=True)
     print('PASS 1:1, pan and switch during native Film', flush=True)
 
 
@@ -1264,7 +1270,14 @@ def check_automatic(window, area, region, red, blue, select):
         publish, complete = film_preview.film_session.publish, film_preview._complete
 
         def measure(path, request):
+            if path.name == 'region.json' and reader_zoom:
+                print('PERF_REGION_OFFER', look['label'], f'busy={preview_guard.busy()}', flush=True)
             if path.name == 'next.json':
+                if 'claim_after' in request:
+                    assert request['native_scan'] and 'source' in request and not request['draft']
+                    remaining = request['claim_after'] - monotonic()
+                    assert remaining <= film_preview.film_session.SWITCH_WINDOW
+                    print('PERF_CLAIM_WINDOW', look['label'], f'remaining_s={remaining:.6f}', flush=True)
                 request = dict(request, measure=True)
             return publish(path, request)
 
@@ -1976,8 +1989,15 @@ def trace_report():
     for row in measured[:24]:
         print('PERF_GAP', json.dumps(row), flush=True)
     other = [row['gap_ms'] for row in measured if 'probe_read' not in row['overlap_ms']]
+    # Frame verification runs outside the preview measurement but can
+    # still block a timer before the next simulated switch. Preserve raw gaps.
+    unprobed = [row['gap_ms'] for row in measured
+                if not {'probe_read', 'probe_digest'}.intersection(row['overlap_ms'])]
+    checks = [(b-a)*1000 for a, b, kind in trace_spans if kind == 'probe_digest']
     reads = [(b-a)*1000 for a,b,kind in trace_spans if kind == 'probe_read']
     print('PERF_GAPS', json.dumps(dict(gaps_ge_80=len(measured), max_no_read_ms=max(other, default=0),
+                                       max_no_probe_ms=max(unprobed, default=0), digest_count=len(checks),
+                                       max_digest_ms=round(max(checks, default=0), 2),
                                        read_count=len(reads), max_read_ms=round(max(reads, default=0), 2),
                                        tail_ms=round((stop-beats[-1])*1000, 2))), flush=True)
 
@@ -2015,6 +2035,10 @@ def tick():
             frame_digests(*returned_frame, event='PERF_PASSIVE_FRAME')
         film_preview._stop()
         jobs.stop_previews()
+        # The interactive scheduler signals children without waiting. In
+        # test teardown only, join them before removing the source photos
+        # (Windows can still have the last JPEG open after termination).
+        jobs._reap_workers(shutdown=True)
         scratch.cleanup()
         if passed:
             marker.write_text('PASS')
