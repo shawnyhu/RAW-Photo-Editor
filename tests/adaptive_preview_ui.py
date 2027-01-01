@@ -454,6 +454,20 @@ def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
                 assert matches(photo, center), center
         print(event, label, sha256(pixels).hexdigest(), flush=True)
         del pixels
+    if large_guard and event == 'PERF_PASSIVE_FRAME':
+        # Do not perturb the latency measurements. After both full-frame
+        # checks, exercise a real pixel consumer of the shared Reader ID.
+        original = photo.image
+        reader, developer = [native_effects.effect_node(photo.scene.compositor_effects[i]) for i in (0, 1)]
+        assert reader.node_tree.nodes['Decoded Image'].image == original
+        assert developer.node_tree.nodes['As Shot RAW'].image == original
+        assert developer.node_tree.nodes['Developed RAW'].image == original
+        assert catalog.ensure_cache_pixels(original) and tuple(original.size) == size
+        pixels = np.empty(size[0] * size[1] * 4, np.float32)
+        original.pixels.foreach_get(pixels)
+        assert np.isfinite(pixels).all() and np.ptp(pixels[::4]) > .001
+        print('PERF_LARGE_ORIGINAL', sha256(pixels).hexdigest(), flush=True)
+        del pixels
     if trace_gaps:
         trace_spans.append((begin, monotonic(), 'probe_digest'))
 
