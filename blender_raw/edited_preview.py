@@ -311,6 +311,7 @@ def _signature(scene):
 def _cancel(*_):
     global _finished, _settled, _returned
     _finished = _settled = _returned = None
+    focus_cache.prepared_draw = None
     for request in tuple(_fit_requests.values()):
         request.verify_pixels = True
 
@@ -322,6 +323,7 @@ def _post(scene, *_):
     # the stack there invokes Python property callbacks concurrently with the
     # UI. Observe only completed frames and revalidate on the main timer.
     _finished = _settled = _returned = None
+    focus_cache.prepared_draw = None
     if bpy.app.background:
         return
     uid = scene.get(compositor.PHOTO_TAG)
@@ -369,6 +371,52 @@ def _post(scene, *_):
         _finished = token
         if not bpy.app.timers.is_registered(_commit):
             bpy.app.timers.register(_commit, first_interval=.35)
+        canvas = adaptive_preview._idle_canvas
+        views = canvas.prepared_view
+        if (not _fit_requests and not adaptive_preview._swap and views and len(views) == 1
+                and canvas.prepared == (uid, token[-1]) and views[0].detail_visible and views[0].zoom < .96
+                and views[0].image_width * views[0].image_height <= focus_cache._FIT_REUSE_PIXELS):
+            focus_cache.prepared_draw = _PreparedDraw(token, views[0])
+            if not bpy.app.timers.is_registered(_after_paint):
+                bpy.app.timers.register(_after_paint, first_interval=.05)
+
+
+@dataclass
+class _PreparedDraw:
+    token: tuple
+    view: preview_view.ViewerSnapshot
+    painted: bool = False
+
+
+def _after_paint():
+    """Finish the settled proxy once drawn while preserving the ordinary debounce on a miss."""
+    from . import adaptive_preview, film_preview, preview_guard
+    ticket = focus_cache.prepared_draw
+    if not ticket or ticket.token is not _finished or not bpy.app.timers.is_registered(_commit):
+        return
+    if not ticket.painted:
+        return .024  # The original .35 s timer remains armed.
+    focus_cache.prepared_draw = None
+    canvas = adaptive_preview._idle_canvas
+    if (_fit_requests or _returned or adaptive_preview._swap or preview_guard.busy()
+            or len(bpy.context.window_manager.windows) != 1 or jobs.export_running()
+            or film_preview.busy() or film_preview.interacting() or adaptive_preview._modal()
+            or canvas.prepared_view != (ticket.view,)):
+        return
+    photo = adaptive_preview._visible()
+    if (not photo or canvas.prepared != (photo.uid, photo.decode_key)
+            or ticket.token[0] != photo.scene.as_pointer() or ticket.token[1] != photo.uid
+            or ticket.token[-1] != photo.decode_key):
+        return
+    views = preview_view.capture_views(photo.scene)
+    if views != (ticket.view,) or not views[0].zoom_drawn:
+        return
+    # Save the same verified thumbnail first. IdleCanvas still checks the
+    # source file, graph, free memory and disk before launching a native pass.
+    bpy.app.timers.unregister(_commit)
+    _commit()
+    if _settled is ticket.token:
+        jobs._wake_scheduler()
 
 
 def _read_small(viewer, width, height, scene, photo, stack):
@@ -393,6 +441,7 @@ def _read_small(viewer, width, height, scene, photo, stack):
 
 def _commit():
     global _finished, _settled, _returned
+    focus_cache.prepared_draw = None
     returned, _returned = _returned, None
     token, _finished = _finished, None
     if not token or bpy.app.is_job_running("COMPOSITE"):
@@ -501,6 +550,8 @@ def unregister():
         bpy.app.timers.unregister(_fit_views)
     if bpy.app.timers.is_registered(_commit):
         bpy.app.timers.unregister(_commit)
+    if bpy.app.timers.is_registered(_after_paint):
+        bpy.app.timers.unregister(_after_paint)
     for handler, callback in _handlers:
         handler.remove(callback)
     _clear()

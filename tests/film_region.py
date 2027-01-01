@@ -7,7 +7,8 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import time
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import numpy as np
@@ -164,6 +165,33 @@ def measured(folder, pixels):
     print('PASS native crop before scope sampling with unchanged full-frame auto levels and float EXR')
 
 
+def diagnostics(source, pixels):
+    # Older bridges may expose a subset of the thread-local counters.
+    lib = SimpleNamespace(photo_film_last_command_ms=Mock(return_value=20.5),
+                          photo_film_last_gpu_ms=Mock(return_value=0.),
+                          photo_film_last_setup_ms=Mock(return_value=float('nan')),
+                          photo_film_last_memory_mode=Mock(return_value=1),
+                          photo_film_last_scratch_allocated_bytes=Mock(return_value=2**33))
+    system = SimpleNamespace(platform='darwin')
+    with (patch.object(spektrafilm_engine, 'sys', system),
+          patch.object(spektrafilm_engine, '_library', return_value=lib) as library,
+          patch.object(spektrafilm_engine, 'render_rgba', return_value=pixels)):
+        film_backend._render_pixels(source, {}, raw_exposure=0.)
+        library.assert_not_called()
+        stats = {}
+        film_backend._render_pixels(source, {}, raw_exposure=0., timings=stats)
+        assert {k: v for k, v in stats.items() if k.startswith('metal_')} == dict(
+            metal_command_ms=20.5, metal_gpu_ms=0., metal_mode=1, metal_scratch_allocated_bytes=2**33)
+        with spektrafilm_engine.export_session() as batch, patch.object(film_reuse, 'read', return_value=pixels):
+            batch.scans = ('cached',)
+            film_backend._render_pixels(source, {}, raw_exposure=0., timings={}, reuse=True)
+            assert batch.scan_hits == 1
+        system.platform = 'win32'
+        film_backend._render_pixels(source, {}, raw_exposure=0., timings={})
+        library.assert_called_once_with()
+    print('PASS optional Metal diagnostics only for measured native calls on Mac')
+
+
 def real(folder, pixels):
     image = folder / 'source.exr'
     assert oiio.ImageBuf(pixels).write(str(image), oiio.FLOAT)
@@ -210,5 +238,6 @@ with TemporaryDirectory() as tmp:
     exercise(root / 'cases', pixels)
     (root / 'measured').mkdir()
     measured(root / 'measured', pixels)
+    diagnostics(root / 'measured' / 'source.exr', pixels)
     if '--real-film' in sys.argv:
         real(root, pixels)

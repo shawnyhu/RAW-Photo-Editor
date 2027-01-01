@@ -35,6 +35,7 @@ _overlay = None
 _handle = None
 _watch = None
 _waiting = None
+prepared_draw = None
 
 # On macOS 15 and 26 a full-size revisit can report completion while
 # Blender's shared Viewer still holds the preceding scene's pixels.
@@ -602,6 +603,14 @@ def handoff_token(scene, photo, request):
 
 def _draw():
     global _waiting
+    # Match the actual Image Editor paint. No reads, operators or timers here.
+    pending = prepared_draw
+    if pending and not pending.painted:
+        ctx = bpy.context
+        image = ctx.space_data.image
+        if image and pending.view.key == (ctx.scene.session_uid, ctx.window.as_pointer(), ctx.screen.session_uid,
+                                          ctx.area.as_pointer(), ctx.region.as_pointer(), image.session_uid):
+            pending.painted = True
     if (_waiting and bpy.context.area.as_pointer() == _waiting[3]
             and bpy.context.scene.session_uid == _waiting[0]
             and bpy.context.region.as_pointer() == _waiting[4]):

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.25 — 2027-01-01
+
+- Compatible Film previews can start in a lightweight worker while the Reader is developing the image. The editor keeps the native Film renderer available for the next scan and switches to background Blender when an effect needs a scene snapshot.
+- When the fitted preview has been drawn and the original is ready, full-resolution refinement can start sooner. Changing the photo, view or controls keeps the normal checks in place.
+
 ## 1.5.1-beta.24 — 2027-01-01
 
 - When you zoom in during a full Film preview, the visible area can appear as soon as the entire scan passes validation. Auto Level still uses the black and white points from the whole photo.

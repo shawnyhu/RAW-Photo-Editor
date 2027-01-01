@@ -80,6 +80,7 @@ _WARM_SECONDS = 45.
 _SWITCH_GRACE = 3.
 _WARM_HEADROOM = 1 << 30
 _session = None
+_direct_failed = False
 _edits = {}
 _changes = {}
 _dragging = set()
@@ -515,6 +516,18 @@ def _session_headroom(scene, size=None):
     return focus_memory.available() >= max(_WARM_HEADROOM, (768 << 20) + pixels * 72)
 
 
+def _likely_direct(scene):
+    """A startup hint only. The actual scan still resolves every input."""
+    from . import crop_node, native_effects
+    cards = scene_pipeline.effects(scene)
+    if len(cards) != 6 or not scene.get('blenderraw_photo_id'):
+        return False
+    retouch, transform, film = (native_effects.effect_node(card) for card in cards[2:5])
+    return bool(retouch and retouch.bl_idname == retouch_node.TYPE and transform
+                and transform.bl_idname == crop_node.TYPE and film and film.bl_idname == film_node.FILM_TYPE
+                and film_bake.identity_card(retouch) and film_bake.identity_card(transform))
+
+
 def _prewarm(scene):
     """Hint device setup only. Do not submit a frame or bind an image."""
     if bpy.app.background or _session or _job or jobs.export_running() or preview_guard.busy():
@@ -525,8 +538,8 @@ def _prewarm(scene):
                            for w in bpy.context.window_manager.windows)
                 or not _session_headroom(scene) or spektrafilm_engine.backend_error()):
             return
-        (warm_session().folder / 'prepare-detail').touch()
-    except (AttributeError, RuntimeError, OSError, ValueError, ReferenceError):
+        (warm_session(direct=_likely_direct(scene)).folder / 'prepare-detail').touch()
+    except (AttributeError, KeyError, RuntimeError, OSError, ValueError, ReferenceError):
         pass  # The ordinary scan can initialize its own session on demand.
 
 
@@ -775,8 +788,12 @@ def _show_draft(node, job, size):
 
 
 class _LiveWorker:
-    def __init__(self):
-        self.process, self.scratch = jobs._start(dict(mode='film_session'), blender=True)
+    def __init__(self, *, direct_only=False):
+        self.direct_only = direct_only
+        request = dict(mode='film_session')
+        if direct_only:
+            request['direct_only'] = True
+        self.process, self.scratch = jobs._start(request, blender=not direct_only)
         self.folder = Path(self.scratch.name)
         self.captured = None
         self.rendered = False
@@ -813,11 +830,22 @@ def _idle_limit(session):
     return 25. if session.heavy else _WARM_SECONDS
 
 
-def warm_session():
-    global _session
-    if _session and (_session.process.poll() is not None or time.monotonic() - _session.last > _idle_limit(_session)):
+def warm_session(*, direct=None):
+    """Prefer standalone Python for EXRs. Only an actual snapshot requires Blender.
+
+    A display tile (direct=None) can share either existing worker. Never evict
+    an initialized Blender renderer just because an input became direct.
+    """
+    global _session, _direct_failed
+    if _session and (_session.process.poll() is not None or time.monotonic() - _session.last > _idle_limit(_session)
+                     or (direct is False and _session.direct_only is True)):
         _session.close()
         _session = None
+    if _session is None and direct and not _direct_failed:
+        try:
+            _session = _LiveWorker(direct_only=True)
+        except (OSError, RuntimeError):
+            _direct_failed = True
     if _session is None:
         _session = _LiveWorker()
     return _session
@@ -857,7 +885,7 @@ def _exchange_budget():
 
 def _interactive(key, scene, node, scratch, direct, token, draft, *, deferred=None):
     folder = Path(scratch.name)
-    warm_session()
+    warm_session(direct=bool(direct))
     recipe = {**film_node.recipe(node), 'frame': scene.frame_current + scene.frame_subframe}
     request = dict(folder=str(folder), recipe=recipe, draft=draft, input_token=token)
     if direct:
@@ -1198,6 +1226,7 @@ def switching_to(scene):
 
 
 def _poll_job(job, active, now):
+    global _direct_failed
     if not job:
         return
     if job.switch_requested:
@@ -1276,11 +1305,15 @@ def _poll_job(job, active, now):
         if adaptive_preview._modal():
             return job
     try:
-        # A previously healthy child may disappear between dispatch and
-        # publication. Retry once in a cold session. Never loop on a crash,
-        # retry an explicit error/timeout or resurrect a cancelled recipe.
+        # Python may start but fail to import its native dependencies. Fall
+        # back to Blender for this and future scans, including a first launch.
+        # Never retry an explicit render error, timeout or cancelled recipe.
+        failed_direct = (job.interactive and not job.cancelled and not job.done.is_file()
+                         and getattr(_session, 'direct_only', False) is True and now - _session.last <= job.timeout)
+        if failed_direct:
+            _direct_failed = True
         if (not job.deferred and job.interactive and not job.cancelled and not job.draft and not job.done.is_file()
-                and getattr(_session, 'rendered', False) is True and now - _session.last <= job.timeout
+                and (failed_direct or getattr(_session, 'rendered', False) is True) and now - _session.last <= job.timeout
                 and job.key in active and job.key not in _pending and job.signature == _seen.get(job.key)
                 and job.signature[1] and not jobs.export_running()):
             if _session_headroom(active[job.key][0]):
@@ -1382,6 +1415,12 @@ def _tick():
             _seen.pop(key, None)
             _pending.pop(key, None)
             if node.status != _WAITING_RAW:
+                # The Reader can start while Blender is still compositing the
+                # previous scene. Retry the startup hint once on its idle tick.
+                if (not portrait and not parents and not _session and not _job
+                        and node.bl_idname == film_node.FILM_TYPE and not bpy.app.background
+                        and jobs.developing(scene.get('blenderraw_photo_id'))):
+                    _prewarm(scene)
                 node.status = _WAITING_RAW
                 redraw = True
             continue

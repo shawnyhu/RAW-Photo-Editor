@@ -316,9 +316,11 @@ def _render_pixels(source, recipe, *, raw_exposure, draft=False, tile=None, draf
     if before_render is not None:
         before_render(claim=True)
     pixels = result if result is not None else spektrafilm_engine.render_rgba(pixels, **recipe)
-    del result
     if timings is not None:
         timings['renderer_s'] = monotonic()-native_start
+        if result is None:  # Reusing an EXR must not report a previous GPU command.
+            spektrafilm_engine.record_metal_timings(timings)
+    del result
     if len(channels) == 3 and raw_exposure is None:
         pixels = pixels[..., :3]
     _validate_output(pixels, alpha, bounds=bounds)

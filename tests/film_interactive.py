@@ -228,6 +228,57 @@ def warm_check(folder, scene, film):
     print('PASS single warm-up, idle limits, memory, completed switch and bounded crash recovery', flush=True)
 
 
+def direct_check(folder, scene, film):
+    """Recover from startup failures once without losing the snapshot path."""
+    key = preview._key(film)
+    signature = preview._signature(film, scene)[0]
+    active = {key: (scene, film, ())}
+    scratch = SimpleNamespace(name=str(folder), cleanup=Mock())
+    process = Mock()
+    process.poll.return_value = None
+    with (patch.object(preview, '_session', None),
+          patch.object(preview, '_direct_failed', False),
+          patch.object(preview, '_pending', {}),
+          patch.object(preview, '_seen', {key: signature}),
+          patch.object(preview, '_session_headroom', return_value=True),
+          patch.object(preview.jobs, 'export_running', return_value=False),
+          patch.object(preview.jobs, 'release_worker') as release,
+          patch.object(preview.jobs, '_start', return_value=(process, scratch)) as launch):
+        standalone = preview.warm_session(direct=True)
+        launch.assert_called_once_with(dict(mode='film_session', direct_only=True), blender=False)
+        assert preview.warm_session() is standalone and preview.warm_session(direct=True) is standalone
+        full = preview.warm_session(direct=False)
+        release.assert_called_once()
+        assert not full.direct_only and launch.call_count == 2
+        assert preview.warm_session(direct=True) is full
+        preview._session = None
+        launch.side_effect = [OSError('no interpreter'), (process, scratch)]
+        assert not preview.warm_session(direct=True).direct_only
+        assert preview._direct_failed
+        launch.assert_called_with(dict(mode='film_session'), blender=True)
+
+        launch.side_effect = None
+        preview._session = None
+        preview._direct_failed = False
+        standalone = preview.warm_session(direct=True)
+        now = standalone.last + 1.
+        process.poll.return_value = 1
+        def failed(**kwargs):
+            return preview.PreviewJob(key, process, scratch, TemporaryDirectory(), signature,
+                                      interactive=True, **kwargs)
+
+        preview._poll_job(failed(cancelled=True), active, now)
+        assert not preview._pending and not preview._direct_failed
+        preview._poll_job(failed(), active, now)
+        assert preview._direct_failed and preview._pending.pop(key) == now
+        assert not preview.warm_session(direct=True).direct_only
+        launch.assert_called_with(dict(mode='film_session'), blender=True)
+        with patch.object(preview.jobs, '_worker_error', return_value='bad startup'):
+            preview._poll_job(failed(), active, now)
+            assert not preview._pending and film.status == 'bad startup'
+    print('PASS direct Film startup, one Blender fallback, cancellation and snapshot transition')
+
+
 def worker_check(folder, source, scene, film, exposure):
     key = preview._key(film)
     active = {key: (scene, film, ())}
@@ -277,7 +328,8 @@ def worker_check(folder, source, scene, film, exposure):
 
     # The worker can take a device hint before any recipe or pixels exist.
     # The first real scan must still count as the only renderer creation.
-    session = preview.warm_session()
+    session = preview.warm_session(direct=True)
+    assert session.direct_only
     hint = session.folder / 'prepare-detail'
     hint.touch()
     deadline = time.monotonic() + 90.
@@ -286,8 +338,16 @@ def worker_check(folder, source, scene, film, exposure):
         time.sleep(.02)
     assert not (session.folder / 'next.json').exists() and not (session.folder / 'input.exr').exists()
     film_node.apply_stock_defaults(film, 'kodak_portra_400')
-    assert scan(duplicate=True)['created'] == 1
+    with patch.object(preview, '_snapshot', side_effect=AssertionError('Captured direct input')):
+        assert scan(direct=(source, .25))['created'] == 1
+        assert scan(direct=(source, .25))['reused'] == 1
+        compare(source, .25)
     assert preview._session is session and session.rendered
+    # An edited input requires a real Blender process for its first capture.
+    assert scan(duplicate=True)['created'] == 1
+    assert preview._session is not session and session.process.poll() is not None
+    session = preview._session
+    assert not session.direct_only and session.rendered
     captured = session.folder / 'input.exr'
     compare(captured)
     with patch.object(preview, '_snapshot', side_effect=AssertionError('Re-captured unchanged input')):
@@ -341,6 +401,7 @@ def run(folder, real):
     scheduler_check(scene, film, exposure)
     coalescing_check(folder, scene, film, exposure)
     warm_check(folder, scene, film)
+    direct_check(folder, scene, film)
     if real:
         worker_check(folder, source, scene, film, exposure)
 

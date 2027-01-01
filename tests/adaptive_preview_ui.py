@@ -1464,7 +1464,10 @@ def check_automatic(window, area, region, red, blue, select):
             launches.append(req['key'])
             if auto_look:
                 print('PERF_READER', look['label'], 'decode', round(monotonic()-look['start'], 4), flush=True)
-        if zoom_in_flight and req.get('mode') == 'film_session' and not kwargs.get('blender'):
+        if req.get('mode') == 'film_session' and (kwargs.get('blender') or req.get('direct_only')):
+            print('PERF_SESSION', 'direct' if req.get('direct_only') else 'blender',
+                  f"elapsed={monotonic()-look['start']:.5f}" if look and 'start' in look else 'untracked', flush=True)
+        elif zoom_in_flight and req.get('mode') == 'film_session' and not kwargs.get('blender'):
             cold_starts.append(look['label'])
             print('PERF_COLD_PROCESS', look['label'], flush=True)
         return launch(req, *args, **kwargs)
@@ -2041,6 +2044,21 @@ def trace_preview(patches, area, region):
             (adaptive_preview.preview_view, ('capture_views', 'restore_views'))):
         for name in names:
             patches.enter_context(patch.object(owner, name, trace_call(name, getattr(owner, name))))
+
+    if hasattr(edited_preview, '_after_paint'):
+        settle = edited_preview._after_paint
+
+        def after_paint():
+            ticket = focus_cache.prepared_draw
+            begin = monotonic()
+            interval = settle()
+            if ticket and interval is None:
+                print('PERF_PREPARED', trace_phase, f'painted={int(ticket.painted)}',
+                      f'committed={int(edited_preview._settled is ticket.token)}',
+                      f'seconds={monotonic()-begin:.5f}', flush=True)
+            return interval
+
+        patches.enter_context(patch.object(edited_preview, '_after_paint', after_paint))
 
     if passive_six and hasattr(adaptive_preview.preview_view, '_read_size'):
         read_size = adaptive_preview.preview_view._read_size

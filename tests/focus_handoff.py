@@ -193,3 +193,81 @@ def check_handoff():
 
 
 check_handoff()
+
+def check_prepared_fit():
+    """Only a painted, matching proxy may consume the ordinary commit."""
+    from bl_ext.user_default.raw_photo_editor import film_preview, preview_guard
+    from types import SimpleNamespace as Obj
+    scene = Mock(session_uid=10)
+    scene.get.return_value = 'red'
+    scene.as_pointer.return_value = 7
+    photo = Obj(uid='red', scene=scene, decode_key='reader')
+    view = edited.preview_view.ViewerSnapshot((10, 1, 2, 3, 4, 5), 520, 400, .5, 1024, 683, (.5, .5))
+    token = (7, 'red', 'film', 'reader')
+    api = Mock()
+    ctx = api.context
+    ctx.window_manager.windows = [ctx.window]
+    ctx.scene = ctx.window.scene = scene
+    ctx.window.as_pointer.return_value = 1
+    ctx.screen.session_uid = 2
+    ctx.area.as_pointer.return_value = 3
+    ctx.region.as_pointer.return_value = 4
+    ctx.space_data.image.session_uid = 5
+    api.app.background = False
+    timers = api.app.timers
+    scheduled = set()
+    timers.is_registered.side_effect = lambda fn: fn in scheduled
+    timers.register.side_effect = lambda fn, **kw: scheduled.add(fn)
+    timers.unregister.side_effect = scheduled.remove
+    cache = edited.focus_cache
+    canvas = Obj(prepared_view=(view,), prepared=('red', 'reader'))
+    with (patch.multiple(edited, bpy=api, _fit_requests={}, _returned=None, _finished=None, _settled=None,
+                         _signature=Mock(return_value=token)),
+          patch.multiple(cache, bpy=api, _overlay=None, _waiting=None, prepared_draw=None),
+          patch.multiple(adaptive_preview, _idle_canvas=canvas, _swap=None, _visible=Mock(return_value=photo)),
+          patch.object(adaptive_preview, '_modal', return_value=False) as modal,
+          patch.object(edited.preview_view, 'capture_views', return_value=(view,)) as capture,
+          patch.object(edited.jobs, '_wake_scheduler') as wake,
+          patch.object(edited.jobs, 'export_running', return_value=False),
+          patch.object(film_preview, 'busy', return_value=False),
+          patch.object(film_preview, 'interacting', return_value=False),
+          patch.object(preview_guard, 'busy', return_value=False) as busy,
+          patch.object(edited, '_commit', side_effect=lambda: setattr(edited, '_settled', token)) as commit):
+        edited._post(scene)
+        assert scheduled == {commit, edited._after_paint}
+        ctx.space_data.image.session_uid = 6
+        cache._draw()
+        assert edited._after_paint() and not commit.called
+        ctx.space_data.image.session_uid = 5
+        cache._draw()
+        assert cache.prepared_draw.painted
+        busy.return_value = True
+        assert edited._after_paint() is None and commit in scheduled and not commit.called
+        assert edited._finished is token
+        busy.return_value = False
+        for reason in ['identity', 'pan', 'control', 'switch', 'undo']:
+            edited._post(scene)
+            cache._draw()
+            if reason == 'identity':
+                edited._finished = tuple(list(token))
+            elif reason == 'pan':
+                capture.return_value = ()
+            elif reason == 'control':
+                modal.return_value = True
+            elif reason == 'switch':
+                photo.uid = 'blue'
+            else:
+                edited._cancel()
+            assert edited._after_paint() is None and commit in scheduled and not commit.called, reason
+            capture.return_value = (view,)
+            modal.return_value = False
+            photo.uid = 'red'
+        edited._post(scene)
+        cache._draw()
+        assert edited._after_paint() is None and commit not in scheduled
+        commit.assert_called_once_with()
+        wake.assert_called_once_with()
+    print('PASS first Fit paint before prepared commit, busy, token identity, navigation and undo')
+
+
+check_prepared_fit()
