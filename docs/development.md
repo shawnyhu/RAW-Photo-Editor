@@ -570,6 +570,32 @@ RPE_FIT_READER=normal blender --offline-mode --enable-event-simulate --window-ge
 
 **复测放大与缓存回看。** 在同一台 macOS 26 机器上分别安装 beta.22 和 beta.23，按新、旧、旧、新启动。每轮各执行一次 `--reader-zoom --raw-dng` 和 `--learn-scan --serial-reader --trace-gaps --trace-passive`，相邻轮次对调两项顺序。用 `PERF_ZOOM`、`1:1 Viewer` 分别获取前一项放大后的局部与整图用时，后一项记录 `PERF_RETURN_PAINT`、`PERF_READY_NATIVE switch`。保存 `PERF_FRAME` 或 `PERF_PASSIVE_FRAME` 两个摘要和窗口漂移。三个归档文件都由 `six_node_records.py` 读取。
 
+#### 优先显示已完成的 Film 区域与缓存照片（1.5.1-beta.24）
+
+**原尺寸细节。** 过去交互式预览中的 Film 全图要先校验，再次扫描整张照片测量极值，采样、校验并写出直方图后，才可响应窗口请求。现在 `film_backend._validate_output` 在恢复不透明度并验证浮点输出时同步测量全图 RGB 极值。每次处理 64 行。RGBA 连续存储时可一起归约，极值恰为 1 时另查 RGB，排除填入的不透明度。负零可能导致同值异号，保守地让原实现按原顺序归约。异常浮点值仍然拒收，半透明、特殊布局等帧保留原检查逻辑。
+
+`film_session._publish_region` 按完整扫描结果发布可见裁切，Auto Level 仍取全幅黑白点。随后写出完整图像，`film_scope.write_opaque` 按 Blender 的自下而上顺序只取所需的直方图样本。二进制头、采样步长和校验协议不变。导出不使用这条交互式测量路径。没有更改 Film 配方、原生库、Production Grain 或色调映射。该优化只能缩短原生计算**结束后**的部分等待。
+
+**适屏回看。** 在单窗口、未固定焦点、已有解码且画幅相同的情况下，`focus_cache.fit_candidate` 可以提示一张超过 400 万、至多 1200 万像素的照片有缓存。这个提示只决定是否暂缓重设 `compositor_effects.active`。`show_fit` 继续验证文件、Reader、节点和显示状态，绘制前再次检查屏幕、视图和控制项。在安全且空闲的情况下，校验失败就立即恢复合成。成功时先给缓存一次绘制机会，由定时器在绘制后请求原生合成。等待预算为 100 毫秒，主线程忙时计时器会晚到。若 Blender 已完成相同合成，则不再重复请求。中断后切回、固定焦点、导出和多窗口等情况继续使用原恢复逻辑。
+
+**复测。** 两版使用相同测试脚本、独立安装目录和新的标记文件。运行上一节的六节点测试，另检查以下项目。
+
+```sh
+blender --offline-mode -b --python-exit-code 1 -P tests/film_scope.py
+blender --offline-mode -b --python-exit-code 1 -P tests/film_region.py -- --real-film
+blender --offline-mode -b --python-exit-code 1 -P tests/focus_handoff.py
+blender --offline-mode -b --python-exit-code 1 -P tests/fit_cache.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/new-dng.txt --reader-zoom --raw-dng
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/new-return.txt --learn-scan --serial-reader --trace-gaps --trace-passive
+python3 tests/film_scope_benchmark.py
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.24.zip
+```
+
+- `PERF_RETURN_STAGES` 从切图开始计秒。`offered_s` 为完成缓存检查，`position_s` 为首个有效绘制位置，`draw_s` 为调用纹理绘制之前。`PERF_RETURN_PAINT` 记绘制调用返回时间，不等同于显示器扫描完成。`deferred` 记录是否采用暂缓刷新，`composite` 采样首次定位时原生合成是否在运行。
+- macOS 26 在独立任务按新、旧、旧、新额外各跑一轮 DNG 与回看并交换两项顺序。比较同一对 Film 和 Viewer 摘要，单独保留这批结果。不要将被动回看和主动读回探针混为同一指标。
+- 另开一台 macOS 26 运行器，只做 DNG 放大。为上述 `--reader-zoom --raw-dng` 加上 `--trace-gaps`。按旧、新、新、旧和新、旧、旧、新启动八个独立进程，分别记适屏、原尺寸原生调用、局部绘制、整图和心跳。
+- `film_scope_benchmark.py` 需要 NumPy、OpenImageIO。它只测原生计算结束后的校验与直方图处理，断言脱离采样点的极值、文件字节与摘要完全一致。其计时不能代替 Blender 实际渲染。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

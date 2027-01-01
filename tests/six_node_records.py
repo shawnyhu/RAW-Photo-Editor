@@ -2,6 +2,7 @@
 """Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–24 against the tested ZIP."""
 import argparse
 import csv
+import json
 from hashlib import sha256
 from itertools import chain
 from math import inf
@@ -96,6 +97,16 @@ def check_switch_output(cases):
         assert after['switch_created'] == '1' and int(after['switch_reused']) >= 2
 
 
+def check_cached_draw(row):
+    if candidate != '1.5.1-beta.24':
+        return
+    assert row['return_deferred'] in ('0', '1') and row['return_composite'] in ('0', '1')
+    if row['version'] == baseline:
+        assert row['return_deferred'] == '0'
+    offered, positioned, started = (float(row['return_' + k + '_s']) for k in ('offered', 'position', 'draw'))
+    assert 0 < offered <= positioned <= started <= float(row['cache_draw_s']) < inf
+
+
 def check_return(cases):
     assert cases['cache_buffers']['version'] == candidate
     tags = ['light-old', 'light-new', 'light-new2', 'light-old2', 'trace-old', 'trace-new']
@@ -113,6 +124,7 @@ def check_return(cases):
         assert 0 <= float(row['handoff_drift_px']) < 3
         passive = tag.startswith('light')
         finish = float(row['return_ready_s' if passive else 'switch_fit_s'])
+        check_cached_draw(row)
         assert 0 < float(row['cache_draw_s']) < finish < float(row['process_s'])
         if passive:
             assert int(row['read_count']) == float(row['max_read_ms']) == 0
@@ -252,11 +264,41 @@ def check_retest():
                 assert 0 < float(row['renderer_s']) < inf
             else:
                 assert row['cached_reader'] == row['cached_film'] == row['cached_fit'] == 'True'
+                check_cached_draw(row)
                 assert 0 < float(row['cache_draw_s']) < float(row['return_ready_s']) < inf
         for a, b in (group[:2], group[2:]):
             for key in ('film_sha256', 'viewer_sha256'):
                 assert re.fullmatch('[0-9a-f]{64}', a[key]) and a[key] == b[key]
     print('PASS macOS-26 DNG zoom and cached returns, 4 additional pairs')
+
+
+def check_dng_blocks():
+    """Isolate DNG zoom from the edit and JPEG return workload."""
+    with (folder / f'{candidate}-dng.csv').open(newline='', encoding='utf-8') as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 8 and len({(r['run'], r['job']) for r in rows}) == 1
+    assert [r['version'] for r in rows] == [baseline, candidate, candidate, baseline,
+                                            candidate, baseline, baseline, candidate]
+    for index, row in enumerate(rows):
+        assert int(row['order']) == index and row['test'] == 'dng'
+        assert row['platform'].startswith('macOS-26') and row['blender'] == '5.3.1'
+        assert row['installer_sha256'] == hashes[row['version']]
+        assert row['exit'] == row['python_context_warnings'] == '0'
+        assert (row['width'], row['height']) == ('3600', '2400')
+        assert 0 <= float(row['handoff_drift_px']) < 3 and row['draw_source'] == 'region'
+        assert 0 < float(row['drawn_s']) < float(row['zoom_viewer_s']) < inf
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms']) < inf
+        assert 0 < float(row['max_no_probe_ms']) <= float(row['max_no_read_ms']) <= float(row['max_ms']) + .1
+        assert row['gap_phase'] and row['gap_next'] and int(row['gap_paints']) >= 0
+        assert {row['gap_busy_start'], row['gap_busy_end']} <= {'True', 'False'}
+        overlap = json.loads(row['gap_overlap_ms'])
+        assert isinstance(overlap, dict) and not {'probe_read', 'probe_digest'}.intersection(overlap)
+        for key in ('trigger_elapsed', 'proxy_renderer_s', 'renderer_s', 'region_s', 'contrast',
+                    'input_s', 'identify_s', 'write_s', 'verify_s', 'max_no_read_ms'):
+            assert 0 < float(row[key]) < inf, (index, key)
+        for key in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', row[key]) and rows[index ^ 1][key] == row[key]
+    print('PASS macOS-26 DNG-only inspection in two balanced blocks, 4 additional pairs')
 
 
 def deferred_handoff(row, software):
@@ -425,9 +467,12 @@ for platform in platforms:
     assert len(rows) == len(cases)
     if check_geometry:
         check_idle_previews(cases)
-        if candidate == '1.5.1-beta.23' and platform == 'macOS-26':
-            check_reader_trial()
+        if platform == 'macOS-26':
+            if candidate == '1.5.1-beta.23':
+                check_reader_trial()
             check_retest()
+            if candidate == '1.5.1-beta.24':
+                check_dng_blocks()
     elif check_deferred:
         if platform in ('Windows', 'macOS-26'):
             check_preview_gaps(platform)

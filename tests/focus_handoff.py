@@ -171,6 +171,23 @@ def check_handoff():
             assert pending(cached_fit=True)
             edited._post(scene)
             assert edited._fit_views() is None and effects.updates == 3
+            # A gallery click ends its modal just after opening a photo.
+            # A cancelled overlay must resume without waiting for the deadline.
+            window.modal_operators = {'BLENDER_RAW_OT_gallery_click': object()}
+            assert pending(cached_fit=True)
+            window.modal_operators = {}
+            state = Mock(fit=True, request=requests[1])
+            with patch.object(edited.focus_cache, '_overlay', state):
+                edited.focus_cache.dismiss()
+            assert edited._fit_views() == .15 and effects.updates == 4
+            # If the render queue gets busy, wait until it releases the Viewer.
+            assert pending()
+            exporting.return_value = True
+            edited.resume_missed_fit(window, requests[1])
+            assert requests[1].activate_by and effects.updates == 4
+            assert edited._fit_views() == .15 and effects.updates == 4
+            exporting.return_value = False
+            assert edited._fit_views() == .15 and effects.updates == 5
         print('PASS first cached redraw, bounded refresh, stale screen and native completion')
     print('PASS pinned Viewer completion, bounded busy retry and missing signature fallback')
 

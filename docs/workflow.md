@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.23**.
+This guide covers **RAW Photo Editor 1.5.1-beta.24**.
 
 ## Originals and adjustments
 
@@ -26,7 +26,7 @@ On supported photos between 2 and 12 megapixels, the fitted image stays visible 
 
 This happens automatically with a single Standard/sRGB Viewer, all six workflow cards, **As Shot** exposure, inactive Retouch and unchanged Transform. It requires a shared Reader and Developer decode, enough memory and an active hardware renderer. It covers ordinary images and compatible camera RAW files on Mac, and compatible camera RAW files on Windows with hardware Vulkan. Other configurations use the regular preview queue.
 
-When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
+When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. On eligible photos over 4 and up to 12 megapixels, the editor gives this image the first redraw before it requests a fresh composite. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
 
 For photos over 4 and up to 12 megapixels, a completed, uninterrupted return to the same Fit can keep the existing gallery thumbnail. This saves a full-frame readback. Blender still renders the native Viewer.
 
@@ -42,7 +42,7 @@ Click **1:1** in the Image Editor header to inspect detail at one developed pixe
 
 With the standard sRGB view and a compatible live Film Simulation, zoom to **1:1** and pause briefly. The part of the photo you are inspecting can come into focus while the rest is still developing. Production grain stays anchored to the image. You can pan or move to another photo at any time.
 
-On photos up to 24 MP, the editor uses recent render times and available memory to decide whether a second renderer can prepare a small area sooner. If the full Film scan is likely to finish first, the editor can show the visible part of that scan while Blender composites the whole photo. This path includes the actual grain, halation, diffusion and automatic black and white points from the full image. On larger photos the original worker can prepare one more small area before starting the full scan.
+On photos up to 24 MP, the editor uses recent render times and available memory to decide whether a second renderer can prepare a small area sooner. If the full Film scan is likely to finish first, the editor can show the visible part of that scan while Blender composites the whole photo. This path includes the actual grain, halation, diffusion and automatic black and white points from the full image. For opaque Film previews, you can see that detail before the histogram finishes updating. On larger photos the original worker can prepare one more small area before starting the full scan.
 
 The full Viewer takes over automatically. If you change exposure or disable or reorder a card mid-render, the old detail disappears while the new preview develops. Wait for **Refining** to disappear before judging automatic levels, since an earlier tile can still use the small preview’s levels. Active Retouch adjustments, changes to framing, custom graphs or limited memory can require the full preview. Saving and exporting never use the temporary overlay.
 
