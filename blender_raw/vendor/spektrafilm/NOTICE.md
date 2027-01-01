@@ -1,5 +1,13 @@
 # Spektrafilm renderer for RAW Photo Editor
 
+On 2027-01-01 RAW Photo Editor changed the Metal host for memory-protected
+full-size previews with Production grain and direct DIR. The particle pass
+now submits groups of rows using the original full-frame buffers and absolute
+film coordinates. Spatial filters still run on the full image. The bridge
+exposes per-command timings and the number of particle dispatches.
+The corresponding sources are `photo_bridge.mm`, `metal_memory.hpp` and
+`metal_pipelines.py`. Rebuild with `build_macos.py`. No shader changes.
+
 On 2026-12-29 RAW Photo Editor changed the Windows Vulkan host. Apply
 `pipeline-cache.patch` and then `adaptive-tiles.patch` after `grain-support.patch`.
 The renderer may reuse a device-specific Vulkan pipeline cache in worker

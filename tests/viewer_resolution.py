@@ -252,14 +252,20 @@ def native_fit_submission():
             def rejected():
                 assert not accepted()
                 with patch.object(film, '_warm_fit', wraps=film._warm_fit) as gate:
-                    assert film.defer_native_fit(scene, object(), detail, object()) is False
-                    gate.assert_called_once_with(scene, (view,), detail.size, painted=False)
+                    token = (1, Path('original.dng'), (), ())
+                    assert film.defer_native_fit(scene, object(), detail, token) is False
+                    gate.assert_called_once_with(scene, (view,), detail.size, painted=False, deferred_jpeg=False)
 
             assert accepted() and accepted((2000, 1000)) and accepted((4000, 3000))
             assert not accepted((1999, 1000)) and not accepted((4001, 3000))
             for adapter in (*software, None):
                 with patch.object(device, 'vulkan_device', adapter):
                     rejected()
+                    assert film._warm_fit(scene, (view,), detail.size, deferred_jpeg=True) == bool(adapter)
+                    assert not film._warm_fit(scene, (view,), (4001, 3000), deferred_jpeg=True)
+                    assert not film._warm_fit(scene, (view,), (1999, 1000), deferred_jpeg=True)
+                    with patch.object(film.preview_guard, 'busy', lambda: True):
+                        assert not film._warm_fit(scene, (view,), detail.size, deferred_jpeg=True)
             with patch.object(film.sys, 'platform', 'darwin'), patch.object(device, 'vulkan_device', ''):
                 assert accepted()
             with patch.object(film, '_pending', {'film': 101.}):
@@ -296,7 +302,7 @@ def native_fit_submission():
             assert painted()
             memory.return_value = 8 << 30
             print('PASS only large painted zoom retains Fit during a warm Mac scan')
-        print('PASS deferred Fit uses native dimensions, available memory and warm hardware only')
+        print('PASS deferred Fit uses original size and memory, software Vulkan only for the verified JPEG path')
         assert film._resized == {scene.session_uid}
         assert film._session is session
         pending = Obj(owner_scene=scene.session_uid, scan=object(), early_fit=False)

@@ -146,6 +146,7 @@ class _Detail:
     part_count: int = 0
     uploading: bool = False
     check_at: float = 0.
+    worker_check_at: float = 0.
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
 
     def invalidated(self):
@@ -248,6 +249,12 @@ def _cleanup_worker(scratch):
         scratch.cleanup()
     except OSError as exc:
         print('Could not clear retired detail worker files:', exc)
+
+
+def _reap_detail_worker(detail):
+    if detail.worker and detail.worker[0].poll() is not None:
+        _cleanup_worker(detail.worker[1])
+        detail.worker = None
 
 
 def _reap():
@@ -477,9 +484,7 @@ def _pan(detail, now, *, warm_only=False):
         return
     # A later movement can arrive during a long native full-frame scan.
     # Only then start a second worker, subject to the same memory bounds.
-    if detail.worker and detail.worker[0].poll() is not None:
-        _cleanup_worker(detail.worker[1])
-        detail.worker = None
+    _reap_detail_worker(detail)
     if not detail.worker:
         if now < detail.cold_due:
             # A slot can have expired or a worker exited since the draw.
@@ -560,6 +565,11 @@ def stage(photo, views, requests):
         early = full_source(photo, views, requests)
         if not early:
             return False
+        # Windows JPEG staging is for a passive Fit only. If the first
+        # zoom is already visible, preserve the normal priority-tile path.
+        if (sys.platform == 'win32' and requests[0][1]['settings'].get('camera_input') == 'IMAGE'
+                and views[0].zoom * max(views[0].size) >= .96 * max(early[1])):
+            return False
         return bool(_request(photo.scene, views, early) or _detail)
     except Exception as exc:
         clear()
@@ -578,8 +588,12 @@ def full_source(photo, views, requests):
         if (sys.platform not in {'darwin', 'win32'} or settings.get('white_balance') != 'CAMERA'
                 or settings.get('look') != 'NONE'):
             return None
-    elif sys.platform != 'darwin' or settings.get('camera_input') != 'IMAGE':
+    elif settings.get('camera_input') != 'IMAGE':
         return None
+    elif sys.platform != 'darwin':
+        from . import raster
+        if sys.platform != 'win32' or Path(reader['source']).suffix.lower() not in raster.JPEG_EXTENSIONS:
+            return None
     if (not developer or developer.auto_exposure != 'AS_SHOT' or developer.photo_uid != photo.uid
             or developer.error or developer.get('recipe_dirty')
             or settings != developed['settings'] or reader['key'] != developed['key']
@@ -880,13 +894,24 @@ def _follow_scan(detail, now):
     """Replace a provisional crop using the final scan before EXR publication."""
     if (not detail.first_paint or not detail.tiles or not detail.geometry or detail.staged
             or detail.pending or detail.demand or detail.region_folder or detail.uploading
-            or detail.worker or now < detail.cold_due or detail.invalidated()):
+            or now < detail.cold_due or detail.invalidated()):
         return
+    if detail.worker:
+        # The last pan may leave an idle worker here until its 60 s
+        # timeout. Reap it even without another input, off the draw path.
+        if now < detail.worker_check_at:
+            return
+        detail.worker_check_at = now + .25
+        _reap_detail_worker(detail)
     from . import film_preview
     job = film_preview._job
     if (not job or not job.scan or job.key != detail.key or job.signature != detail.signature[0]
             or not job.interactive or job.switch_requested or film_preview._pending
             or (detail.slot and detail.slot.is_dir())):
+        return
+    if detail.worker and (not detail.prebind or not job.deferred or detail.prebind is not job.deferred.token
+                          or detail.expand or job.scan.area > 24_000_000
+                          or now - max(detail.first_paint, detail.pan_paint, detail.cold_due) < .25):
         return
     box = film_tile.visible_box(detail.size, *detail.geometry)
     if not box:
@@ -896,7 +921,9 @@ def _follow_scan(detail, now):
         # until a new renderer would take longer than completing this one.
         x, y, r, t = box
         remaining, budget = job.scan.window(now, (r-x)*(t-y))
-        if remaining > budget:
+        # Keep the warm pan worker for direct manipulation. Only offer
+        # an extra region near the estimated end of this deferred scan.
+        if remaining > budget or (detail.worker and remaining > .5):
             return
     # poll() has just validated controls, source and Film identity. Keep
     # those exact file identities for the post-bind check in finish_region.
@@ -915,6 +942,17 @@ def _update_region(detail, now):
         return
     box = film_tile.visible_box(detail.size, *demand)
     if box and not _covers(detail.pending.box, box):
+        if detail.worker and detail.prebind and detail.worker[0].poll() is None:
+            # The estimate can be early. Withdraw this optional region
+            # and let the existing worker serve the pan after validation.
+            # A late publication has a unique name in the scan's folder.
+            try:
+                (detail.region_folder / 'region.json').unlink(missing_ok=True)
+            except OSError:
+                pass
+            detail.region_folder = detail.region_request = detail.pending = None
+            detail.demand = demand
+            return
         from . import film_preview
         _offer_region(detail, film_preview._job, box)
 
@@ -1105,7 +1143,11 @@ def poll(scene, views):
                 clear()
             return
         if detail.fit_until:
-            if now >= detail.fit_until or not _matches_controls(scene, detail):
+            # The deadline bounds time spent *at Fit*. The window can be
+            # blocked presenting the first zoom frame past that deadline.
+            # Once back at 1:1 keep a still-valid scan. The lifetime limit
+            # above, controls and the complete identity below still apply.
+            if not _matches_controls(scene, detail):
                 clear()
                 return
             detail.fit_until = 0.

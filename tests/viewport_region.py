@@ -99,7 +99,7 @@ def run(folder, mode):
         replace(jobs, '_start', Mock(side_effect=AssertionError('Unexpected renderer')))
         export = replace(jobs, 'export_running', Mock(return_value=False))
         free = replace(focus_memory, 'available', Mock(return_value=2 << 30))
-        if mode in ('follow', 'follow-lost', 'follow-failed'):
+        if mode.startswith('follow'):
             replace(q, '_detail', detail)
             replace(q, '_at_fit', None)
             detail.first_paint = 11.
@@ -109,15 +109,53 @@ def run(folder, mode):
             q._follow_scan(detail, 12.)
             assert not detail.pending
             job.scan.window.return_value = (.1, 2.)
-            for name, value in (('staged', (1,)), ('worker', object()), ('demand', detail.geometry),
+            cold = Mock()
+            cold.poll.return_value = None
+            scratch = Mock(name='detail')
+            for name, value in (('staged', (1,)), ('worker', (cold, scratch)), ('demand', detail.geometry),
                                 ('revision', -1), ('uploading', True), ('cold_due', 15.)):
                 with patch.object(detail, name, value):
                     q._follow_scan(detail, 12.)
                     assert not detail.pending, name
-            q._follow_scan(detail, 12.)
+            if mode.startswith('follow-cold'):
+                replace(q, '_retire', Mock())
+                detail.worker = cold, scratch
+                detail.prebind = (7, folder / 'input', *detail.late_files)
+                job.deferred = Obj(token=detail.prebind, size=size, painted=False)
+                for now in (12.01, 12.06, 12.18):
+                    q._follow_scan(detail, now)
+                cold.poll.assert_called_once()  # No new per-frame process checks.
+                job.scan.window.return_value = (.9, 2.)
+                q._follow_scan(detail, 12.3)
+                assert not detail.pending
+                if mode == 'follow-cold-exited':
+                    cold.poll.return_value = 0
+                else:
+                    job.scan.window.return_value = (.1, 2.)
+            q._follow_scan(detail, 12.7)
             hint = json.loads((folder / 'region.json').read_bytes())
             assert hint['levels'] == 'auto' and not hint['painted_large']
-            if mode != 'follow':
+            if mode == 'follow-cold-exited':
+                assert not detail.worker
+                scratch.cleanup.assert_called_once()
+            if mode == 'follow-cold-pan':
+                stale = detail.pending.path
+                demand = ((.87, .38), (480, 360))
+                q._move(detail, demand, 12.8)
+                q._update_region(detail, 12.9)
+                assert not detail.pending and not detail.region_folder and detail.demand == demand
+                assert not (folder / 'region.json').exists()
+                with patch.object(q, '_send') as send:
+                    scratch.name = str(folder)
+                    q._pan(detail, 13.)
+                    send.assert_called_once()
+                    assert send.call_args.args[-1] is cold
+                np.save(stale, np.zeros((2, 2, 4), dtype='f'))
+                q.load()
+                assert not detail.replacement and detail.tiles[0].path.name == 'pilot.npy'
+                q.clear()
+                return
+            if mode in ('follow-lost', 'follow-failed'):
                 # Existing pilot, but no matching final region.
                 if mode == 'follow-failed':
                     detail.pending.path.with_suffix('.failed').touch()
@@ -134,6 +172,18 @@ def run(folder, mode):
             assert len(detail.tiles) == 1 and not detail.pending
             assert detail.tiles[0].path.name == 'pilot.npy'
             np.testing.assert_array_equal(detail.replacement.pixels, data.ravel())
+            if mode.startswith('follow-cold'):
+                if mode == 'follow-cold-edit':
+                    preview_guard.invalidate_detail()
+                with patch.object(q, '_controls', return_value=('full',)):
+                    q.commit_deferred(job, scene, signature)
+                image.return_value = native
+                q.finish_region(job, scene, native)
+                if mode == 'follow-cold-edit':
+                    assert not q.active()
+                    return
+                assert q.active() and detail.region_bound and not detail.prebind
+                assert detail.tiles[0].path.name == 'pilot.npy'
             detail.replacement.parts = (box, box)
             texture = Mock(complete=False)
             with patch.object(q.viewport_texture, 'Mosaic', return_value=texture):
@@ -239,7 +289,8 @@ def run(folder, mode):
         process.kill.assert_not_called()
 
 
-for test in ('follow', 'follow-lost', 'follow-failed', 'early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
+for test in ('follow', 'follow-lost', 'follow-failed', 'follow-cold', 'follow-cold-exited', 'follow-cold-pan',
+             'follow-cold-edit', 'early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
              'focus', 'edit', 'export', 'cancel', 'fit', 'pending-export', 'pending-edit',
              'pending-focus', 'unreadable'):
     with TemporaryDirectory() as tmp:

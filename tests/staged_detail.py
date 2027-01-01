@@ -103,7 +103,12 @@ def admission(s):
     with patch.object(s.photo, 'packed', True):
         refused()
     with patch.object(tile, 'sys', Obj(platform='win32')):
-        refused()
+        refused()  # Already zoomed. Keep the existing first-tile path.
+        assert tile.full_source(s.photo, (s.view,), s.requests)
+        with patch.dict(s.requests[0][1], source=str(s.source.with_suffix('.png'))):
+            assert not tile.full_source(s.photo, (s.view,), s.requests)
+        with patch.dict(s.requests[1][1], key='other'):
+            assert not tile.full_source(s.photo, (s.view,), s.requests)
     with patch.object(s, 'view', replace(s.view, detail_visible=False)):
         refused()
     assert not tile.stage(s.photo, [s.view, s.view], s.requests)
@@ -536,11 +541,13 @@ def completed_fit(s, case, detail, job, views, fit, bind_reader):
             assert not tile.active() and s.photo.decode_key == 'fit' and not adaptive._swap
 
 
-def publish_native(folder, *, painted=False):
+def publish_native(folder, *, painted=False, platform='darwin'):
     """A completed scan belongs to one selection, decode and set of Film inputs."""
     cases = ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged')
+    if platform == 'win32':
+        cases += ('cold_reader', 'shared_reader')
     if painted:
-        cases += ('stale_source', 'stale_full', 'invalidated', 'cold', 'cancel', 'zoom_out', 'zoom_return', 'zoom_edit', 'zoom_expire')
+        cases += ('stale_source', 'stale_full', 'invalidated', 'cold', 'cancel', 'zoom_out', 'zoom_return', 'zoom_late', 'zoom_edit', 'zoom_expire')
         cases += ('completed_return', 'completed_expire', 'completed_controls', 'completed_competing')
     for case in cases:
         with fixture(folder) as s:
@@ -563,7 +570,9 @@ def publish_native(folder, *, painted=False):
                                           interactive=True, scan=Mock())
             job.process.poll.return_value = None
             ui = Obj(context=Obj(window_manager=Obj(windows=[Obj(scene=scene)])),
-                     app=Obj(background=True), path=adaptive.bpy.path)
+                     app=Obj(background=case not in ('cold_reader', 'shared_reader')), path=adaptive.bpy.path)
+            slots = (object(), object(), object()) if case == 'cold_reader' else ()
+            native.has_data = not slots
 
             def request(photo, mode, recipe=None, *, preview_limit=None):
                 return s.requests[int(recipe is not None)][1] if preview_limit == 0 else {'key': 'fit'}
@@ -574,6 +583,13 @@ def publish_native(folder, *, painted=False):
 
             def apply(photo, req, *, developments):
                 assert developments[developer] is native
+                if slots:
+                    header = (s.full.resolve(), tile._file_id(s.full), native.size)
+                    assert req['_film_reader'] == load_reader.call_args.args[2]['_film_reader'] == header
+                    transfer.assert_called_once_with(slots, native)
+                else:
+                    assert '_film_reader' not in req
+                    transfer.assert_not_called()
                 photo.image = native
                 photo.decode_key = s.signature = req['key']
                 scene.render.resolution_x, scene.render.resolution_y = native.size
@@ -581,8 +597,11 @@ def publish_native(folder, *, painted=False):
                 if case == 'during_bind':
                     replace_file(s.source)
 
-            with (patch.multiple(adaptive, bpy=ui, _intent=intent, _swap=None, _selection=1),
-                  patch.object(tile, 'bpy', ui),
+            os_info = Obj(platform=platform)
+            transfer = Mock()
+            with (patch.multiple(adaptive, bpy=ui, _intent=intent, _swap=None, _selection=1,
+                                 sys=os_info, _reader_slots=Mock(return_value=slots), _bind_unloaded=transfer),
+                  patch.multiple(tile, bpy=ui, sys=os_info),
                   patch.object(adaptive, '_visible', return_value=photo),
                   patch.object(adaptive, '_modal', return_value=False),
                   patch.object(preview_view, 'capture_views', return_value=(fit,)) as views,
@@ -591,9 +610,10 @@ def publish_native(folder, *, painted=False):
                   patch.object(jobs, 'preview_later') as requeue,
                   patch.object(native_effects, 'effect_node', return_value=developer),
                   patch.object(catalog, 'request', side_effect=request),
-                  patch.object(catalog, 'load_developer_image', return_value=native),
+                  patch.object(catalog, 'load_developer_image', return_value=native) as load_reader,
                   patch.object(catalog, 'apply_image', side_effect=apply) as bind_reader,
-                  patch.multiple(film_preview, _seen={key: job.signature}, _job=None, _mask_job=None, _pending={}),
+                  patch.multiple(film_preview, sys=os_info, _seen={key: job.signature}, _job=None,
+                                 _mask_job=None, _pending={}),
                   patch.object(film_preview, '_warm_fit', return_value=True) as warm,
                   patch.object(film_preview, '_start', side_effect=launch) as submit,
                   patch.object(film_preview, 'resolution_changed')):
@@ -608,6 +628,8 @@ def publish_native(folder, *, painted=False):
                         continue
                 else:
                     assert tile.stage(photo, (fit,), s.requests) and film_preview._job is job
+                    warm.assert_called_once_with(scene, (fit,), native.size, painted=False,
+                                                 deferred_jpeg=platform == 'win32')
                 bind_reader.assert_not_called()
                 if case == 'return':
                     adaptive.selecting(Obj(uid='other'))
@@ -618,7 +640,7 @@ def publish_native(folder, *, painted=False):
                     s.exposure += 1.
                 elif case == 'recipe':
                     film_node.recipe.return_value = {'grain': False, 'grain_model': 1}
-                if case in ('zoom_out', 'zoom_return', 'zoom_edit', 'zoom_expire'):
+                if case in ('zoom_out', 'zoom_return', 'zoom_late', 'zoom_edit', 'zoom_expire'):
                     views.return_value = (fit,)
                     detail.demand = ((.6, .3), (48, 32))
                     before_fit = tile.time.monotonic()
@@ -635,7 +657,8 @@ def publish_native(folder, *, painted=False):
                     elif case != 'zoom_out':
                         # A delayed 1:1 event must reuse the original scan,
                         # while even a late exposure/source edit invalidates it.
-                        with patch.object(tile.time, 'monotonic', return_value=detail.fit_until - .8):
+                        resume = detail.fit_until + (2. if case in ('zoom_late', 'zoom_edit') else -.8)
+                        with patch.object(tile.time, 'monotonic', return_value=resume):
                             tile.poll(scene, (s.view,))
                         if case == 'zoom_edit':
                             assert not tile.active() and job.deferred.invalidated()
@@ -644,7 +667,7 @@ def publish_native(folder, *, painted=False):
                             submit.assert_called_once()
                 views.return_value = (fit,) if case == 'zoom_out' else (replace(s.view, center=(.65, .35)),)
                 result = adaptive.publish_native(job, scene, s.film)
-                if case in ('unchanged', 'zoom_return'):
+                if case in ('unchanged', 'zoom_return', 'zoom_late', 'cold_reader', 'shared_reader'):
                     bind_reader.assert_called_once()
                     assert result == ('full', True) and photo.image is native
                     assert adaptive._swap == (scene.session_uid, 'full', views.return_value)
@@ -663,7 +686,7 @@ def publish_native(folder, *, painted=False):
         print('PASS painted deferred zoom, rejection, Fit return, cancellation, fallback and texture transfer')
         print('PASS completed Film hold at Fit, fixed deadline, edited controls, competing work and 1:1 publication')
     else:
-        print('PASS deferred native Fit, A-B-A, file replacement, exposure, Film recipe and live framing')
+        print('PASS deferred native Fit, A-B-A, file replacement, exposure, Film recipe and live framing', platform)
 
 
 def invalidation(folder):
@@ -713,5 +736,6 @@ with TemporaryDirectory() as root:
     display_modes()
     invalidation(folder)
     publish_native(folder)
+    publish_native(folder, platform='win32')
     publish_native(folder, painted=True)
 print('STAGED_DETAIL_PASS')

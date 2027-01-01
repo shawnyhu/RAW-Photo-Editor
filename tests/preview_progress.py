@@ -294,6 +294,24 @@ def top_header():
         assert caption.call_count == 2
         assert caption.call_args.args[1:] == ('Film Simulation', clock.return_value - 20., (1, 5))
 
+        # A native pass can take many seconds. Its moving track does
+        # not need to re-render the photo on each whole second.
+        job = NS(scan=NS(size=(6048, 4032)), owner_scene=context.scene.session_uid,
+                 cancelled=False, switch_requested=False, retire_at=0.)
+        with patch.object(hud.film_preview, '_job', job):
+            hud._draw()
+            assert next(iter(hud._sessions.values())).caption[1] == '6048×4032'
+            region.tag_redraw.reset_mock()
+            with patch.object(context, 'region', header):
+                for _ in range(3):
+                    clock.return_value += 1.01
+                    hud._pulse()
+                    hud._draw_header()
+                region.tag_redraw.assert_not_called()
+                job.cancelled = True
+                hud._draw_header()
+                region.tag_redraw.assert_called_once()
+            hud._draw()  # Consume the pending caption change.
         # Completion must clear the last caption even if the Viewer is idle.
         region.tag_redraw.reset_mock()
         stage.return_value = None
@@ -303,7 +321,7 @@ def top_header():
             hud._draw_header()
         region.tag_redraw.assert_called_once()
         hud._draw()
-        assert caption.call_count == 2 and not hud._sessions and hud._pulse() is None
+        assert caption.call_count == 4 and not hud._sessions and hud._pulse() is None
 
 
 assert bpy.app.background and hud._handle is None and not hud._sessions
