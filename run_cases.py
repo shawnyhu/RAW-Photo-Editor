@@ -40,7 +40,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         if tag.startswith('-idle-'):
             stages[tag]=['--six-stages','--trace-gaps','--trace-passive']
         if tag.startswith('-guard-'):
-            stages[tag]=['--six-stages','--native-large','--large-guard','--trace-gaps','--trace-passive','--trace-draw']
+            stages[tag]=['--six-stages','--native-large','--large-guard','--trace-gaps','--trace-passive','--trace-draw','--trace-stalls']
             if 'reserve' in suite:stages[tag].append('--large-reserve')
             if 'early' in suite: stages[tag].append('--during-read')
             if 'late' in suite: stages[tag].append('--large-late')
@@ -107,7 +107,7 @@ if 'quality' in suite:
 if 'earlyreserve' in suite:
     frames=[]
     originals=[]
-    order=[('new',new),('old',previous)]
+    order=[('new',new),('new2',new)]
     if 'reverse' in suite: order.reverse()
     for tag,profile in order:
         text=run('adaptive_preview_ui',profile,'-guard-'+tag,ui=True,limit=600)

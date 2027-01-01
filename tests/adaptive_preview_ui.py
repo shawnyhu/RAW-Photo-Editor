@@ -39,6 +39,9 @@ timer intervals, viewport operations, test pixel reads and full-frame checks.
 With --six-stages or --learn-scan, add --trace-passive to delay pixel checks
 until after the timer stops. The six-stage probe uses the matching POST_PIXEL
 draw and View2D framing in place of querying the Viewer's buffer dimensions.
+Add --trace-stalls to a passive trace to compare main-thread CPU time with
+an external observer. On Mac this samples the native stack after a long gap.
+Use only in a separate diagnostic run, outside the latency comparisons.
 Use --native-large with --six-stages --trace-passive --trace-gaps --trace-draw
 for a 6048×4032 JPEG and the full-size Reader cache loading times.
 Add --large-zoom to request actual pixels as soon as Fit is visible.
@@ -113,6 +116,10 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
+trace_stalls = '--trace-stalls' in args
+if trace_stalls:
+    args.remove('--trace-stalls')
+    assert '--trace-passive' in args and '--trace-gaps' in args
 measure_pan = '--measure-pan' in args
 if measure_pan:
     args.remove('--measure-pan')
@@ -2801,6 +2808,8 @@ def trace_report():
 
 def heartbeat():
     beats.append(monotonic())
+    if trace_stalls:
+        monitor.pulse(beats[-1])
     if trace_gaps or intermediate is not None:
         busy = bpy.app.is_job_running('COMPOSITE')
         if trace_gaps:
@@ -2831,6 +2840,8 @@ def tick():
                 gaps = np.diff(beats) * 1000
                 print('HEARTBEAT', args[1:], len(gaps), f'p95_ms={np.percentile(gaps, 95):.1f}',
                       f'max_ms={max(gaps):.1f}', f'over_500ms={sum(gaps > 500)}', flush=True)
+        if trace_stalls:
+            monitor.finish(beats, trace_states)
         if passed and trace_passive:
             assert not any(kind in {'probe_read', 'probe_digest'} for _, _, kind in trace_spans)
             frame_digests(*returned_frame, event='PERF_PASSIVE_FRAME')
@@ -2860,6 +2871,9 @@ if '--charts' in args:
     print('Saved comparison photos to', marker, flush=True)
 else:
     scratch = TemporaryDirectory(prefix='photo-preview-ui-')
+    if trace_stalls:
+        import runpy
+        monitor = runpy.run_path(str(Path(__file__).with_name('trace_stalls.py')))['Monitor'](Path(scratch.name))
     if trace:
         trace_worker()
     steps = check(Path(scratch.name))
