@@ -174,8 +174,8 @@ def check(folder):
         print('PASS scheduler slots, single launch during composite, disk-only publication and fresh intent')
 
         assert preview._unclaimed == {destination: len(b'finished')}
-        with patch.object(preview.scene_pipeline, 'upstream', return_value=[
-                (None, type('Reader', (), {'bl_idname': preview.compositor.READER_TYPE, 'photo_uid': 'A'})(), None)]):
+        reader = Mock(bl_idname=preview.compositor.READER_TYPE, photo_uid='A')
+        with patch.object(preview.scene_pipeline, 'upstream', return_value=[(None, reader, None)]):
             assert preview._refine(photo, 0, (), preview.time.monotonic(), prepare_only=True)
         assert not preview._unclaimed
         destination.unlink()
@@ -243,9 +243,20 @@ def check(folder):
             assert not destination.exists() and preview._fresh is None
             assert preview.wants_decode(photo.uid), preview._failure
             assert preview._failure is None
-            preview._worker = preview._start_decode(photo.uid, req, preview.time.monotonic())
-            preview.tick(True)
-            assert preview._worker is None and preview._failure[0] == intent
+            start.reset_mock()
+            with (patch.object(preview_guard, 'busy', return_value=False),
+                  patch.object(preview, '_visible', return_value=photo),
+                  patch.object(preview.preview_view, 'capture_views', return_value=[Obj(zoom=3.52)]),
+                  patch.object(preview.scene_pipeline, 'upstream', return_value=[(None, reader, None)]),
+                  patch.object(tile, 'prepare')):
+                preview.tick(True)
+                start.assert_called_once()
+                assert not preview._worker.speculative and preview._worker.intent == intent
+                assert not start.call_args.args[0].get('idle_original')
+                preview.tick(True)
+                assert preview._worker is None and preview._failure[0] == intent
+                preview.tick(True)
+                start.assert_called_once()
             assert not preview.wants_decode(photo.uid)
         print('PASS explicit 1:1 gets a normal retry after optional read failure')
 

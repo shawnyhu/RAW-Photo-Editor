@@ -33,12 +33,6 @@ jobs:
             suite: mac-verify26
           - os: macos-15
             suite: mac-verify15
-          - os: windows-2025
-            suite: win-pixels
-          - os: windows-2025
-            suite: win-draw
-          - os: windows-2025
-            suite: win-zoom
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

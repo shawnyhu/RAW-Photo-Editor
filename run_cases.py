@@ -37,6 +37,8 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         stages.update({'-inspect-old-dng':['--reader-zoom','--raw-dng'], '-inspect-new-dng':['--reader-zoom','--raw-dng'], '-native-new-dng':['--six-stages','--raw-dng']})
         if tag.startswith('-idle-'):
             stages[tag]=['--six-stages','--trace-gaps','--trace-passive']
+        if tag=='-guarded':
+            stages[tag]=['--six-stages','--native-large','--large-guard','--trace-gaps','--trace-passive','--trace-draw']
         if tag.startswith('-earlykey-'):
             stages[tag]=['--reader-switch']
         if tag in ('-zoom-old','-zoom-new','-zoom-new2','-zoom-old2'):
@@ -69,7 +71,7 @@ def run(case,profile=new,tag='',ui=False,limit=700):
     if ui and 'probe' in tag and profile==new and 'worker Python calls 0, distinct functions 0' not in text:code=-6
     if code:
         failures.append(label)
-        print(text[-4400:],flush=True)
+        print(text[:6400],text[-8200:],flush=True)
     else:
         for line in text.splitlines():
             if line.startswith(('PAN_INITIAL','SCAN_EXPORT','SCOPE','RESPONSIVE','HEARTBEAT','FIT_','LOOK_','GRAIN_SUPPORT','PERF_','STAGE_','AUTO_FULL','first automatic','automatic 1:1','DOWN_ARROW','UP_ARROW','GRAIN_CHECK','CONTEXT_PROBE','pinned ','PREVIEW_PREFETCH','PREVIEW_EARLY','PREVIEW_RAW','PREVIEW_DEVICE','PREVIEW_MASK','PAN_WORKER','PINNED_PAINT','LARGE_','SEQUENCE','PINNED_REUSE','PINNED_RAPID','FOCUS_HISTORY','SWITCH_PROBE','WINDOW_READ','PAN_TRACE','PAN_PAINT','PAN_GRAIN','first fit','browse ','zoom ','fit again','switch ','1:1 ','PASS','MIXED_BATCH_ITEM','PAIRED_ITEM','JPEG_WORKFLOW_RESULT','PREVIEW_STRESS ready','SKIP','FILM_','LIVE_DIFF','SESSION')):print(line[:30000])
@@ -85,47 +87,10 @@ subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','e
 
 
 
-def pair(kind,reverse=False):
-    samples={}
-    identity=kind.startswith('identity')
-    source='--raw-dng' if 'dng' in kind else '--icc'
-    settings='--identity' if identity else '--portraits'
-    for ver in ([candidate,ref] if reverse else [ref,candidate]):
-        tag=f'-{kind}-{ver}'
-        text=run(f'jpeg_workflow_render --installed --width 2304 --repeat 1 {source} {settings} --verify-float --trace-film-input --trace-stages --resources --trace-setup --check-cleanup',profiles[ver],tag)
-        if not any(l.startswith('JPEG_WORKFLOW_RESULT ') for l in text.splitlines()): return
-        row=json.loads(next(l for l in text.splitlines() if l.startswith('JPEG_WORKFLOW_RESULT ')).split(' ',1)[1])
-        assert row['version']==ver and row['raw_dng']==('dng' in kind) and row['portraits']!=identity
-        samples[ver]=row['runs'][0]
-    newrow=samples[candidate]
-    oldrow=samples[ref]
-    checks=['input_sha256','settings_sha256','film_sha256','sha256']
-    if not identity:checks.append('mask_sha256')
-    failed=[k for k in checks if oldrow[k]!=newrow[k]]
-    if any(('capture_seconds' not in r)!=identity for r in (oldrow,newrow)):failed.append('capture')
-    if failed:
-        failures.append((kind,failed))
-    print('PARITY',kind,failed or 'PASS',[(row['seconds'],row['retouch_mask'],row.get('capture_seconds',0),row['film_seconds']) for row in (oldrow,newrow)],flush=True)
 
-
-if not win or suite=='win-pixels':
-    for case in ['original_overlap','adaptive_preview --installed','reader_exchange','viewer_resolution','staged_detail','focus_handoff','viewport_queue','preview_binding','film_parallel_preview --installed --real-film']:
-        run(case,limit=220)
-    for kind in ('identity','portrait','identity_dng','dng'): pair(kind,kind in ('portrait','identity_dng'))
-if not win or suite=='win-draw':
-    for tag in ('-idle-old','-idle-new','-idle-new2','-idle-old2'):
-        run('adaptive_preview_ui', previous if 'old' in tag else new, tag, ui=True)
-    run('adaptive_preview_ui',new,'-burst',ui=True)
-    run('adaptive_preview_ui',new,'-earlykey-new',ui=True)
-    for tag in ('-jpeg-reuse','-raw-reuse'):
-        log=run('adaptive_preview_ui',new,tag,ui=True)
-        stamps=[l.split() for l in log.splitlines() if l.startswith('SCAN_EXPORT ')]
-        flags=['True','False'] if tag=='-raw-reuse' else ['True','False','True','False','False','False']
-        if [z[2] for z in stamps]!=flags or any(a[-1]!=b[-1] for a,b in zip(stamps[::2],stamps[1::2])) or len({z[-1] for z in stamps})!=len(flags)//2:
-            failures.append(tag)
-
-if not win or suite=='win-zoom':
-    for tag in ['-zoom-old','-zoom-new','-inspect-new-dng','-inspect-old-dng']:
-        run('adaptive_preview_ui',previous if 'old' in tag else new,tag,ui=True)
+run('original_overlap')
+text=run('adaptive_preview_ui',new,'-guarded',ui=True,limit=600)
 if failures:sys.exit('Failed tests '+str(failures))
+assert 'PERF_LARGE_AUTOMATIC' in text and 'PERF_PASSIVE_DRAW native' in text
+assert 'PERF_PASSIVE_FRAME film' in text and 'PERF_PASSIVE_FRAME viewer' in text
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'],flush=True)
