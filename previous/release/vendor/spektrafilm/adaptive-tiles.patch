@@ -1,0 +1,146 @@
+--- a/src/SpektraVulkanRenderer.cpp
++++ b/src/SpektraVulkanRenderer.cpp
+@@ -1166,6 +1166,57 @@
+ constexpr uint32_t kVulkanSpatialEffectRadiusPx = 256u;
+ constexpr uint32_t kDefaultVulkanTileWidth = 512u;
+ constexpr uint32_t kDefaultVulkanTileHeight = 256u;
++
++// A larger center reduces overlapping DIR work. Keep the original dimensions
++// whenever the renderer, the current device heap or the host is under pressure.
++bool tileHeadroom(VkPhysicalDevice device, const VkPhysicalDeviceProperties &properties,
++                  uint64_t budget, uint64_t pixels, uint64_t framePixels) {
++  constexpr uint64_t mib = 1024ull * 1024ull;
++  // Sixteen bytes for each of up to 24 RGBA planes, including staging,
++  // double-buffered grain layers and DIR. Reserve the two possible full-size
++  // source buffers separately and leave room for small static allocations.
++  const uint64_t sourceBytes = framePixels * 16u;
++  const uint64_t required = pixels * 384u + 256u * mib +
++    (sourceBytes <= properties.limits.maxStorageBufferRange ? 2u * sourceBytes : 0u);
++  if (budget < required) return false;
++#if defined(_WIN32)
++  MEMORYSTATUSEX memory{};
++  memory.dwLength = sizeof(memory);
++  if (!GlobalMemoryStatusEx(&memory) || memory.ullAvailPhys < required + 1024u * mib ||
++      memory.ullAvailPageFile < required) return false;
++#endif
++  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) return true;
++  // Without live VRAM information, avoid enlarging an existing allocation.
++  uint32_t count = 0;
++  if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) != VK_SUCCESS ||
++      count == 0 || count > 2048) return false;
++  std::vector<VkExtensionProperties> extensions(count);
++  if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions.data()) != VK_SUCCESS ||
++      std::none_of(extensions.begin(), extensions.end(), [](const VkExtensionProperties &extension) {
++        return std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
++      })) return false;
++  VkPhysicalDeviceMemoryBudgetPropertiesEXT available{};
++  available.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
++  VkPhysicalDeviceMemoryProperties2 heaps{};
++  heaps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++  heaps.pNext = &available;
++  vkGetPhysicalDeviceMemoryProperties2(device, &heaps);
++  for (uint32_t i = 0; i < heaps.memoryProperties.memoryHeapCount; ++i) {
++    if ((heaps.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
++        available.heapBudget[i] >= available.heapUsage[i] &&
++        available.heapBudget[i] - available.heapUsage[i] >= required) return true;
++  }
++  return false;
++}
++
++uint32_t balancedTileCenter(uint32_t length, uint32_t current, uint32_t limit) {
++  // Avoid an almost-empty final tile. Preserve the original grid if the
++  // candidate doesn't eliminate at least one overlap along this axis.
++  const uint32_t count = (length + limit - 1u) / limit;
++  if (count >= (length + current - 1u) / current) return current;
++  const uint32_t center = (length + count - 1u) / count;
++  return std::min(length, (center + 15u) & ~15u);
++}
+
+ float filmFormatLongEdgeMm(FilmFormat format);
+ float resolvedEnlargerScale(const RenderParams &params);
+@@ -5045,6 +5096,7 @@
+   const uint32_t cameraDiffusionRadius = cameraDiffusionPath ? kVulkanSpatialEffectRadiusPx : 0u;
+   const uint32_t halationRadius =
+     (halationScatterEnabled || halationBounceEnabled) ? kVulkanSpatialEffectRadiusPx : 0u;
++  std::array<uint32_t, 4> dirSupports{};
+   uint32_t dirRadius = dirBlurPath ? kVulkanSpatialEffectRadiusPx : 0u;
+   const uint32_t grainRadius =
+     (productionGrainPath || grainSynthesisPath) ? grainTileSupport(params, filmPixelSizeUm) : 0u;
+@@ -5280,11 +5332,14 @@
+     // not one another. Keep the physical tile and global coordinates intact,
+     // but omit work outside the union of their supports. The extra pixel
+     // conservatively covers a rounding difference at the integer boundary.
+-    if (activeTileContext.enabled && dirBlurPath && !preExposureRawPath) {
+-      const float sigma = dirTailPath ? std::max(dirFloats[12], dirFloats[15]) : dirFloats[12];
+-      if (std::isfinite(sigma)) {
+-        dirRadius = static_cast<uint32_t>(std::min<float>(
+-          kVulkanSpatialEffectRadiusPx, std::ceil(3.0f * sigma) + 1.0f));
++    if (activeTileContext.enabled && dirBlurPath) {
++      for (uint32_t i = 0; i < dirSupports.size(); ++i) {
++        const float sigma = dirFloats[12 + i];
++        dirSupports[i] = std::isfinite(sigma) ? static_cast<uint32_t>(std::min<float>(
++          kVulkanSpatialEffectRadiusPx, std::ceil(3.0f * sigma) + 1.0f)) : kVulkanSpatialEffectRadiusPx;
++      }
++      if (!preExposureRawPath) {
++        dirRadius = dirTailPath ? std::max(dirSupports[0], dirSupports[3]) : dirSupports[0];
+       }
+     }
+     const std::vector<float> correctedDensityCurves = makeDirCorrectedDensityCurves(*staticFilm.curves, dirFloats);
+@@ -6551,19 +6606,32 @@
+   if (dirPath) {
+     insertComputeBarrier();
+     dispatchDir(coreFrame.dirDescriptorSets[0], kDirOpCorrectionFromDensity, 0u);
++    // Correction A covers the entire input neighborhood. Each separable
++    // X pass needs only the output columns and the rows sampled by its Y
++    // pass. All vertical passes, tail accumulation and redevelopment write
++    // exactly the downstream rectangle. Kernel weights and order are unchanged.
++    consumeSpatialRadius(dirRadius);
++    auto horizontalDir = [&](VkDescriptorSet set, uint32_t op, uint32_t component, uint32_t support) {
++      if (activeRectShrinkEnabled) {
++        ActiveRect rows = inflatedCenterRect(remainingSpatialRadius + support);
++        rows.x = pushConstants.activeOriginX;
++        rows.width = pushConstants.activeWidth;
++        setActiveRect(rows);
++      }
++      dispatchDir(set, op, component);
++      setActiveForRemainingRadius();
++    };
+     if (dirBlurPath) {
+-      dispatchDir(coreFrame.dirDescriptorSets[1], kDirOpBlurX, 0u);
++      horizontalDir(coreFrame.dirDescriptorSets[1], kDirOpBlurX, 0u, dirSupports[0]);
+       dispatchDir(coreFrame.dirDescriptorSets[2], kDirOpBlurYStore, 0u);
+     }
+     if (dirTailPath) {
+       dispatchDir(coreFrame.dirDescriptorSets[3], kDirOpTailClear, 0u);
+       for (uint32_t component = 0u; component < 3u; ++component) {
+-        dispatchDir(coreFrame.dirDescriptorSets[4], kDirOpTailBlurX, component);
++        horizontalDir(coreFrame.dirDescriptorSets[4], kDirOpTailBlurX, component, dirSupports[1 + component]);
+         dispatchDir(coreFrame.dirDescriptorSets[5], kDirOpTailBlurYAccumulate, component);
+       }
+     }
+-    // Redevelopment is pointwise and only needs the remaining output.
+-    consumeSpatialRadius(dirRadius);
+     dispatchDir(coreFrame.dirDescriptorSets[6], kDirOpRedevelop, 0u);
+   }
+
+@@ -7559,6 +7627,20 @@
+     ? diffusionGroupSize : 1u;
+   const uint64_t pixelsPerBuffer = physicalDeviceProperties.limits.maxStorageBufferRange /
+     (4u * sizeof(float) * std::max(grainPlanes, diffusionPlanes));
++  if (overlap && params.dirCouplersAmount > 0.0f && !params.halationEnabled &&
++      !params.cameraDiffusionEnabled && !params.printDiffusionEnabled && !params.scannerEnabled &&
++      !std::getenv("SPEKTRAFILM_VULKAN_TILE_WIDTH") && !std::getenv("SPEKTRAFILM_VULKAN_TILE_HEIGHT")) {
++    const uint32_t wider = balancedTileCenter(fullWidth, centerTileWidth, 912u);
++    const uint32_t taller = balancedTileCenter(fullHeight, centerTileHeight, 800u);
++    const uint64_t work = static_cast<uint64_t>(std::min<uint32_t>(fullWidth, wider + 2u * overlap)) *
++                          std::min<uint32_t>(fullHeight, taller + 2u * overlap);
++    if ((wider > centerTileWidth || taller > centerTileHeight) && work <= pixelsPerBuffer &&
++        backend && tileHeadroom(physicalDevice, physicalDeviceProperties, backend->transientBudgetBytes,
++                                work, static_cast<uint64_t>(fullWidth) * fullHeight)) {
++      centerTileWidth = wider;
++      centerTileHeight = taller;
++    }
++  }
+   const uint32_t workingWidthLimit = std::min<uint32_t>(fullWidth, centerTileWidth + 2u * overlap);
+   const uint32_t workingHeightLimit = std::min<uint32_t>(fullHeight, centerTileHeight + 2u * overlap);
+   if (static_cast<uint64_t>(workingWidthLimit) * workingHeightLimit > pixelsPerBuffer) {
