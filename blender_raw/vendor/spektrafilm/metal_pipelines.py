@@ -156,6 +156,43 @@ def preview_grain_rows(body):
                   body, flags=re.MULTILINE)
 
 
+def preview_final_rows(body):
+    """Submit the pointwise final print or scan pass in complete rows."""
+    kernel = '    auto encodeFinalFromFilmDensity ='
+    first = '      [encoder setComputePipelineState:impl_->finalFromFilmDensityPipeline];'
+    submit = '      dispatch2D(impl_->finalFromFilmDensityPipeline);'
+    if any(body.count(k) != 1 for k in (kernel, first, submit)):
+        raise ValueError('Unexpected Metal final density kernel')
+    start = body.index(first, body.index(kernel))
+    stop = body.index(submit, start)
+    bindings = body[start:stop]
+    # Only the two float4 image buffers are per-pixel. Keep all 29
+    # remaining bindings, including the original full-frame dimensions.
+    if (bindings.count('atIndex:') != 31 or 'filmDensityBuffer offset:0 atIndex:0];' not in bindings
+            or 'dstBuffer : scannerRgbBufferA) offset:0 atIndex:1];' not in bindings):
+        raise ValueError('Unexpected Metal final density bindings')
+    bindings = bindings.replace('offset:0 atIndex:0]', 'offset:offset atIndex:0]').replace(
+        'offset:0 atIndex:1]', 'offset:offset atIndex:1]')
+    bind = ''.join('  ' + line for line in bindings.splitlines(keepends=True))
+    # The original scanner post-process must see all finished rows exactly once.
+    return body[:start] + '''      auto bindFinalDensity = [&](NSUInteger offset) {
+''' + bind + '''      };
+      if (photo_film::fullPreview && protect && useSplitPassTiming &&
+          pixels > 16000000u && !source.frameWidth && !source.frameHeight) {
+        const uint32_t step = photo_film::grainRows(dims[0]);
+        for (uint32_t top = 0; top < dims[1] && !encodeFailed; top += step) {
+          // The kernel uses gid only for the local flat index. Both
+          // image bases advance identically, without resampling or halos.
+          bindFinalDensity(static_cast<NSUInteger>(top) * dims[0] * 4u * sizeof(float));
+          dispatch2DSize(impl_->finalFromFilmDensityPipeline, dims[0], std::min(step, dims[1] - top));
+        }
+        if (encodeFailed) return;
+      } else {
+        bindFinalDensity(0);
+        dispatch2D(impl_->finalFromFilmDensityPipeline);
+      }''' + body[stop + len(submit):]
+
+
 def memory_guard(source, body):
     """Scope Metal residency limits to one synchronous render under the render mutex."""
     member = '  bool preferPrivateScratch = true;'
@@ -176,6 +213,7 @@ def memory_guard(source, body):
     # A failed split dispatch must not leave a closed encoder bound.
     body = body.replace(split, split.replace('      [commandBuffer', '      encoder = nil;\n      [commandBuffer'))
     body = preview_grain_rows(reuse_dir_scratch(body))
+    body = preview_final_rows(body)
     body = '''
     // The MPS cache indexes rounded sigma but constructs a blur from its
     // exact value. Never inherit a different frame size's approximation.
@@ -250,7 +288,7 @@ def transform(source):
 namespace photo_film {
   struct DispatchStats {
     double maxCommand = 0, maxGpu = 0, maxGrainCommand = 0, maxGrainGpu = 0;
-    int grainDispatches = 0;
+    int grainDispatches = 0, finalDispatches = 0;
     char slowest[128] = {};
     void add(const std::string &name, double ms, double gpu) {
       if (ms > maxCommand) {
@@ -258,6 +296,7 @@ namespace photo_film {
         std::snprintf(slowest, sizeof(slowest), "%s", name.c_str());
       }
       if (gpu > maxGpu) maxGpu = gpu;
+      if (name == "spektrafilm_final_from_film_density") ++finalDispatches;
       if (name == "spektrafilm_production_grain_layers_from_density") {
         ++grainDispatches;
         if (ms > maxGrainCommand) maxGrainCommand = ms;
@@ -269,6 +308,7 @@ namespace photo_film {
   static thread_local uint64_t scratchSaved = 0, scratchAllocated = 0;
   static thread_local double commandMs = 0, gpuMs = 0, setupMs = 0;
 }
+extern "C" int photo_film_last_final_dispatches() { return photo_film::dispatchStats.finalDispatches; }
 extern "C" int photo_film_last_grain_dispatches() { return photo_film::dispatchStats.grainDispatches; }
 extern "C" const char *photo_film_last_slowest_pass() { return photo_film::dispatchStats.slowest; }
 extern "C" double photo_film_last_max_command_ms() { return photo_film::dispatchStats.maxCommand; }
