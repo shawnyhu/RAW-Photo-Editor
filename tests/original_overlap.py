@@ -59,6 +59,7 @@ def check(folder):
                 apply_image=Mock(side_effect=AssertionError('a speculative read must not bind')))
         replace(preview, bpy=ui, _worker=None, _intent=None, _fresh=None, _swap=None, _failure=None,
                 _selection=7, _idle_canvas=canvas)
+        replace(preview, _unclaimed={})
         replace(preview_guard, bpy=ui, detail_revision=10, focus_revision=11)
         replace(preview.preview_view, capture_views=Mock(side_effect=AssertionError('premature Viewer read')))
         replace(preview.edited_preview, fitting=lambda _: True)
@@ -172,7 +173,29 @@ def check(folder):
         start.assert_called_once()
         print('PASS scheduler slots, single launch during composite, disk-only publication and fresh intent')
 
+        assert preview._unclaimed == {destination: len(b'finished')}
+        with patch.object(preview.scene_pipeline, 'upstream', return_value=[
+                (None, type('Reader', (), {'bl_idname': preview.compositor.READER_TYPE, 'photo_uid': 'A'})(), None)]):
+            assert preview._refine(photo, 0, (), preview.time.monotonic(), prepare_only=True)
+        assert not preview._unclaimed
         destination.unlink()
+        for unused in ({'previous': 400 << 20}, dict.fromkeys(range(8), 1)):
+            with patch.object(preview, '_unclaimed', unused):
+                assert not offer()
+        assert offer()
+        jobs.tick()
+        assert not preview._worker  # The mock decoder exited without a staged file.
+        assert not preview._unclaimed
+        assert offer()
+        process.poll.return_value = None
+        jobs.tick()
+        staging = Path(preview._worker.staging.name)
+        (staging / 'preview.exr').write_bytes(b'oversized')
+        process.poll.return_value = 0
+        with patch.object(preview, '_UNCLAIMED_LIMIT', 4):
+            jobs.tick()
+        assert not staging.exists() and not destination.exists() and not preview._unclaimed
+        print('PASS both cache formats share a bounded unused read allowance')
         preview._fresh = None
         for action in ('export', 'switch', 'undo', 'replaced'):
             process.reset_mock()
@@ -199,6 +222,32 @@ def check(folder):
             assert not destination.exists() and not Path(work.staging.name).exists()
             assert preview._fresh is preview._worker is preview._failure is None, action
         print('PASS export, A-B-A, undo and replacement while decoding never publish stale data')
+
+        # An explicit zoom can adopt a background request while the subprocess
+        # is still running. Only a failed foreground retry needs a cooldown.
+        process.poll.return_value = None
+        photo.decode_key = catalog.request(photo, 'preview')['key']
+        req = catalog.request(photo, 'preview', preview_limit=0)
+        destination = Path(req['output'])
+        intent = (scene.session_uid, photo.uid, photo.decode_key, 0)
+        assert offer()
+        jobs.tick()
+        work = preview._worker
+        assert work and work.intent == intent
+        preview.request_actual_pixels(photo)
+        assert preview.wants_decode(photo.uid)
+        process.poll.return_value = process.returncode = 1
+        with patch.object(jobs, '_worker_error', return_value='forced read failure'):
+            preview.tick(True)
+            assert preview._worker is None and not Path(work.staging.name).exists()
+            assert not destination.exists() and preview._fresh is None
+            assert preview.wants_decode(photo.uid), preview._failure
+            assert preview._failure is None
+            preview._worker = preview._start_decode(photo.uid, req, preview.time.monotonic())
+            preview.tick(True)
+            assert preview._worker is None and preview._failure[0] == intent
+            assert not preview.wants_decode(photo.uid)
+        print('PASS explicit 1:1 gets a normal retry after optional read failure')
 
 
 with TemporaryDirectory() as tmp:
