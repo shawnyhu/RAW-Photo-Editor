@@ -65,11 +65,12 @@ def bound_limit(photo):
 
 def source_edge(photo):
     image = photo.image
-    if not image or not image.has_data:
+    if not image:
         return 0
     if not bound_limit(photo):
-        return max(image.size)
-    return image.get('photo_editor_source_edge', 0)
+        size = image.size if image.has_data else catalog._preview_header(image)
+        return max(size) if size else 0
+    return image.get('photo_editor_source_edge', 0) if image.has_data else 0
 
 
 def target_limit(current, native, zoom):
@@ -175,16 +176,19 @@ def _modal():
                for window in bpy.context.window_manager.windows for name in _INTERACTIONS)
 
 
-def _visible():
+def _visible(*, recover=False):
     from . import jobs
     lib = catalog.library(bpy.context)
     if not 0 <= lib.active_index < len(lib.photos):
         return None
     photo = lib.photos[lib.active_index]
     scene = photo.scene
-    if (not scene or not photo.image or not photo.image.has_data or photo.status != 'Ready'
-            or scene.get(compositor.PHOTO_TAG) != photo.uid or not source_edge(photo)
+    if (not scene or not photo.image or photo.status != 'Ready' or scene.get(compositor.PHOTO_TAG) != photo.uid
             or jobs.developing(photo.uid) or edited_preview.fitting(scene)):
+        return None
+    if not source_edge(photo):
+        if recover and not jobs.export_running() and catalog.take_preview_recheck(photo.image):
+            jobs.preview_later(photo, immediate=True)
         return None
     return photo
 
@@ -237,6 +241,46 @@ def native_snapshot(scene, detail, token):
                       detail.revision, detail.focus_revision, bool(detail.staged))
 
 
+def _reader_slots(photo, developer):
+    """Only a single unmodified Reader / Developer pair can share this binding."""
+    from . import native_effects
+    reader = native_effects.effect_node(photo.scene.compositor_effects[0])
+    trees = [tree for tree in bpy.data.node_groups if not tree.library and tree.get(compositor.DECODE_TAG) == photo.uid]
+    if (not reader or trees != [reader.node_tree] or developer.node_tree.library
+            or list(compositor.developers_for(photo)) != [developer]):
+        return ()
+    slots = (reader.node_tree.nodes.get('Decoded Image'), developer.node_tree.nodes.get('As Shot RAW'),
+             developer.node_tree.nodes.get('Developed RAW'))
+    if all(n and n.bl_idname == 'CompositorNodeImage' and n.image == photo.image for n in slots):
+        return slots
+    return ()
+
+
+def _bind_unloaded(slots, image):
+    """Point just these three nodes at a verified EXR, without reading it into Blender."""
+    # Blender synchronously decodes a file on CompositorNodeImage.image
+    # assignment. Only remap an ID we just created, never the original,
+    # whose other users can belong to arbitrary scenes or materials.
+    old = tuple(n.image for n in slots)
+    proxy = bpy.data.images.new('.Raw Reader transfer', width=1, height=1, float_buffer=True)
+    try:
+        for node in slots:
+            node.image = proxy
+        if proxy.users != len(slots):
+            raise RuntimeError('Unexpected image user during Reader transfer')
+        proxy.user_remap(image)
+        if not all(n.image == image for n in slots):
+            raise RuntimeError('Incomplete Reader transfer')
+    except Exception:
+        for node, previous in zip(slots, old):
+            if node.image != previous:
+                node.image = previous
+        raise
+    finally:
+        if not proxy.users:
+            bpy.data.images.remove(proxy, do_unlink=False)
+
+
 def publish_native(job, scene, film):
     """Validate the old view, bind the decoded Reader, then sign the actual graph."""
     global _swap
@@ -252,7 +296,7 @@ def publish_native(job, scene, film):
     views = preview_view.capture_views(scene)
     if (len(views) != 1 or views[0].key != pending.view_key or not views[0].detail_visible
             or viewport_tile._controls(scene) != pending.controls
-            or (pending.painted and (views[0].size != tuple(photo.image.size)
+            or (pending.painted and (views[0].size != catalog.preview_size(photo.image)
                                      or views[0].zoom * max(views[0].size) < .95 * max(pending.size)))):
         return None
     stack = viewport_tile._stack(scene)
@@ -272,11 +316,36 @@ def publish_native(job, scene, film):
         return None
     # Changing the Reader invalidates focus. Capture the latest framing,
     # then transfer only the region belonging to this exact native result.
+    slots = ()
+    if pending.painted and not bpy.app.background and sys.platform == 'darwin':
+        slots = _reader_slots(photo, developer)
+    if slots:
+        # The worker consumed this exact EXR and returned a full-size
+        # verified Film frame. Only this publication can opt into lazy I/O.
+        header = (pending.path, pending.files[0], pending.size)
+        reader = dict(reader, _film_reader=header)
+        developed = dict(developed, _film_reader=header)
     image = catalog.load_developer_image(photo, developer, developed)
-    if (tuple(image.size) != pending.size or image.is_dirty or image.packed_file
+    if (catalog.preview_size(image) != pending.size or image.is_dirty or image.packed_file
             or pending.invalidated() or not pending.files_current()):
         return None
-    catalog.apply_image(photo, reader, developments={developer: image})
+    if slots and not image.has_data:
+        original = photo.image
+        try:
+            _bind_unloaded(slots, image)
+            if not pending.files_current():
+                raise RuntimeError('Reader changed during transfer')
+            catalog.apply_image(photo, reader, developments={developer: image})
+        except Exception:
+            if photo.image == original:
+                for slot in slots:
+                    if slot.image != original:
+                        slot.image = original
+            else:
+                jobs.preview_later(photo, immediate=True)
+            raise
+    else:
+        catalog.apply_image(photo, reader, developments={developer: image})
     _swap = (scene.session_uid, photo.decode_key, views)
     film_preview.resolution_changed(scene)
     if not pending.files_current():
@@ -285,7 +354,7 @@ def publish_native(job, scene, film):
     stack = viewport_tile._stack(scene)
     if (not stack or stack[:3] != (film, photo.image, pending.exposure) or photo.image != image
             or Path(bpy.path.abspath(image.filepath, library=image.library)).resolve() != pending.path
-            or photo.decode_key != pending.path.stem or tuple(image.size) != pending.size
+            or photo.decode_key != pending.path.stem or catalog.preview_size(image) != pending.size
             or (scene.render.resolution_x, scene.render.resolution_y) != pending.size
             or tuple(dict(film_node.recipe(film), frame=scene.frame_current_final).items()) != pending.recipe):
         return None
@@ -475,7 +544,7 @@ def offer_original(job, scene, node, photo):
                 or len(scene.compositor_effects) != 6 or film_preview._result_image(node)
                 or not bound_limit(photo) or not (edge := source_edge(photo))):
             return
-        size = tuple(photo.image.size)
+        size = catalog.preview_size(photo.image)
         if min(size) <= 0 or max(size) >= edge:
             return
         pixels = edge * round(edge * min(size) / max(size))
@@ -539,7 +608,7 @@ def _recover_fit(photo, views, edge, now):
     canvas = _idle_canvas
     try:
         wm = bpy.context.window_manager
-        scene, size = photo.scene, tuple(photo.image.size)
+        scene, size = photo.scene, catalog.preview_size(photo.image)
         if (sys.platform != 'darwin' or not canvas.space_blocked or canvas.disk_attempted
                 or len(wm.windows) != 1 or wm.blender_raw_keep_focus or wm.windows[0].scene != scene
                 or len(views) != 1 or not views[0].detail_visible or views[0].size != size
@@ -600,7 +669,7 @@ def _update(now, can_start):
             viewport_tile.during_composite()
             return viewport_tile.next_poll(.05)
         return .12
-    photo = _visible()
+    photo = _visible(recover=True)
     if not photo:
         viewport_tile.clear()
         _intent = None
@@ -652,7 +721,7 @@ def _update(now, can_start):
         _intent = None
         return .15
     zoom = max(view.zoom for view in views)
-    image_edge = max(photo.image.size)
+    image_edge = max(catalog.preview_size(photo.image))
     native = source_edge(photo)
     limit, automatic = _idle_canvas.choose(photo, views, native, target_limit(image_edge, native, zoom),
                                           now, film_preview.busy(), film_preview.interacting())
@@ -744,7 +813,7 @@ def _toggle_actual_pixels(context, *, focus=None):
     if not photo or photo.scene != context.scene or _modal():
         return False
     output_edge = max(context.scene.render.resolution_x, context.scene.render.resolution_y)
-    actual = round(output_edge * source_edge(photo) / max(photo.image.size))
+    actual = round(output_edge * source_edge(photo) / max(catalog.preview_size(photo.image)))
     if not preview_view.toggle_actual_pixels(context, actual, focus=focus):
         return False
     request_actual_pixels(photo)
@@ -842,10 +911,10 @@ def _draw_header(self, context):
         lib = catalog.library(context)
         if 0 <= lib.active_index < len(lib.photos):
             photo = lib.photos[lib.active_index]
-            if photo.scene == scene and space.image.has_data and source_edge(photo):
+            if photo.scene == scene and space.image.has_data and (native := source_edge(photo)):
                 row.enabled = True
                 output = max(scene.render.resolution_x, scene.render.resolution_y)
-                actual = round(output * source_edge(photo) / max(1, *photo.image.size))
+                actual = round(output * native / max(1, *photo.image.size)) if bound_limit(photo) else output
                 size = preview_view.viewer_size(scene, context.area)
                 inspecting = preview_view.at_actual_pixels(space.zoom_percentage * max(size) / 100., actual)
         row.operator(BR_OT_actual_pixels.bl_idname, text='Fit' if inspecting else '1:1',

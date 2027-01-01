@@ -51,7 +51,7 @@ def check(directory):
             patches.enter_context(patch.multiple(module, **fields))
 
         replace(engine, bpy=ui, sys=Item(platform='darwin'), _worker=None, _swap=None, _intent=None,
-                _failure=None, _fresh=None, _unclaimed={}, _idle_canvas=canvas, _visible=lambda: photo)
+                _failure=None, _fresh=None, _unclaimed={}, _idle_canvas=canvas, _visible=lambda *, recover=False: photo)
         replace(engine.preview_view, capture_views=lambda _: views)
         replace(engine.focus_cache, follow=Mock())
         replace(resolution, bpy=ui, disk_usage=disk)

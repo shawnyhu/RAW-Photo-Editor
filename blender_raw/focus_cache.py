@@ -155,7 +155,7 @@ def follow(photo, views, now, token):
     try:
         if (not _bounds(view) or scene.as_pointer() != token[0] or photo.uid != token[1]
                 or photo.decode_key != token[3] or photo.packed or edited_preview.fitting(scene)
-                or view.size != tuple(photo.image.size) or edited_preview._signature(scene) != token
+                or view.size != catalog.preview_size(photo.image) or edited_preview._signature(scene) != token
                 or catalog.request(photo, 'preview')['key'] != photo.decode_key):
             return
         viewer = next((i for i in bpy.data.images if i.session_uid == view.key[-1]), None)
@@ -331,7 +331,7 @@ def reuse_thumbnail(scene, photo, token, viewer, painted):
 
 def remember(scene, photo, stack, source, viewer):
     """Keep a Fit preview or a pinned crop from the validated linear frame."""
-    from . import adaptive_preview, edited_preview
+    from . import adaptive_preview, catalog, edited_preview
     manager = bpy.context.window_manager
     uid = scene.session_uid
     try:
@@ -339,7 +339,7 @@ def remember(scene, photo, stack, source, viewer):
                 or not photo or not photo.image or (source is None and not manager.blender_raw_keep_focus)):
             return
         size = source.shape[1::-1] if source is not None else preview_view.completed_size(scene, viewer)
-        if photo.image.size[:] != size:
+        if catalog.preview_size(photo.image) != size:
             return
         if not manager.blender_raw_keep_focus:
             _remember_fit(scene, photo, stack, source, viewer)

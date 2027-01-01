@@ -12,7 +12,7 @@ import gpu
 from gpu_extras.presets import draw_texture_2d
 import numpy as np
 
-from . import (compositor, crop_node, film_bake, film_display, film_node, film_session,
+from . import (catalog, compositor, crop_node, film_bake, film_display, film_node, film_session,
                film_timing, film_tile, levels_node, native_effects, native_preview, preview_guard, preview_view,
                retouch_node, scene_pipeline, viewer_background)
 
@@ -75,7 +75,7 @@ def direct_input(scene, node):
         if stack and stack[0] == node:
             _, image, exposure, _ = stack
             path = Path(bpy.path.abspath(image.filepath, library=image.library))
-            if path.is_file() and tuple(image.size) == (scene.render.resolution_x, scene.render.resolution_y):
+            if path.is_file() and catalog.preview_size(image) == (scene.render.resolution_x, scene.render.resolution_y):
                 return path, exposure
     except (KeyError, ValueError, RuntimeError, OSError, AttributeError):
         pass  # A hand-edited graph still belongs to the native compositor.
@@ -475,7 +475,6 @@ def stage(photo, views, requests):
 
 def full_source(photo, views, requests):
     """Verify a single camera calibration and source/EXR file identities."""
-    from . import catalog
     (_, reader), (developer, developed) = requests
     # Use the exact full decode. The LibRaw Reader and default Developer
     # share its WB and calibration. Apple RAW, custom profiles, LUTs and
@@ -613,7 +612,7 @@ def _request(scene, views, early=None):
             or last.packed_file or film_preview.busy()):
         return
     path = bpy.path.abspath(image.filepath, library=image.library)
-    size = tuple(image.size)
+    size = bound_size = catalog.preview_size(image)
     if early:
         if image.session_uid != early[2][0]:
             return
@@ -623,7 +622,7 @@ def _request(scene, views, early=None):
         return
     scale = view.zoom * max(view.size) / max(size)
     if (scale <= 0. or max(view.size) >= max(size) or view.size != tuple(last.size)
-            or tuple(image.size) != (scene.render.resolution_x, scene.render.resolution_y)):
+            or bound_size != (scene.render.resolution_x, scene.render.resolution_y)):
         return
     key = film_preview._key(film)
     recipe = dict(film_node.recipe(film), frame=scene.frame_current_final)
@@ -728,7 +727,7 @@ def _current(scene, detail=None):
         return False
     return (not missing and last and exposure == detail.inputs['exposure'] and film_preview._key(film) == detail.key
             and (signature, levels, last.session_uid) == detail.signature
-            and tuple(image.size) == (detail.view.size if origin else detail.size))
+            and catalog.preview_size(image) == (detail.view.size if origin else detail.size))
 
 
 def _offer_region(detail, job, box):
@@ -795,6 +794,8 @@ def commit_deferred(job, scene, signature):
         # handoff. Until this point it can still use the serial pan slot.
         detail.region_folder = job.done.parent
     detail.prebind = ()
+    # Film can observe the return to 1:1 before the next viewport poll.
+    detail.fit_until = 0.
     detail.signature = (signature, *detail.signature[1:])
     detail.controls = _controls(scene)
     detail.focus_revision = preview_guard.focus_revision
@@ -877,6 +878,48 @@ def _zoom_during_scan(scene, views, now):
     detail.started, detail.due, detail.view, detail.span = now, 0., view, span
 
 
+def _pause_at_fit(scene, detail, job, now):
+    """Start one bounded wait for the same painted crop, whichever timer sees Fit first."""
+    pending = getattr(job, 'deferred', None)
+    if (not detail.prebind or not pending or not pending.painted or pending.token is not detail.prebind
+            or job.owner_scene != scene.session_uid or job.key != detail.key or job.signature != detail.signature[0]
+            or pending.invalidated() or (detail.fit_until and now >= detail.fit_until)
+            or not _matches_controls(scene, detail) or not _current(scene, detail)):
+        return False
+    if not detail.fit_until:
+        detail.fit_until = now + 1.5
+        detail.unconfirmed = True
+        detail.geometry = detail.demand = ()
+    return True
+
+
+def hold_completed_fit(job, scene):
+    """Allow a quick return to a completed scan without publishing it at Fit."""
+    from . import jobs
+    detail = _detail
+    try:
+        pending = job.deferred
+        if (not detail or not pending or not pending.painted or pending.token is not detail.prebind
+                or detail.invalidated() or jobs.export_running() or len(bpy.context.window_manager.windows) != 1):
+            return False
+        now = time.monotonic()
+        if now - detail.started > 300 or (detail.fit_until and now >= detail.fit_until):
+            clear()
+            return False
+        views = preview_view.capture_views(scene)
+        if len(views) != 1:
+            return False
+        view = views[0]
+        if (view.key != detail.view.key or not view.detail_visible or view.size != detail.view.size
+                or not 0. < view.zoom * max(view.size) < .95 * max(detail.size)
+                or view.zoom * view.image_width > view.width * 1.01
+                or view.zoom * view.image_height > view.height * 1.01):
+            return False
+        return _pause_at_fit(scene, detail, job, now)
+    except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return False  # The normal publication checks will reject a closed or edited view.
+
+
 def poll(scene, views):
     detail = _detail
     try:
@@ -896,17 +939,8 @@ def poll(scene, views):
             # A quick Z round trip can still use the exact scan in flight.
             # Hide the crop and forget the pan. Never promote it while at Fit.
             from . import film_preview
-            pending = getattr(film_preview._job, 'deferred', None)
-            if (not detail.prebind or not pending or not pending.painted
-                    or pending.token is not detail.prebind or len(views) != 1
-                    or pending.invalidated() or (detail.fit_until and now >= detail.fit_until)
-                    or not _matches_controls(scene, detail) or not _current(scene, detail)):
+            if len(views) != 1 or not _pause_at_fit(scene, detail, film_preview._job, now):
                 clear()
-                return
-            if not detail.fit_until:
-                detail.fit_until = now + 1.5
-                detail.unconfirmed = True
-                detail.geometry = detail.demand = ()
             return
         if detail.fit_until:
             if now >= detail.fit_until or not _matches_controls(scene, detail):

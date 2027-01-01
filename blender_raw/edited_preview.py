@@ -71,7 +71,7 @@ def defer_cached_fit(context, photo):
     window = context.window
     if (bpy.app.background or not window or len(context.window_manager.windows) != 1
             or context.window_manager.blender_raw_keep_focus or not window.workspace.get('blender_raw_workspace')
-            or not photo.image or not photo.image.has_data or photo.status != 'Ready' or photo.packed):
+            or not photo.image or not catalog.preview_ready(photo.image) or photo.status != 'Ready' or photo.packed):
         return False
     # The gallery activates on mouse release, just before its modal operator exits.
     modal = window.modal_operators

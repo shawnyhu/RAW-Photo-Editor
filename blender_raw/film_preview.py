@@ -1323,6 +1323,13 @@ def _poll_job(job, active, now):
         from . import adaptive_preview
         if adaptive_preview._modal():
             return job
+        # A completed large scan can wait through the same brief Fit
+        # interval as an in-flight one. Never hold up a competing request.
+        if (job.key in active and not _pending and not _mask_job and not jobs.export_running()
+                and job.signature == _seen.get(job.key) and job.process.poll() is None):
+            from . import viewport_tile
+            if viewport_tile.hold_completed_fit(job, active[job.key][0]):
+                return job
     try:
         # Python may start but fail to import its native dependencies. Fall
         # back to Blender for this and future scans, including a first launch.

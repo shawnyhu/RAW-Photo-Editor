@@ -80,7 +80,8 @@ class IdleCanvas:
     def choose(self, photo, views, native, requested, now, busy, interacting):
         """Return a target tier and whether it came from automatic refinement."""
         self.space_blocked = False
-        current = max(photo.image.size)
+        size = catalog.preview_size(photo.image)
+        current = max(size)
         if (bpy.app.background or not native or requested == 0 or
                 (requested and requested > current)):
             self.frame = None
@@ -117,7 +118,7 @@ class IdleCanvas:
             self.after = now if joined else now + (.12 if busy else _DWELL)
         if now < self.after or (busy and prepared):
             return requested, False
-        if not _enough_space(photo.image.size, native):
+        if not _enough_space(size, native):
             # One opportunity per actual check, never on a debounce tick.
             self.space_blocked = not busy
             self.after = now + _RETRY

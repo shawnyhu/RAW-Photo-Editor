@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.31 — 2027-01-01
+
+- On compatible Mac JPEG previews over 24 MP and up to 33 MP, Blender can use the verified Reader dimensions while displaying the completed Film scan. This avoids loading a second full image on the UI thread just to size the canvas. Pixel edits and exports still use the full source.
+- A quick return to 1:1 can also reuse a scan that finishes during the brief pause at Fit. A new edit, photo, export or competing render takes priority.
+
 ## 1.5.1-beta.30 — 2027-01-01
 
 - Returning to 1:1 within a brief pause at Fit can keep the same large JPEG scan on a Mac. A different photo, a changed source or a new grade discards the previous detail.

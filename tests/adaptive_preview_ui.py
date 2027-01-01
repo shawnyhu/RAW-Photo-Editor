@@ -309,6 +309,13 @@ def chart(path, blue, *, pin=pinned_paint, period=4):
         assert output.write_image(rgb)
 
 
+def reader_size(image):
+    """Read the verified dimensions without making Blender decode a deferred Reader."""
+    if hasattr(catalog, 'preview_size'):
+        return tuple(catalog.preview_size(image))
+    return tuple(image.size)
+
+
 def check_raw(photo, stage):
     from bl_ext.user_default.raw_photo_editor import adaptive_preview, raw_backend
     developer = native_effects.effect_node(photo.scene.compositor_effects[1])
@@ -321,7 +328,7 @@ def check_raw(photo, stage):
     profile, _, edge = raw_backend.decode_metadata(req['output'], include_source_edge=True)
     assert profile == 'Embedded DNG calibration', profile
     assert not limit or edge == WIDTH
-    print('PREVIEW_RAW', stage, (WIDTH, HEIGHT), tuple(photo.image.size), profile, flush=True)
+    print('PREVIEW_RAW', stage, (WIDTH, HEIGHT), reader_size(photo.image), profile, flush=True)
 
 
 def workflow(photo):
@@ -502,6 +509,8 @@ def observe_look(look, region, photo, viewer, size):
             if passive_six:
                 if native_large and stage == 'native':
                     look['native_draw'] = passive_draw[0]
+                    if large_guard:
+                        look['reader_draw'] = passive_draw[4:]
                 print('PERF_PASSIVE_DRAW', stage, f'elapsed={passive_draw[0]-look["start"]:.6f}', flush=True)
     return rgba
 
@@ -538,7 +547,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
             stable = None
             continue
         viewer = area.spaces.active.image
-        size = tuple(photo.image.size) if photo.image else None
+        size = reader_size(photo.image) if photo.image else None
         if passive_six:
             matched = matching_draw(photo, viewer, region, start)
             displayed = 'drawn' if matched else None
@@ -1031,11 +1040,11 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
         job = film_preview._job
         deferred = deferred_native(job, red, key) and not job.done.exists()
         if (reader_zoom or reader_switch) and (deferred or (
-                red.image and red.image.has_data and tuple(red.image.size) == (WIDTH, HEIGHT))):
+                red.image and red.image.has_data and reader_size(red.image) == (WIDTH, HEIGHT))):
             print('PERF_READER_ZOOM', f'elapsed={monotonic()-look["start"]:.5f}',
                   f'busy={preview_guard.busy()}', f'running={bool(job and not job.done.exists())}', flush=True)
             break
-        if (job and job.key == key and not job.draft and (deferred or tuple(red.image.size) == (WIDTH, HEIGHT))
+        if (job and job.key == key and not job.draft and (deferred or reader_size(red.image) == (WIDTH, HEIGHT))
                 and not job.done.exists() and (not zoom_in_flight or not preview_guard.busy())):
             break
         assert monotonic() < deadline, ('No native scan in flight', film.status)
@@ -1229,7 +1238,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
             # No yield between checking the settled Fit and reading both buffers.
             # A pending native upgrade must never substitute another image here.
             viewer = area.spaces.active.image
-            size = tuple(blue.image.size)
+            size = reader_size(blue.image)
             scan = film_preview._result_image(native_effects.effect_node(blue.scene.compositor_effects[4]))
             assert not preview_guard.busy() and max(size) < WIDTH and scan.session_uid == bound_image
             assert look['fit_identity'] == (size, edited_preview._signature(blue.scene), scan.session_uid, viewer.session_uid)
@@ -1250,7 +1259,7 @@ def change_look(photo, area, region, look):
     while True:
         yield
         old = film_preview._job
-        if (old and old.key == key and not old.draft and (tuple(photo.image.size) == (WIDTH, HEIGHT)
+        if (old and old.key == key and not old.draft and (reader_size(photo.image) == (WIDTH, HEIGHT)
                 or (deferred_native(old, photo, key) and not old.done.exists()))
                 and not preview_guard.busy()):
             break
@@ -1495,6 +1504,7 @@ def check_automatic(window, area, region, red, blue, select):
     cold_starts, region_draws, finished_scans = [], [], []
     changes, stale_draws = [], []
     large_binds, large_scans = [], []
+    reader_states = {}
 
     def trace_worker_pipelines(patches):
         # Distinguish the time spent binding a Reader from the time until
@@ -1509,6 +1519,8 @@ def check_automatic(window, area, region, red, blue, select):
             if photo.uid in native and req['key'] == native[photo.uid]:
                 if native_large and photo.uid == red.uid:
                     large_binds.append((start, end))
+                    if large_guard:
+                        reader_states['bound'] = int(photo.image.has_data)
                 print('PERF_BIND', look['label'], f'start={start-look["start"]:.6f}',
                       f'end={end-look["start"]:.6f}', flush=True)
             return result
@@ -1668,6 +1680,8 @@ def check_automatic(window, area, region, red, blue, select):
                                                 deferred=int(pending is not None)))
                 elif name == '_finish' and large_scans and large_scans[-1]['job'] == id(args[0]):
                     large_scans[-1]['finished'] = finished
+                    if large_guard and red.decode_key == native[red.uid]:
+                        reader_states['film'] = int(red.image.has_data)
                 if 'blue_key' in look:
                     # The superseded scan can finish after the keypress.
                     if film_preview._key(args[node_index]) != look['blue_key']:
@@ -1740,7 +1754,7 @@ def check_automatic(window, area, region, red, blue, select):
         deadline = monotonic() + 2.6
         while monotonic() < deadline:
             assert photo.decode_key == native[photo.uid] and not engine.bound_limit(photo)
-            assert tuple(photo.image.size) == (WIDTH, HEIGHT)
+            assert reader_size(photo.image) == (WIDTH, HEIGHT)
             if not passive_six:
                 assert tuple(space.image.size) == (WIDTH, HEIGHT)
             assert window.scene == photo.scene and not jobs.developing(photo.uid)
@@ -1754,7 +1768,7 @@ def check_automatic(window, area, region, red, blue, select):
             assert not bpy.context.window_manager.blender_raw_keep_focus
             look.update(label='first', start=monotonic())
             if trace_gaps:
-                trace_preview(patches, area, region)
+                trace_preview(patches, area, region, red, native[red.uid], reader_states)
             trace_worker_pipelines(patches)
             if serial_reader:
                 print('PERF_SERIAL_READER', flush=True)
@@ -1888,7 +1902,7 @@ def check_automatic(window, area, region, red, blue, select):
             patches.enter_context(patch.object(viewport_tile, 'draw_texture_2d', record_zoom_tile))
             print('PERF_LARGE_REQUEST', f'available={focus_memory.available()}',
                   f'free={disk_usage(catalog.cache_dir()).free}',
-                  f'idle_space={int(viewer_resolution._enough_space(red.image.size, WIDTH))}',
+                  f'idle_space={int(viewer_resolution._enough_space(reader_size(red.image), WIDTH))}',
                   f'elapsed={monotonic()-start:.6f}', flush=True)
             with bpy.context.temp_override(window=window, area=area, region=region):
                 assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
@@ -1921,6 +1935,12 @@ def check_automatic(window, area, region, red, blue, select):
                 global returned_frame
                 assert current_token(red) and ready(red, (WIDTH, HEIGHT))
                 assert space.image.type == 'COMPOSITING' and matching_draw(red, space.image, region, start)
+                if large_guard:
+                    assert red.decode_key == native[red.uid]
+                    reader_states['pre'], reader_states['post'] = look['reader_draw']
+                    reader_states['after'] = int(red.image.has_data)
+                    fields = ('cached', 'bound', 'film', 'pre', 'post', 'after')
+                    print('PERF_LARGE_READER', *(f'{k}={reader_states.get(k, -1)}' for k in fields), flush=True)
                 returned_frame = red, space.image
                 print('PASS six-card Fit to native readiness without pixel readback', flush=True)
                 return
@@ -2043,7 +2063,7 @@ def check(folder):
         from bl_ext.user_default.raw_photo_editor import viewer_resolution
         with patch.object(viewer_resolution, '_enough_space', return_value=False):
             initial = yield from wait_frame(area, region, red, 'first fit', select(red))
-        assert max(red.image.size) < WIDTH
+        assert max(reader_size(red.image)) < WIDTH
         print('PASS diagnostic Fit held until explicit zoom', flush=True)
     else:
         initial = yield from wait_frame(area, region, red, 'first fit', select(red))
@@ -2226,7 +2246,7 @@ def check(folder):
         switched = yield from wait_frame(area, region, blue, 'switch before full EXR arrives', select(blue))
         check_fit(switched, region)
         assert not adaptive_preview.running()
-        assert red.decode_key == fitted_key and max(red.image.size) < WIDTH
+        assert red.decode_key == fitted_key and max(reader_size(red.image)) < WIDTH
         assert blue.decode_key != red.decode_key
         switched = yield from wait_frame(area, region, red, 'return after stale decode', select(red))
         check_fit(switched, region)
@@ -2285,7 +2305,7 @@ def check(folder):
         assert not any(film_preview._DRAFT in image for image in bpy.data.images)
         assert viewport_tile.direct_input(red.scene, native_effects.effect_node(red.scene.compositor_effects[4]))
 
-    assert tuple(red.image.size) == (WIDTH, HEIGHT)
+    assert reader_size(red.image) == (WIDTH, HEIGHT)
     if raw_dng:
         check_raw(red, 'full')
     assert abs(after[2] - WIDTH) < 2 and np.max(abs(after[:2] - .5)) > .01, after
@@ -2379,7 +2399,7 @@ def trace_call(name, callback):
     return wrapped
 
 
-def trace_preview(patches, area, region):
+def trace_preview(patches, area, region, photo, reader_key, reader_states):
     from unittest.mock import patch
     from bl_ext.user_default.raw_photo_editor import adaptive_preview, focus_cache
     for owner, names in (
@@ -2413,8 +2433,19 @@ def trace_preview(patches, area, region):
             begin = monotonic()
             image = cached_image(*params, **options)
             end = monotonic()
-            if image is not None and tuple(image.size) == (WIDTH, HEIGHT):
-                print('PERF_LARGE_LOAD', options.get('role', 'photo'), f'ms={(end-begin)*1000:.4f}',
+            if image is None:
+                return image
+            role = options.get('role', 'photo')
+            if large_guard and role == 'photo':
+                # Even asking for Image.size here would force the native EXR
+                # into memory during the first cache lookup.
+                full = image.get('photo_editor_decode_cache') == reader_key
+                if full:
+                    reader_states.setdefault('cached', int(image.has_data))
+            else:
+                full = tuple(image.size) == (WIDTH, HEIGHT)
+            if full:
+                print('PERF_LARGE_LOAD', role, f'ms={(end-begin)*1000:.4f}',
                       f'pixel_ms={load_times.get("pixel", 0.):.4f}',
                       f'metadata_ms={load_times.get("metadata", 0.):.4f}', flush=True)
             return image
@@ -2454,6 +2485,10 @@ def trace_preview(patches, area, region):
     # Measure only the selected Image Editor. Separate the draw engine
     # interval from later overlays. No device flush or framebuffer access.
     boundaries = {}
+
+    def reader_resident():
+        return int(photo.image.has_data) if photo.decode_key == reader_key and photo.image else -1
+
     if trace_boundaries:
         from bl_ext.user_default.raw_photo_editor import viewport_tile
         for owner, name in ((viewport_tile, '_matches_controls'), (viewport_tile, 'draw_texture_2d'),
@@ -2467,6 +2502,8 @@ def trace_preview(patches, area, region):
             if stage == 'PRE_VIEW':
                 boundaries.clear()
                 boundaries['start'] = now
+                if large_guard:
+                    boundaries['reader'] = reader_resident()
             elif 'start' in boundaries:
                 boundaries['post'] = now
 
@@ -2478,6 +2515,7 @@ def trace_preview(patches, area, region):
         global passive_draw
         now = monotonic()
         trace_draws.append(now)
+        reader_pre = boundaries.get('reader', -1)
         if trace_boundaries and bpy.context.area == area and bpy.context.region == region:
             if 'post' in boundaries:
                 trace_spans.append((boundaries['start'], boundaries['post'], 'pre_to_post_view'))
@@ -2489,6 +2527,10 @@ def trace_preview(patches, area, region):
             passive_draw = None
             if viewer and token and token[0] == bpy.context.scene.as_pointer():
                 passive_draw = now, token, viewer.session_uid, view(region)
+                if large_guard:
+                    # Keep these samples with the very draw accepted by
+                    # matching_draw(), even if another paint occurs later.
+                    passive_draw += (reader_pre, reader_resident())
     if hasattr(focus_cache, 'reuse_thumbnail'):
         reuse = focus_cache.reuse_thumbnail
 

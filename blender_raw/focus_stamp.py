@@ -22,8 +22,8 @@ def _image(image, size, *, allow_unloaded=False):
             or image.source != 'FILE' or image.type != 'IMAGE' or image.use_multiview
             or image.alpha_mode != 'PREMUL' or image.colorspace_settings.name != 'Linear Rec.709'):
         raise ValueError("Untracked preview image")
-    if image.has_data:
-        if tuple(image.size) != size:
+    if catalog.preview_ready(image):
+        if catalog.preview_size(image) != size:
             raise ValueError("Unexpected preview dimensions")
     elif not allow_unloaded:
         raise ValueError("Preview pixels unavailable")

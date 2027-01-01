@@ -236,7 +236,7 @@ def _source_canvas(photo):
 
 
 def capture_focus(context, photo):
-    from . import adaptive_preview, gallery
+    from . import adaptive_preview, catalog, gallery
     space = context.space_data
     native = adaptive_preview.source_edge(photo)
     if not native or not space.image or not space.image.has_data:
@@ -244,12 +244,13 @@ def capture_focus(context, photo):
     view = _snapshot(context.window, context.area, context.region)
     if min(view.size) <= 0 or not at_actual_pixels(view.zoom * max(view.size), native) or not _source_canvas(photo):
         return
-    if view.size != tuple(photo.image.size):
+    reader_size = catalog.preview_size(photo.image)
+    if view.size != reader_size:
         # A full Reader can arrive before Film finishes replacing the proxy.
         # Only that exact outgoing canvas is safe to inspect during a swap.
         swap = adaptive_preview._swap
         if (not swap or swap[:2] != (photo.scene.session_uid, photo.decode_key)
-                or not _same_aspect(view.size, photo.image.size)
+                or not _same_aspect(view.size, reader_size)
                 or not any(v.key == view.key and v.size == view.size for v in swap[2])):
             return
     left, right = gallery.visible_horizontal_span(context)
@@ -273,13 +274,13 @@ def _focus_offset(context, point, center, size, zoom):
 
 def restore_focus(context, photo, focus):
     """Keep an aligned view intact, or establish a known origin before panning."""
-    from . import adaptive_preview, viewer_background
+    from . import adaptive_preview, catalog, viewer_background
     space = context.space_data
     if (not focus.matches(context) or not viewer_background.is_viewer(context) or space.show_repeat
             or photo != adaptive_preview._visible() or not bpy.ops.image.view_pan.poll()):
         return False
     size = viewer_size(context.scene, context.area, context.region)
-    if size != tuple(photo.image.size) or not _same_aspect(focus.size, size) or not _source_canvas(photo):
+    if size != catalog.preview_size(photo.image) or not _same_aspect(focus.size, size) or not _source_canvas(photo):
         return False
     zoom = adaptive_preview.source_edge(photo) / max(size)
     if not zoom:

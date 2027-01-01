@@ -192,9 +192,62 @@ def pressure_real(folder):
     print('PASS second-window protection and exact EXR reload after pressure eviction')
 
 
+def deferred_reader(folder):
+    """Test the real compositor assignment, ID isolation, reload and invalidation."""
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview, viewport_tile
+
+    path = (folder / ('a' * 64 + '.exr')).resolve()
+    pixels = np.linspace(-.1, 2.5, 23 * 41 * 3, dtype=np.float32).reshape(23, 41, 3)
+    assert oiio.ImageBuf(pixels).write(str(path), oiio.FLOAT)
+    tree = bpy.data.node_groups.new('Reader transfer', 'CompositorNodeTree')
+    old = bpy.data.images.new('Independent proxy', width=2, height=1, float_buffer=True)
+    slots = [tree.nodes.new('CompositorNodeImage') for _ in range(4)]
+    for slot in slots:
+        slot.image = old
+    images = [old]
+    try:
+        with (patch.object(catalog, '_recent_images', []), patch.object(catalog, '_preview_headers', {}),
+              patch.object(catalog, '_preview_rechecks', set())):
+            req = dict(key=path.stem, output=str(path), _film_reader=(path, viewport_tile._file_id(path), (41, 23)))
+            image = catalog._cached_image(req)
+            images.append(image)
+            assert catalog.preview_ready(image) and catalog.preview_size(image) == (41, 23)
+            assert not image.has_data
+            before = len(bpy.data.images)
+            adaptive_preview._bind_unloaded(slots[:3], image)
+            assert len(bpy.data.images) == before and slots[-1].image == old
+            assert all(slot.image == image for slot in slots[:3])
+            assert image == catalog._cached_image(req) and not image.has_data
+            assert catalog.preview_size(image) == (41, 23) and not image.has_data
+            # Later explicit demand must still give full precision on all three channels.
+            assert catalog._cached_image(dict(key=path.stem, output=str(path))) == image
+            assert image.has_data and tuple(image.size) == (41, 23)
+            data = np.empty((23, 41, 4), dtype=np.float32)
+            image.pixels.foreach_get(data.ravel())
+            # Blender indexes rows from the bottom, OIIO from the top.
+            assert np.array_equal(data[::-1, :, :3], pixels) and (data[:, :, 3] == 1.).all()
+            assert catalog.preview_size(image) == (41, 23) and not catalog._preview_headers
+            image.buffers_free()
+            assert catalog._cached_image(req) == image and image.has_data  # Ordinary ID reuse.
+            image.buffers_free()
+            catalog._preview_headers[image.session_uid] = req['_film_reader']
+            other = folder / 'replacement.exr'
+            assert oiio.ImageBuf(pixels[:12].copy()).write(str(other), oiio.FLOAT)
+            other.replace(path)
+            assert not catalog.preview_ready(image) and not catalog._preview_headers
+            assert catalog.take_preview_recheck(image) and not catalog.take_preview_recheck(image)
+            assert catalog.preview_size(image) == (41, 12)
+    finally:
+        bpy.data.node_groups.remove(tree)
+        for image in images:
+            bpy.data.images.remove(image)
+    print('PASS deferred Reader transfer, isolation, exact pixel demand and file replacement')
+
+
 with TemporaryDirectory() as tmp:
     real_images(Path(tmp))
     pressure_guards(Path(tmp))
     pressure_real(Path(tmp))
+    deferred_reader(Path(tmp))
 limits()
 guards()

@@ -441,11 +441,74 @@ def painted_handoff(s, case, job, warm, submit, bind_reader):
     return detail
 
 
+def completed_fit(s, case, detail, job, views, fit, bind_reader):
+    """A completed result can reach the Film timer before the first Fit poll."""
+    scene = s.photo.scene
+    scene.animation_data = None
+    active = {job.key: (scene, s.film, ())}
+    pending = job.deferred
+    job.done.write_text(json.dumps({'size': pending.size}), encoding='utf-8')
+    views.return_value = (fit,)
+    detail.started = 100.
+    detail.demand = ((.6, .3), (48, 32))
+
+    def finish(done, node):
+        assert done is job and node is s.film
+        scan = ID(size=pending.size, session_uid=5, filepath=str(s.full), library=None,
+                  packed_file=None, is_dirty=False)
+        scan[catalog._CACHE_KEY] = 'new-scan'
+        film_preview._result_image.return_value = scan
+        return scan
+
+    with (patch.object(tile.time, 'monotonic', return_value=101.) as clock,
+          patch.object(film_preview, '_session', Obj(last=100.)),
+          patch.object(film_preview, '_verified_result') as proof,
+          patch.object(film_preview, '_finish', side_effect=finish) as publish,
+          patch.object(film_preview, '_remember')):
+        assert not detail.fit_until
+        assert film_preview._poll_job(job, active, clock()) is job
+        assert detail.fit_until == 102.5 and detail.unconfirmed and not detail.demand
+        clock.return_value = 102.25
+        tile.poll(scene, views.return_value)
+        assert film_preview._poll_job(job, active, clock()) is job
+        assert detail.fit_until == 102.5 and not pending.invalidated()
+        job.snapshot_dir.cleanup.assert_not_called()
+        proof.assert_not_called()
+        bind_reader.assert_not_called()
+        if case == 'completed_return':
+            views.return_value = (replace(s.view, center=(.65, .35)),)
+        elif case == 'completed_expire':
+            clock.return_value = detail.fit_until
+        elif case == 'completed_controls':
+            tile._controls.return_value = ('changed',)
+        elif case == 'completed_competing':
+            film_preview._pending[('other',)] = clock()
+        assert film_preview._poll_job(job, active, clock()) is None
+        job.snapshot_dir.cleanup.assert_called_once()
+        if case == 'completed_return':
+            proof.assert_called_once_with(job)
+            bind_reader.assert_called_once()
+            publish.assert_called_once_with(job, s.film)
+            job.scan.finished.assert_called_once()
+            assert job.deferred is None and job.signature == ('full', True)
+            assert adaptive._swap == (scene.session_uid, 'full', views.return_value)
+            assert tile._detail is detail and detail.region_bound and not detail.unconfirmed
+            # The first viewport tick after publication can arrive past the former deadline.
+            clock.return_value = 103.
+            tile.poll(scene, views.return_value)
+            assert tile._detail is detail and not detail.fit_until and not detail.invalidated()
+        else:
+            bind_reader.assert_not_called()
+            publish.assert_not_called()
+            assert not tile.active() and s.photo.decode_key == 'fit' and not adaptive._swap
+
+
 def publish_native(folder, *, painted=False):
     """A completed scan belongs to one selection, decode and set of Film inputs."""
     cases = ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged')
     if painted:
         cases += ('stale_source', 'stale_full', 'invalidated', 'cold', 'cancel', 'zoom_out', 'zoom_return', 'zoom_edit', 'zoom_expire')
+        cases += ('completed_return', 'completed_expire', 'completed_controls', 'completed_competing')
     for case in cases:
         with fixture(folder) as s:
             photo, scene = s.photo, s.photo.scene
@@ -462,7 +525,10 @@ def publish_native(folder, *, painted=False):
             fit = replace(s.view, zoom=.25)
             intent = (scene.session_uid, photo.uid, photo.decode_key, 0)
             key = film_preview._key(s.film)
-            job = Obj(owner_scene=scene.session_uid, key=key, signature=('fit', True), done=folder / 'ready.json')
+            job = film_preview.PreviewJob(key, Mock(), None, Obj(name=folder, cleanup=Mock()),
+                                          owner_scene=scene.session_uid, signature=('fit', True),
+                                          interactive=True, scan=Mock())
+            job.process.poll.return_value = None
             ui = Obj(context=Obj(window_manager=Obj(windows=[Obj(scene=scene)])),
                      app=Obj(background=True), path=adaptive.bpy.path)
 
@@ -483,6 +549,7 @@ def publish_native(folder, *, painted=False):
                     replace_file(s.source)
 
             with (patch.multiple(adaptive, bpy=ui, _intent=intent, _swap=None, _selection=1),
+                  patch.object(tile, 'bpy', ui),
                   patch.object(adaptive, '_visible', return_value=photo),
                   patch.object(adaptive, '_modal', return_value=False),
                   patch.object(preview_view, 'capture_views', return_value=(fit,)) as views,
@@ -501,6 +568,10 @@ def publish_native(folder, *, painted=False):
                     views.return_value = (s.view,)
                     detail = painted_handoff(s, case, job, warm, submit, bind_reader)
                     if not detail:
+                        continue
+                    if case.startswith('completed_'):
+                        completed_fit(s, case, detail, job, views, fit, bind_reader)
+                        submit.assert_called_once()
                         continue
                 else:
                     assert tile.stage(photo, (fit,), s.requests) and film_preview._job is job
@@ -552,6 +623,7 @@ def publish_native(folder, *, painted=False):
                         assert photo.decode_key == 'fit' and adaptive._swap is None
     if painted:
         print('PASS painted deferred zoom, rejection, Fit return, cancellation, fallback and texture transfer')
+        print('PASS completed Film hold at Fit, fixed deadline, edited controls, competing work and 1:1 publication')
     else:
         print('PASS deferred native Fit, A-B-A, file replacement, exposure, Film recipe and live framing')
 

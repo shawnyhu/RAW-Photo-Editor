@@ -24,6 +24,9 @@ _IMAGE_STAMP = ":image-linear-1"
 THUMBNAIL_DEFAULTS = {"S": 200, "M": 300, "L": 400}
 _recent_images = []
 _CACHE_KEY = "photo_editor_decode_cache"
+# Process-local geometry only. Never retain RNA wrappers across a timer or undo.
+_preview_headers = {}
+_preview_rechecks = set()
 
 # Saved 0.8 projects use enum values 0 and 1, including unset properties.
 PROFILE_MODES = [
@@ -824,6 +827,56 @@ def ensure_cache_pixels(image):
     return all(image.size)
 
 
+def _preview_header(image):
+    """Accept only the exact Reader file already read in full by Film."""
+    if not _preview_headers:
+        return
+    uid = getattr(image, 'session_uid', None)
+    header = _preview_headers.get(uid)
+    if header:
+        from . import viewport_tile
+        path, identity, size = header
+        try:
+            if (not image.has_data and not image.library and not image.packed_file
+                    and image.source == 'FILE' and image.type == 'IMAGE' and not image.use_multiview
+                    and not image.is_dirty and image.alpha_mode == 'PREMUL'
+                    and image.colorspace_settings.name == 'Linear Rec.709'
+                    and image.get(_CACHE_KEY) == path.stem
+                    and (image.filepath == str(path) or resolved(image.filepath) == path)
+                    and viewport_tile._file_id(path) == identity):
+                return size
+        except (OSError, ReferenceError):
+            pass
+        _preview_headers.pop(uid, None)
+        if not image.has_data and len(_preview_rechecks) < 64:
+            _preview_rechecks.add(uid)
+
+
+def preview_size(image):
+    """Only for geometry. Pixel consumers and export still use Image.size."""
+    return _preview_header(image) or tuple(image.size)
+
+
+def preview_ready(image):
+    return image.has_data or bool(_preview_header(image))
+
+
+def take_preview_recheck(image):
+    """Only the idle scheduler may request recovery of an invalidated Reader."""
+    if _preview_rechecks and image and image.session_uid in _preview_rechecks:
+        _preview_rechecks.discard(image.session_uid)
+        return not image.has_data and not image.is_dirty and image.source == 'FILE'
+    return False
+
+
+@persistent
+def _clear_preview_headers(*_args):
+    # Undo and redo retain stable session IDs. Revalidate the entire identity
+    # on demand there. A newly opened project always starts with no hints.
+    _preview_headers.clear()
+    _preview_rechecks.clear()
+
+
 def _visible_images():
     """Protect open photo graphs in every window, including held Film scans."""
     from . import compositor
@@ -931,6 +984,7 @@ def _trim_cache_buffers():
 
 def _cached_image(req, packed=None, *, bound=None, role='photo'):
     image = packed
+    header = req.get('_film_reader') if role == 'photo' and packed is None else None
     if image is None:
         # Blender compares path spellings. Windows TEMP may use an 8.3 name,
         # while a repeat request or reopened project resolves to the long path.
@@ -945,7 +999,13 @@ def _cached_image(req, packed=None, *, bound=None, role='photo'):
         else:
             image = next((cached for cached in _cache_images() if matches(cached)), None)
         if image is None:
-            image = bpy.data.images.load(str(output), check_existing=True)
+            # Only a fresh ID may skip the initial pixel probe. A reused
+            # failed ID must still go through ensure_cache_pixels and reload.
+            image = bpy.data.images.load(str(output), check_existing=not header)
+            if header and output == header[0] and output.stem == req["key"]:
+                if len(_preview_headers) >= 64:
+                    _preview_headers.pop(next(iter(_preview_headers)))
+                _preview_headers[image.session_uid] = header
     if image.get(_CACHE_KEY) != req["key"]:
         image[_CACHE_KEY] = req["key"]
     # Image.size loads the EXR. Changing either property afterwards frees
@@ -955,7 +1015,7 @@ def _cached_image(req, packed=None, *, bound=None, role='photo'):
         image.colorspace_settings.name = space
     if role == 'film' and image.alpha_mode != 'PREMUL':
         image.alpha_mode = 'PREMUL'
-    if not ensure_cache_pixels(image):
+    if not (header and _preview_header(image) == header[2]) and not ensure_cache_pixels(image):
         raise RuntimeError(f"Could not load cached preview: {image.filepath}")
     if role == 'photo' and 'photo_editor_wb_checked' not in image and Path(req['output']).is_file():
         from . import raw_backend
@@ -1160,6 +1220,7 @@ def register():
     bpy.types.Scene.blender_raw = PointerProperty(type=BR_Library)
     _previews = bpy.utils.previews.new()
     bpy.app.handlers.save_pre.append(_save_caches)
+    bpy.app.handlers.load_pre.append(_clear_preview_headers)
     bpy.app.handlers.blend_import_post.append(migrate_apple_inputs)
     bpy.app.handlers.blend_import_post.append(migrate_preview_settings)
     bpy.app.handlers.save_pre.append(migrate_apple_inputs)
@@ -1173,6 +1234,8 @@ def unregister():
     if bpy.app.timers.is_registered(_trim_cache_buffers):
         bpy.app.timers.unregister(_trim_cache_buffers)
     _recent_images.clear()
+    _clear_preview_headers()
+    bpy.app.handlers.load_pre.remove(_clear_preview_headers)
     bpy.app.handlers.save_pre.remove(_save_caches)
     bpy.app.handlers.blend_import_post.remove(migrate_apple_inputs)
     bpy.app.handlers.blend_import_post.remove(migrate_preview_settings)

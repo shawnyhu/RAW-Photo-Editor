@@ -300,8 +300,11 @@ def apply_developer_image(node, photo, image):
             tree.links.new(baseline.outputs["Image"], subtract.inputs[7])
             tree.links.new(subtract.outputs[2], add.inputs[6])
             tree.links.new(developed.outputs["Image"], add.inputs[7])
-        baseline.image = photo.image
-        developed.image = image
+        # Assigning even the same Image to a compositor node reads its pixels.
+        if baseline.image != photo.image:
+            baseline.image = photo.image
+        if developed.image != image:
+            developed.image = image
         node.photo_uid = photo.uid
         if "recipe_dirty" in node:
             del node["recipe_dirty"]
@@ -1016,17 +1019,25 @@ def restore_preview_devices():
 
 def _set_dimensions(scene, photo, *, for_export=False):
     from . import scene_pipeline
-    image = photo.image
+
+    def dimensions(image):
+        # Sizing a preview need not bring a verified Reader EXR into RAM.
+        if for_export or bpy.app.background:
+            return tuple(image.size)
+        return catalog.preview_size(image)
+
     developers = [node for _, node, _ in scene_pipeline.upstream(
         scene, mode='RENDER' if for_export else 'PREVIEW')
         if node.bl_idname == NODE_TYPE and node.photo_uid == photo.uid]
     variants = [node.node_tree.nodes.get("Developed RAW") for node in developers if node.node_tree]
-    images = [src.image for src in variants if src and src.image]
-    if images and len({tuple(item.size) for item in images}) == 1:
-        image = images[0]
-    if image and all(image.size):
+    sizes = {dimensions(src.image) for src in variants if src and src.image}
+    if len(sizes) == 1:
+        size, = sizes
+    else:
+        size = dimensions(photo.image) if photo.image else None
+    if size and all(size):
         width, height = crop_node.terminal_dimensions(
-            scene, *image.size, 'RENDER' if for_export else 'PREVIEW')
+            scene, *size, 'RENDER' if for_export else 'PREVIEW')
         # Assigning identical RNA values still dirties Blender's render settings.
         render = scene.render
         if render.resolution_x != width:
@@ -1060,7 +1071,7 @@ def check_viewer_pixels(scene, viewer, *, empty=None):
         if min(preview_view.completed_size(scene, viewer)) > 0:
             return
     photo = catalog.lookup_photo(scene, uid)
-    if not photo or not photo.image or not photo.image.has_data:
+    if not photo or not photo.image or not catalog.preview_ready(photo.image):
         return
     _viewer_retries[scene.session_uid] = (uid, 1)
     tag_preview_effects(scene)
