@@ -629,7 +629,8 @@ class _CameraHighlights:
 
 
 def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_name=None, *, film_meter=None, wb=None,
-                 temporary=False, alpha=False, fast_preview=False, fast_zip=False, meter_pixels=None, source_edge=0):
+                 temporary=False, alpha=False, fast_preview=False, fast_zip=False, meter_pixels=None, source_edge=0,
+                 reader_budget=0):
     height, width = pixels.shape[:2]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -643,6 +644,13 @@ def _write_image(path, pixels, matrix=None, divisor=1.0, appearance=None, input_
         if linear:
             # Both proxy and native previews can use faster lossless compression.
             compression = 'zip:1' if fast_preview or fast_zip else 'zip'
+            if reader_budget and not (alpha or fast_preview or temporary):
+                if __package__:
+                    from . import reader_exchange
+                else:
+                    import reader_exchange
+                if reader_exchange.use_plain(path, width, height, reader_budget):
+                    compression = 'none'
             spec.attribute('compression', 'none' if temporary else compression)
             if input_name:
                 spec.attribute(_CAMERA_INPUT_ATTRIBUTE, input_name)
@@ -875,7 +883,7 @@ def _write_camera_rgb(output_path, pixels, white_balance, camera, calibration, s
         appearance = _ProfileAppearance(calibration, weight)
     return _write_image(output_path, pixels, matrix, 65535.0, appearance, input_name, wb=wb,
                         temporary=settings.get('temporary_output', False),
-                        fast_zip=settings.get('fast_zip', False),
+                        fast_zip=settings.get('fast_zip', False), reader_budget=settings.get('reader_budget', 0),
                         fast_preview=adaptive, meter_pixels=meter_pixels, source_edge=source_edge)
 
 
@@ -1132,6 +1140,7 @@ def _decode_image(source, output_path, settings):
     return _write_image(output_path, pixels, matrix, appearance=appearance, input_name=name, wb=wb,
                         alpha=alpha, film_meter=film_meter, temporary=settings.get('temporary_output', False),
                         fast_preview=bool(longest), fast_zip=not resizing and settings.get('fast_zip', False),
+                        reader_budget=settings.get('reader_budget', 0) if not resizing else 0,
                         meter_pixels=meter_pixels, source_edge=edge if adaptive else 0)
 
 
@@ -1221,7 +1230,7 @@ def decode(source_path, output_path, settings):
         appearance = _Rendering({}, 0, _baseline_gain(camera, {}), settings)
         return _write_image(output_path, pixels, matrix, 65535.0, appearance, 'LibRaw RGB conversion',
                             temporary=settings.get('temporary_output', False), fast_preview=adaptive,
-                            fast_zip=settings.get('fast_zip', False),
+                            fast_zip=settings.get('fast_zip', False), reader_budget=settings.get('reader_budget', 0),
                             meter_pixels=meter_pixels, source_edge=source_edge)
     gain = _baseline_gain(camera, calibration) if settings.get('profile_mode') == 'AUTO' else 1.0
     return _write_image(output_path, pixels, matrix, 65535.0 / gain, temporary=settings.get('temporary_output', False),

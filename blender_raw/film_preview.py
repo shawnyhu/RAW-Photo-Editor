@@ -36,6 +36,7 @@ class PreviewJob:
     switch_requested: bool = False
     early_fit: bool = False
     deferred: object = None
+    original_hint: object = None
 
     @property
     def done(self):
@@ -880,7 +881,9 @@ def _render_timeout(scene, draft, size=None):
 def _exchange_budget():
     if catalog.library(bpy.context).pack_cache_images:
         return 0
-    return max(0, _EXCHANGE_LIMIT - _exchange_bytes)
+    from . import adaptive_preview
+    reserved = getattr(adaptive_preview._worker, 'reader_budget', 0)
+    return max(0, _EXCHANGE_LIMIT - _exchange_bytes - reserved)
 
 
 def _interactive(key, scene, node, scratch, direct, token, draft, *, deferred=None):
@@ -913,10 +916,17 @@ def _interactive(key, scene, node, scratch, direct, token, draft, *, deferred=No
     if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
         _session.heavy = True
     _session.last = time.monotonic()
-    return PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
-                      interactive=True, draft=draft, input_token=token,
-                      timeout=_render_timeout(scene, draft, deferred.size if deferred else None),
-                      owner_scene=scene.session_uid if scan else 0, scan=scan, deferred=deferred)
+    job = PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],
+                     interactive=True, draft=draft, input_token=token,
+                     timeout=_render_timeout(scene, draft, deferred.size if deferred else None),
+                     owner_scene=scene.session_uid if scan else 0, scan=scan, deferred=deferred)
+    if (sys.platform == 'darwin' and direct and not draft and not deferred
+            and not scan and photo and not bpy.app.background):
+        # The Film job is already published. An optional disk read must
+        # never unwind its scratch folder or affect the current scan.
+        from . import adaptive_preview
+        adaptive_preview.offer_original(job, scene, node, photo)
+    return job
 
 
 def _start(key, scene, node, *, draft=False, deferred=None):

@@ -1504,7 +1504,12 @@ def check_automatic(window, area, region, red, blue, select):
         if req.get('mode') == 'preview' and req['key'] in native.values():
             launches.append(req['key'])
             if auto_look:
-                print('PERF_READER', look['label'], 'decode', round(monotonic()-look['start'], 4), flush=True)
+                elapsed = monotonic() - look['start']
+                print('PERF_READER', look['label'], 'decode', round(elapsed, 4), flush=True)
+                if look['label'] == 'first' and req.get('idle_original'):
+                    print('PERF_OVERLAP', f'elapsed={elapsed:.4f}', flush=True)
+                if req.get('reader_budget'):
+                    print('PERF_READER_BUDGET', look['label'], req['reader_budget'], flush=True)
         if req.get('mode') == 'film_session' and (kwargs.get('blender') or req.get('direct_only')):
             print('PERF_SESSION', 'direct' if req.get('direct_only') else 'blender',
                   f"elapsed={monotonic()-look['start']:.5f}" if look and 'start' in look else 'untracked', flush=True)
@@ -1518,7 +1523,17 @@ def check_automatic(window, area, region, red, blue, select):
         return work and work.uid == red.uid and work.destination.stem == native[red.uid] and not work.cancelled
 
     def poll_job(now):
-        return False if hold and waiting() else poll(now)
+        if hold and waiting():
+            return False
+        work = engine._worker
+        before = getattr(film_preview, '_exchange_bytes', 0)
+        finished = poll(now)
+        if finished and getattr(work, 'reader_budget', 0):
+            count = film_preview._exchange_bytes - before
+            if count:
+                assert not work.cancelled and 0 < count <= work.reader_budget
+                print('PERF_READER_PLAIN', look['label'] if auto_look else 'untracked', count, flush=True)
+        return finished
 
     def settled_fit(photo, start, label, initial, *, refitted=False):
         frame = yield from wait_frame(area, region, photo, label, start, full=True, look=look)

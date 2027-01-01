@@ -30,6 +30,8 @@ def process_image(req):
                 # A native 1:1 preview shares the export cache key. Change only
                 # compression effort, never the request or its pixel settings.
                 settings = dict(settings, fast_zip=True)
+                if req.get('reader_budget'):
+                    settings['reader_budget'] = req['reader_budget']
             raw_backend.decode(req["source"], str(temp), settings)
         if not temp.is_file() or temp.stat().st_size == 0:
             raise OSError("The decoder did not produce an image")
@@ -263,7 +265,7 @@ if __name__ == "__main__":
             if os.path.isdir(path):
                 dll_handles.append(os.add_dll_directory(path))
     try:
-        if data["mode"] in {"export", "import_thumbnails", "thumb"} and hasattr(os, 'nice'):
+        if (data["mode"] in {"export", "import_thumbnails", "thumb"} or data.get("idle_original")) and hasattr(os, 'nice'):
             try:
                 os.nice(4)
             except OSError:

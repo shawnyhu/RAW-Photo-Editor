@@ -101,6 +101,7 @@ class _Decode:
     destination: Path
     cancelled: bool = False
     original: tuple | None = None
+    reader_budget: int = 0
 
     def cancel(self):
         # Keep the slot until poll confirms exit. In particular, an A-B-A
@@ -121,7 +122,7 @@ class _Decode:
 
 
 def _start_decode(uid, req, now):
-    from . import jobs
+    from . import jobs, reader_exchange
     # The decoder writes a unique temporary EXR beside its output. Keep both
     # in a private directory on the cache volume so cancellation can remove
     # partial files without touching a simultaneous export of the same key.
@@ -130,11 +131,16 @@ def _start_decode(uid, req, now):
     try:
         source = Path(req['source']) if req.get('source') else None
         original = (source, catalog.file_stamp(source)) if source else None
-        process, folder = jobs._start(dict(req, output=str(Path(staging.name) / 'preview.exr')))
+        request = dict(req, output=str(Path(staging.name) / 'preview.exr'))
+        budget = reader_exchange.offer(req)
+        if budget:
+            request['reader_budget'] = budget
+        process, folder = jobs._start(request)
     except Exception:
         staging.cleanup()
         raise
-    return _Decode(uid, process, folder, now, _intent, staging, destination, original=original)
+    return _Decode(uid, process, folder, now, _intent, staging, destination, original=original,
+                   reader_budget=budget)
 
 
 _worker = None
@@ -378,15 +384,109 @@ def _poll(now):
                 if work.original and catalog.file_stamp(work.original[0]) != work.original[1]:
                     return True
                 (Path(work.staging.name) / 'preview.exr').replace(work.destination)
+                if work.reader_budget:
+                    from . import reader_exchange
+                    reader_exchange.published(work)
                 _fresh = work.intent, work.destination
     finally:
         work.cleanup()
     return True
 
 
+@dataclass(frozen=True)
+class _OriginalHint:
+    # Only identifiers, file metadata and a plain worker request survive a tick.
+    selection: int
+    revision: int
+    focus: int
+    expires: float
+    intent: tuple
+    source_stamp: str
+    size: tuple
+    native: int
+    request: dict
+
+
+def offer_original(job, scene, node, photo):
+    """At direct Fit submission, identify a shared Reader without touching the Viewer."""
+    from . import film_preview, jobs, native_effects
+    try:
+        if (_worker or _swap or _intent or photo.packed or photo.status != 'Ready'
+                or _idle_canvas.released == photo.uid or jobs.developing(photo.uid)
+                or len(scene.compositor_effects) != 6 or film_preview._result_image(node)
+                or not bound_limit(photo) or not (edge := source_edge(photo))):
+            return
+        size = tuple(photo.image.size)
+        if min(size) <= 0 or max(size) >= edge:
+            return
+        pixels = edge * round(edge * min(size) / max(size))
+        if not 2_000_000 <= pixels <= film_preview._PARALLEL_PIXELS:
+            return
+        stack = viewport_tile._stack(scene)
+        if not stack or stack[:2] != (node, photo.image):
+            return
+        developer = native_effects.effect_node(scene.compositor_effects[1])
+        if (not developer or developer.photo_uid != photo.uid or developer.auto_exposure != 'AS_SHOT'
+                or developer.error or developer.get('recipe_dirty')):
+            return
+        source = catalog.source_file(photo)
+        stamp = catalog.file_stamp(source)
+        req = catalog.request(photo, 'preview', preview_limit=0)
+        if (req['settings'].get('camera_input') not in {'AUTO', 'IMAGE'}
+                or req['source'] != str(source) or Path(req['output']).exists()
+                or req['key'] != catalog.request(photo, 'preview', developer, preview_limit=0)['key']
+                or photo.decode_key != catalog.request(photo, 'preview')['key']
+                or catalog.packed_decode(photo, req)):
+            return
+        job.original_hint = _OriginalHint(
+            _selection, preview_guard.detail_revision, preview_guard.focus_revision, time.monotonic() + 2.,
+            (scene.session_uid, photo.uid, photo.decode_key, 0), stamp, size, edge, req)
+        jobs._wake_scheduler()
+    except (AttributeError, KeyError, IndexError, RuntimeError, OSError, ValueError, ReferenceError, TypeError):
+        job.original_hint = None  # The normal scheduler may still refine this image.
+
+
+def _read_original(job, now):
+    """Use a free Reader slot for disk only. Leave the existing Fit dwell and publication intact."""
+    global _worker
+    from . import film_preview, jobs
+    hint, job.original_hint = job.original_hint, None
+    try:
+        scene_id, uid, key, _ = hint.intent
+        wm = bpy.context.window_manager
+        if (now > hint.expires or hint.selection != _selection or hint.revision != preview_guard.detail_revision
+                or hint.focus != preview_guard.focus_revision or len(wm.windows) != 1 or wm.blender_raw_keep_focus
+                or _worker or _swap or _intent or viewport_tile.staged() or viewport_tile.active()
+                or job.cancelled or job.switch_requested or job.waiting_mask or film_preview._mask_job
+                or job.done.exists() or jobs.export_running() or jobs.developing(uid)
+                or bpy.app.is_job_running('RENDER') or _modal() or film_preview.interacting()):
+            return
+        window = wm.windows[0]
+        library = catalog.library(bpy.context)
+        if (window.scene.session_uid != scene_id or not window.workspace.get('blender_raw_workspace')
+                or not 0 <= library.active_index < len(library.photos)):
+            return
+        photo = library.photos[library.active_index]
+        if (photo.uid != uid or photo.decode_key != key or photo.status != 'Ready'
+                or photo.packed or photo.scene != window.scene or _idle_canvas.released == uid
+                or not viewer_resolution._enough_space(hint.size, hint.native)
+                or Path(hint.request['output']).exists()
+                or catalog.file_stamp(Path(hint.request['source'])) != hint.source_stamp):
+            return
+        work = _start_decode(uid, dict(hint.request, idle_original=True), now)
+        work.intent = hint.intent
+        _worker = work
+        if work.original[1] != hint.source_stamp:
+            work.cancel()
+    except (AttributeError, KeyError, IndexError, RuntimeError, OSError, ValueError, ReferenceError, TypeError):
+        return  # A miss must not suppress a later explicit zoom or export.
+
+
 def _update(now, can_start):
     global _intent, _due, _swap, _failure
     from . import film_preview, jobs
+    if can_start and not _worker and getattr(film_preview._job, 'original_hint', None):
+        _read_original(film_preview._job, now)
     if _worker:
         if jobs.export_running():
             _worker.cancel()

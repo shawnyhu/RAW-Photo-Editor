@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.26 — 2027-01-01
+
+- On Apple Silicon, compatible six-card previews can prepare the original in a low-priority Reader process during the first fitted Film scan. The same full-resolution read can serve a later zoom.
+- On Macs with enough free cache space, the Reader can exchange full-resolution JPEG and camera RGB data using uncompressed float EXRs. Film and Reader share a 2 GiB session budget. Packing cache images keeps the normal lossless compression.
+
 ## 1.5.1-beta.25 — 2027-01-01
 
 - Compatible Film previews can start in a lightweight worker while the Reader is developing the image. The editor keeps the native Film renderer available for the next scan and switches to background Blender when an effect needs a scene snapshot.
