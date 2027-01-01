@@ -21,6 +21,9 @@ the in-flight full scan or the native Viewer. Add --region-only to disallow
 a second renderer and require a visible full-scan crop and stable handoff
 before recording the same full-resolution hashes as --six-stages, or use
 --region-switch to switch while that verified crop is still visible.
+The latter tracks worker identity, dispatch and binding times from keypress,
+then hashes the next photo's settled Fit buffers after the timed observation.
+With --raw-dng the outgoing image is DNG and the next image is still blue.jpg.
 --region-controls disables the Levels card during live compositing and checks
 that no old region is drawn again. --region-fit returns to Fit during the scan
 and verifies that the pending write was withdrawn. These diagnostics change the cold-start budget. Keep them separate from normal timings.
@@ -299,17 +302,18 @@ def matches(photo, rgba):
     return a > .9 and (b-r if photo.name.endswith('blue.jpg') else r-b) > .01
 
 
-def frame_digests(photo, viewer):
+def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
     """Only read both float buffers after the timed observation is complete."""
     from hashlib import sha256
+    size = size or (WIDTH, HEIGHT)
     film = native_effects.effect_node(photo.scene.compositor_effects[4])
     scan = film_preview._result_image(film)
     for label, item in (('film', scan), ('viewer', viewer)):
-        assert tuple(item.size) == (WIDTH, HEIGHT), tuple(item.size)
-        pixels = np.empty(WIDTH * HEIGHT * 4, np.float32)
+        assert tuple(item.size) == size, tuple(item.size)
+        pixels = np.empty(size[0] * size[1] * 4, np.float32)
         item.pixels.foreach_get(pixels)
         assert np.isfinite(pixels).all()
-        print('PERF_FRAME', label, sha256(pixels).hexdigest(), flush=True)
+        print(event, label, sha256(pixels).hexdigest(), flush=True)
         del pixels
 
 
@@ -352,6 +356,8 @@ def observe_look(look, region, photo, viewer, size):
     if not matches(photo, rgba):
         return
     elapsed = monotonic() - look['start']
+    if region_switch and look['label'] == 'switch' and not draft and not native:
+        look['fit_identity'] = (size, token, scan.session_uid, viewer.session_uid)
     stages = ['draft'] if draft else (['fit', 'native'] if native else ['fit'])
     for stage in stages:
         if stage not in look:
@@ -835,7 +841,7 @@ def interrupt_export(window, red, blue, folder, select):
           f'operator_ms={(returned-start)*1000:.2f}', f'cleanup_s={monotonic()-start:.3f}', flush=True)
 
 
-def navigate_during_film(window, area, region, red, blue, look):
+def navigate_during_film(window, area, region, red, blue, look, patches):
     point = dict(x=region.x + region.width//2, y=region.y + region.height//2)
     window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
     film = native_effects.effect_node(red.scene.compositor_effects[4])
@@ -848,6 +854,19 @@ def navigate_during_film(window, area, region, red, blue, look):
                 and not job.done.exists() and not preview_guard.busy()):
             break
         assert monotonic() < deadline, ('No native scan in flight', film.status)
+    if region_switch:
+        from unittest.mock import patch
+        blue_key = film_preview._key(native_effects.effect_node(blue.scene.compositor_effects[4]))
+        old_process = job.process
+        kill = old_process.kill
+        killed = False
+
+        def record_kill():
+            nonlocal killed
+            killed = True
+            return kill()
+
+        patches.enter_context(patch.object(old_process, 'kill', record_kill))
     start = monotonic()
     with bpy.context.temp_override(window=window, area=area, region=region):
         assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
@@ -928,6 +947,8 @@ def navigate_during_film(window, area, region, red, blue, look):
     pending = not job.done.exists() and film_preview._job is job
     look.clear()
     look.update(label='switch', start=switched)
+    if region_switch:
+        look['blue_key'] = blue_key
     for value in ('PRESS', 'RELEASE'):
         window.event_simulate(type='DOWN_ARROW', value=value, **point)
     while window.scene != blue.scene:
@@ -942,6 +963,23 @@ def navigate_during_film(window, area, region, red, blue, look):
     assert window.scene == blue.scene and look['fit'] > 0
     if zoom_in_flight:
         assert not viewport_tile.active(), 'Old detail survived navigation'
+        if region_switch:
+            process, started, submitted = look['fit_request']
+            bound_image, binding, bound = look['fit_binding']
+            assert switched <= started <= submitted <= binding <= bound <= switched + look['fit']
+            print('PERF_REGION_WORKER', f'prev_pid={old_process.pid}', f'next_pid={process.pid}',
+                  f'same_process={old_process is process}', f'killed={killed}', f'cancelled={job.cancelled}',
+                  f'start_s={started-switched:.5f}', f'submit_s={submitted-switched:.5f}',
+                  f'bind_s={binding-switched:.5f}', f'bound_s={bound-switched:.5f}', flush=True)
+            # No yield between checking the settled Fit and reading both buffers.
+            # A pending native upgrade must never substitute another image here.
+            viewer = area.spaces.active.image
+            size = tuple(blue.image.size)
+            scan = film_preview._result_image(native_effects.effect_node(blue.scene.compositor_effects[4]))
+            assert not preview_guard.busy() and max(size) < WIDTH and scan.session_uid == bound_image
+            assert look['fit_identity'] == (size, edited_preview._signature(blue.scene), scan.session_uid, viewer.session_uid)
+            print('PERF_SWITCH_SIZE', f'width={size[0]}', f'height={size[1]}', flush=True)
+            frame_digests(blue, viewer, size=size, event='PERF_SWITCH_FRAME')
     else:
         print('PERF_SWITCH', f'claimed={bool(getattr(job, "retire_at", 0))}',
               f'killed={job.cancelled}', flush=True)
@@ -1104,7 +1142,8 @@ def check_automatic(window, area, region, red, blue, select):
                 if 'timings' in record:
                     if region_fit and tuple(record['size']) == (WIDTH, HEIGHT):
                         finished_scans.append('region_pixels' in record['timings'])
-                    print('PERF_PASS', look['label'], 'draft' if job.draft else 'scan',
+                    label = 'retiring' if 'blue_key' in look and job.key != look['blue_key'] else look['label']
+                    print('PERF_PASS', label, 'draft' if job.draft else 'scan',
                           json.dumps(dict(size=record['size'], created=record['created'], reused=record['reused'], **record['timings'])), flush=True)
             return complete(job, active)
 
@@ -1182,8 +1221,18 @@ def check_automatic(window, area, region, red, blue, select):
             result = original(*args, **kwargs)
             finished = monotonic()
             if args[node_index].bl_idname == film_node.FILM_TYPE:
+                label = look['label']
+                if 'blue_key' in look:
+                    # The superseded scan can finish after the keypress.
+                    if film_preview._key(args[node_index]) != look['blue_key']:
+                        label = 'retiring'
+                    elif 'fit_binding' not in look:
+                        if name == '_start' and result and not result.draft:
+                            look['fit_request'] = (result.process, started, finished)
+                        elif name == '_bind_result':
+                            look['fit_binding'] = (result.session_uid, started, finished)
                 # _finish includes _bind_result. These intervals are nested.
-                print('PERF_FILM', look['label'], name, 'draft' if kwargs.get('draft') else 'scan',
+                print('PERF_FILM', label, name, 'draft' if kwargs.get('draft') else 'scan',
                       f'start={started-look["start"]:.4f}', f'end={finished-look["start"]:.4f}',
                       f'duration={finished-started:.4f}', flush=True)
             return result
@@ -1253,7 +1302,7 @@ def check_automatic(window, area, region, red, blue, select):
         if raw_dng:
             check_raw(red, 'fit')
         if during_film:
-            yield from navigate_during_film(window, area, region, red, blue, look)
+            yield from navigate_during_film(window, area, region, red, blue, look, patches)
             if force_region:
                 if region_controls:
                     assert changes and not red.scene.compositor_effects[-1].enable_for_preview, 'No live edit'

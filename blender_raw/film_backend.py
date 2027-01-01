@@ -312,13 +312,17 @@ def _write_scope(scope, destination, pixels, *, bounds=None):
 
 def process(source, destination, recipe, *, temporary=False, raw_exposure=None, draft=False, memory=False,
             released_pixels=0, interactive=False, draft_cache=None, timings=None, scope=None,
-            receipt=None, exchange_budget=0, before_render=None, region=None):
+            receipt=None, exchange_budget=0, before_render=None, region=None, output_check=None):
     """Return the file domain, or a caller-owned temporary Blender image when requested."""
     pixels, domain, opaque = _render_pixels(source, recipe, raw_exposure=raw_exposure, draft=draft,
                                             draft_cache=draft_cache, timings=timings,
                                             receipt=receipt if interactive and not temporary else None,
                                             reuse=memory and temporary and not interactive,
                                             before_render=before_render)
+    if output_check:
+        # Announce this only after validated native pixels have returned.
+        # The host can now retire the output without losing the GPU session.
+        output_check(ready=True)
     height, width, count = pixels.shape
     if (region is not None and interactive and receipt is not None and not draft and not temporary
             and count == 4 and opaque):
@@ -341,6 +345,8 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
                     timings.update(region_pixels=area, region_s=monotonic() - start)
         except Exception:
             pass  # Optional, including a late pan or a disappearing work folder.
+    if output_check:
+        output_check()
     if timings is not None:
         writing = monotonic()
     # A large result may replace one released float decode of at least the
@@ -369,17 +375,30 @@ def process(source, destination, recipe, *, temporary=False, raw_exposure=None, 
         if compact:
             rows = _rgb_rows(width)
             for y in range(0, height, rows):
+                if y and output_check:
+                    output_check()
                 stop = min(y + rows, height)
                 if not writer.write_scanlines(y, stop, 0, np.ascontiguousarray(pixels[y:stop, :, :3])):
                     raise OSError(writer.geterror())
         elif not writer.write_image(pixels):
             raise OSError(writer.geterror())
-    finally:
-        if not writer.close():
-            raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
+    except BaseException:
+        # A partial EXR can report a close error. Preserve the original
+        # cancellation so the worker never resets a healthy renderer.
+        try:
+            writer.close()
+        except Exception:
+            pass
+        raise
+    if not writer.close():
+        raise OSError(f"Cannot finish {Path(destination).name}: {writer.geterror()}")
+    if output_check:
+        output_check()
     if timings is not None:
         timings['write_s'] = monotonic()-writing
         timings['stored_channels'] = spec.nchannels
     if scope is not None and interactive and not draft and opaque and count == 4:
         _write_scope(scope, destination, pixels)
+        if output_check:
+            output_check()
     return domain

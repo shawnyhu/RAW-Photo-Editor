@@ -19,7 +19,7 @@ def publish(path, data):
 
 
 class _Superseded(Exception):
-    """The parent cancelled a direct scan before device submission."""
+    """A direct scan was retired outside the native device call."""
 
 
 def claim_native(work):
@@ -41,6 +41,25 @@ def _submit(work, *, claim=True):
             raise _Superseded
     except OSError:
         pass  # An unavailable optimization must not fail a normal render.
+
+
+def discard_output(work):
+    """Request cancellation only after the worker has left the device."""
+    if not (work / 'native-finished').is_file():
+        return False
+    (work / 'discard-output').touch()
+    return True
+
+
+def _output_check(work, *, ready=False):
+    """The host owns the job directory until done.json or process exit."""
+    try:
+        if ready:
+            (work / 'native-finished').touch()
+        elif (work / 'discard-output').is_file():
+            raise _Superseded
+    except OSError:
+        pass  # Do not fail a scan if the optional signal is unavailable.
 
 
 def file_stamp(path):
@@ -438,7 +457,8 @@ def serve(folder, load):
                                             scope=scope, receipt=receipt,
                                             exchange_budget=req.get('exchange_budget', 0),
                                             region=(work / 'region.json') if direct else None,
-                                            before_render=(lambda claim: _submit(work, claim=claim)) if direct else None)
+                                            before_render=(lambda claim: _submit(work, claim=claim)) if direct else None,
+                                            output_check=(lambda **kw: _output_check(work, **kw)) if direct else None)
                 if not req['draft'] and req.get('verify_cache'):
                     if timings is not None:
                         verifying = time.monotonic()
@@ -453,8 +473,8 @@ def serve(folder, load):
                 if timings is not None:
                     result['timings'] = timings
             except _Superseded:
-                # No device submission or snapshot mutation. The parent
-                # waits for this acknowledgement before reusing the session.
+                # The direct scan never modified the captured upstream input.
+                # Acknowledge only after any private EXR writer has closed.
                 result = dict(superseded=True)
             except Exception as exc:
                 traceback.print_exc()

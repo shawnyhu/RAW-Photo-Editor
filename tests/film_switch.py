@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py -- --real-film"""
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
@@ -75,6 +76,76 @@ def scheduler():
     print('PASS direct scan cancellation, submitted fallback, timeout, published result and A-B-A')
 
 
+def output_scheduler():
+    """The device can return just before the key event or just before the kill."""
+    old, new = Obj(session_uid=1), Obj(session_uid=2)
+    key = (3, 'film')
+    for phase in ('at-key', 'at-poll'):
+        for mode in ('switch', 'return', 'changed', 'published', 'timeout', 'export'):
+            window = Obj(scene=old)
+            api = Obj(app=Obj(background=False), context=Obj(window_manager=Obj(windows=[window])))
+            process = Mock()
+            process.poll.return_value = None
+            worker = Obj(process=process, captured='old', last=0.)
+            with (TemporaryDirectory() as tmp, patch.object(preview, 'bpy', api),
+                  patch.object(preview, '_session', worker), patch.object(preview, '_job', None),
+                  patch.object(preview, '_pending', {}), patch.object(preview, '_seen', {}),
+                  patch.object(preview.jobs, 'export_running', return_value=False) as exporting,
+                  patch.object(preview, '_finish') as finish):
+                work = Path(tmp)
+                scratch = Obj(name=tmp, cleanup=Mock())
+                job = preview.PreviewJob(key, process, None, scratch, ('old', True), interactive=True, owner_scene=1)
+                preview._job = job
+                session._submit(work)
+                assert not session.discard_output(work) and not (work / 'discard-output').exists()
+                if phase == 'at-key':
+                    session._output_check(work, ready=True)
+                preview.switching_to(new)
+                window.scene = new
+                if phase == 'at-poll':
+                    assert job.switch_requested and not job.retire_at
+                    session._output_check(work, ready=True)
+                    assert preview._poll_job(job, {}, 40.) is job
+                    assert not job.switch_requested
+                assert job.retire_at and not job.cancelled
+                assert (work / 'native-finished').is_file() and (work / 'discard-output').is_file()
+                try:
+                    session._output_check(work)
+                except session._Superseded:
+                    pass
+                else:
+                    raise AssertionError('The worker missed a discarded output')
+                assert preview._poll_job(job, {}, job.retire_at - .1) is job
+                process.kill.assert_not_called()
+                scratch.cleanup.assert_not_called()
+                active = {}
+                if mode in {'timeout', 'export'}:
+                    exporting.return_value = mode == 'export'
+                    now = job.retire_at - .05 if exporting.return_value else job.retire_at + .01
+                    assert preview._poll_job(job, {}, now) is job
+                    process.kill.assert_called_once()
+                    job.done.touch()  # Publication must not allow immediate reuse of a dying child.
+                    assert preview._poll_job(job, {}, now) is job
+                    scratch.cleanup.assert_not_called()
+                    process.poll.return_value = 1
+                else:
+                    if mode in {'return', 'changed', 'published'}:
+                        window.scene = old
+                        active[key] = object()
+                        preview._seen[key] = ('fresh', True) if mode == 'changed' else job.signature
+                    # A normal publication may win the race after the last output check.
+                    reply = dict(size=[192, 128], captured='old') if mode == 'published' else dict(superseded=True)
+                    session.publish(job.done, reply)
+                assert preview._poll_job(job, active, 42.) is None
+                assert (key in preview._pending) == (mode in {'return', 'published'})
+                finish.assert_not_called()
+                scratch.cleanup.assert_called_once()
+                if mode not in {'timeout', 'export'}:
+                    assert worker.captured is None and worker.last == 42.
+                    process.kill.assert_not_called()
+    print('PASS post-render cancellation at key/poll, timeout, export, late success and A-B-A')
+
+
 def during_input(folder, image):
     clock = Mock(now=0.)
     clock.monotonic.side_effect = lambda: clock.now
@@ -92,6 +163,58 @@ def during_input(folder, image):
     assert json.loads((folder / 'done.json').read_text()) == {'superseded': True}
     assert not (folder / 'result.exr').exists()
     print('PASS cancellation during identification skips render, output and device reset')
+
+
+def during_output(folder, image, *, real):
+    """Run three requests serially and switch as the second native call returns."""
+    folder.mkdir()
+    clock = Mock(now=0.)
+    clock.monotonic.side_effect = lambda: clock.now
+    clock.sleep.side_effect = lambda _: setattr(clock, 'now', 61.)
+    publish, check = session.publish, session._output_check
+    works = [folder / str(i) for i in range(3)]
+    recipe = dict(film='kodak_portra_400', grain=False, halation=False, frame=1.)
+    replies = []
+
+    def send(work):
+        work.mkdir()
+        publish(folder / 'next.json', dict(folder=str(work), source=str(image), recipe=recipe,
+                                           native_scan=work.name, draft=False, exposure=0., verify_cache=str(folder)))
+
+    def next_request(path, data):
+        publish(path, data)
+        if path.name == 'done.json':
+            replies.append(data)
+            if len(replies) < len(works):
+                send(works[len(replies)])
+
+    def switch(work, *, ready=False):
+        check(work, ready=ready)
+        if ready and work == works[1]:
+            assert (work / 'native-claim').is_file() and session.discard_output(work)
+
+    send(works[0])
+    with (patch.dict(sys.modules, film_backend=film_backend, spektrafilm_engine=engine),
+          patch.object(session, 'time', clock), patch.object(session, 'publish', side_effect=next_request),
+          patch.object(session, '_output_check', side_effect=switch),
+          patch.object(session, 'verify_result', wraps=session.verify_result) as verify,
+          engine.preview_session() as batch,
+          patch.object(engine, 'preview_session', return_value=nullcontext(batch)),
+          patch.object(batch, 'reset', wraps=batch.reset) as reset,
+          patch.object(batch, 'prepare', wraps=batch.prepare if real else None),
+          patch.object(engine, 'render_rgba', wraps=engine.render_rgba if real else lambda pixels, **kw: pixels) as render):
+        session.serve(folder, None)
+        assert render.call_count == 3 and len(replies) == 3, replies
+        assert replies[1] == {'superseded': True}, replies
+        assert [call.args[0].parent for call in verify.call_args_list] == [works[0], works[2]]
+        assert not (works[1] / 'result.verified').exists()
+        reset.assert_not_called()
+    assert all(replies[i].get('size') == (192, 128) for i in (0, 2)), replies
+    if real:
+        assert replies[2]['created'] == 1 and replies[2]['reused'] == 2, replies
+    frames = [oiio.ImageBuf(str(works[i] / 'result.exr')).get_pixels(oiio.FLOAT) for i in (0, 2)]
+    assert frames[0].shape == (128, 192, 4) and frames[0].tobytes() == frames[1].tobytes()
+    print('PASS discarded native result skipped verification and preserved device and next frame', real)
 
 
 def real_worker(folder, image):
@@ -125,11 +248,13 @@ def real_worker(folder, image):
 
 
 scheduler()
+output_scheduler()
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
     source = root / 'chart.exr'
     pixels = np.random.default_rng(7).random((128, 192, 3), dtype=np.float32)
     assert oiio.ImageBuf(pixels).write(str(source), oiio.FLOAT)
     during_input(root, source)
+    during_output(root / 'output', source, real='--real-film' in sys.argv)
     if '--real-film' in sys.argv:
         real_worker(root, source)

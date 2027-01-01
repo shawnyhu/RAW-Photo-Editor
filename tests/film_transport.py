@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bpy
 import numpy as np
@@ -21,6 +21,36 @@ def write(path, rgb):
     with closing(oiio.ImageOutput.create(str(path))) as writer:
         assert writer.open(str(path), oiio.ImageSpec(rgb.shape[1], rgb.shape[0], 3, oiio.FLOAT))
         assert writer.write_image(rgb)
+
+
+def cancel_strip(folder):
+    # A partially written private EXR may itself fail to close. Never let
+    # that obscure the cancellation and cause a reset of the GPU context.
+    w, h = 8, 512
+    pixels = np.ones((h, w, 4), dtype='f')
+    for close_error in (None, OSError('incomplete file')):
+        writer = Mock()
+        writer.close.return_value = False
+        writer.close.side_effect = close_error
+
+        def check_output(*, ready=False):
+            if writer.write_scanlines.called:
+                raise session._Superseded
+
+        with (patch.object(backend, '_render_pixels', return_value=(pixels, (w, h), True)),
+              patch.object(backend, '_quick_exchange', return_value=True),
+              patch.object(backend.oiio, 'ImageOutput') as factory):
+            factory.create.return_value = writer
+            try:
+                backend.process(None, folder / 'unused.exr', {}, interactive=True,
+                                receipt={}, output_check=check_output)
+            except session._Superseded:
+                pass
+            else:
+                raise AssertionError('Cancellation was lost')
+            writer.write_scanlines.assert_called_once()
+            writer.close.assert_called_once()
+    print('PASS cancelled between RGB strips, close failure preserved cancellation')
 
 
 def check(folder):
@@ -104,3 +134,4 @@ def check(folder):
 
 with TemporaryDirectory() as root:
     check(Path(root))
+    cancel_strip(Path(root))

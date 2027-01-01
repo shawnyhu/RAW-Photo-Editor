@@ -33,6 +33,7 @@ class PreviewJob:
     owner_scene: int = 0
     retire_at: float = 0.
     scan: film_timing.Scan | None = None
+    switch_requested: bool = False
 
     @property
     def done(self):
@@ -1074,7 +1075,7 @@ def _launch_mask(scan, active, now):
 
 
 def switching_to(scene):
-    """Let an obsolete direct scan yield before native submission."""
+    """Let an obsolete direct scan yield before or after the native call."""
     job = _job
     if (not job or not job.owner_scene or job.owner_scene == scene.session_uid or job.retire_at
             or not job.interactive or job.draft or job.cancelled or bpy.app.background
@@ -1084,20 +1085,33 @@ def switching_to(scene):
     if len(windows) != 1 or windows[0].scene.session_uid != job.owner_scene:
         return
     try:
-        if job.done.is_file() or not film_session.claim_native(job.done.parent):
-            return  # Already submitted. Existing cancellation stays immediate.
+        if job.done.is_file():
+            return
+        work = job.done.parent
+        if not film_session.claim_native(work) and not film_session.discard_output(work):
+            # The device may finish between the key event and the next tick.
+            # Do not delay cancellation if it is still rendering then.
+            job.switch_requested = True
+            return
     except OSError:
         return
-    # A claimed request can no longer reach the device. Allow a short
-    # acknowledgement window without waiting on the Blender UI thread.
-    # The worker may still be reading a large strip or finishing the input
-    # digest. Timers keep servicing input while the worker acknowledges it.
+    # The worker may be reading a large strip, writing an EXR or hashing it.
+    # Give it a short acknowledgement window without blocking the UI.
     job.retire_at = time.monotonic() + .65
 
 
 def _poll_job(job, active, now):
     if not job:
         return
+    if job.switch_requested:
+        job.switch_requested = False
+        if (not job.retire_at and not job.cancelled and job.key not in _seen
+                and not jobs.export_running() and not job.done.is_file()):
+            try:
+                if film_session.discard_output(job.done.parent):
+                    job.retire_at = now + .65
+            except OSError:
+                pass  # Fall through to immediate cancellation.
     if job.retire_at:
         if job.process.poll() is None:
             if job.cancelled:

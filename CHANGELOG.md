@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.16 — 2027-01-01
+
+- Switching photos just after 1:1 detail appears can now keep the Film renderer ready for the next photo. A direct preview can stop writing the previous photo after the GPU finishes. Late results are discarded even if you switch back immediately.
+
 ## 1.5.1-beta.15 — 2027-01-01
 
 - Going back to Fit, changing an adjustment or starting an export withdraws an unread 1:1 crop request. The full Film scan can finish without writing the unwanted crop.
