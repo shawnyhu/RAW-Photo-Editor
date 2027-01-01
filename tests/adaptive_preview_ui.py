@@ -1420,10 +1420,11 @@ def toggle_during_large_scan(window, area, region, photo, start, tiles, scans):
     held = viewport_tile._detail is original and original.unconfirmed
     returned = monotonic()
     toggle()
+    invoked = monotonic()
     while abs(view(region)[2] - WIDTH) >= 2.:
         assert monotonic() - returned < 5., 'Expected 1:1 after fitting'
         yield
-    return (away, returned, monotonic(), held, id(original))
+    return (away, returned, invoked, monotonic(), held, id(original))
 
 
 def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
@@ -1476,6 +1477,30 @@ def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
         assert max(abs(view(region)[:2] - origin[:2]) * (WIDTH, HEIGHT)) < 3., (origin, view(region))
     finally:
         bpy.types.SpaceImageEditor.draw_handler_remove(handle, 'WINDOW')
+
+
+def report_return_latency(request, invoked, painted, scan, frames):
+    """Separate the Z operator, Python timers and visible redraws without adding a GPU fence."""
+    from bisect import bisect_left
+
+    def ms(t, origin):
+        return round((t - origin) * 1000, 3) if t is not None else -1.
+
+    def next_beat(origin):
+        idx = bisect_left(beats, origin)
+        return ms(beats[idx], origin) if idx < len(beats) else -1.
+
+    def first_view(origin):
+        return next(((ms(t, origin), resident) for t, resident in frames if t >= origin), (-1., -1))
+
+    ready = scan['ready']
+    pre, _ = first_view(request)
+    after, resident = first_view(ready)
+    poll = next((b for a, b, k in trace_spans if k == '_poll_job' and a <= scan['finished'] <= b), None)
+    print('PERF_LARGE_REDRAW', f'operator_ms={ms(invoked, request)}', f'pre_ms={pre}',
+          f'paint_ms={ms(painted, request)}', f'timer_ms={next_beat(request)}',
+          f'ready_poll_ms={ms(poll, ready)}', f'ready_pre_ms={after}', f'ready_resident={resident}',
+          f'ready_timer_ms={next_beat(ready)}', flush=True)
 
 
 def delay_first_tile(patches, viewport_tile):
@@ -1990,8 +2015,10 @@ def check_automatic(window, area, region, red, blue, select):
                 print('PERF_LARGE_LATE', f'held={late["held"]}', f'ready={late["ready"]}',
                       f'last_s={late["last_s"]:.6f}', f'release_s={late["release_s"]:.6f}', flush=True)
             if large_roundtrip:
-                away, returned, restored, held, detail_id = trip
+                away, returned, invoked, restored, held, detail_id = trip
                 paint = next((t for t, uid in roundtrip_paints if t > returned and uid == detail_id), None)
+                if trace_boundaries:
+                    report_return_latency(returned, invoked, paint, large_scans[-1], reader_states['frames'])
                 print('PERF_LARGE_RETURN', f'fit_s={away-start:.6f}', f'request_s={returned-start:.6f}',
                       f'zoom_s={restored-start:.6f}', f'held={int(held)}',
                       f'tile_s={paint-start if paint is not None else -1:.6f}',
@@ -2580,6 +2607,8 @@ def trace_preview(patches, area, region, photo, reader_key, reader_states):
                 boundaries['start'] = now
                 if large_guard:
                     boundaries['reader'] = reader_resident()
+                    if large_roundtrip:
+                        reader_states.setdefault('frames', []).append((now, boundaries['reader']))
             elif 'start' in boundaries:
                 boundaries['post'] = now
 
