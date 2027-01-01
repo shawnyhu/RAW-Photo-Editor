@@ -37,6 +37,9 @@ class PreviewJob:
     early_fit: bool = False
     deferred: object = None
     original_hint: object = None
+    # The HUD needs the scene, outer effect and actual node type even for
+    # nested masks. owner_scene is reserved for cancellable direct scans.
+    activity: tuple = ()
 
     @property
     def done(self):
@@ -498,6 +501,7 @@ def defer_native_fit(scene, film, detail, token, *, painted=False):
     if not pending:
         return False
     _job = _start(key, scene, film, deferred=pending)
+    _job.activity = (scene.session_uid, key[0], film_node.FILM_TYPE)
     return True
 
 
@@ -1192,14 +1196,19 @@ def _parallel_pair(active, now):
 
 
 def _launch(key, active, draft=False):
-    scene, node, _ = active[key]
+    scene, node, parents = active[key]
     _dragging.discard(key)
     _quick.discard(key)
     if not draft:
         del _pending[key]
     try:
         node.status = _DETECTING if node.bl_idname == retouch_node.TYPE else "Rendering film preview"
-        return _start(key, scene, node, draft=True) if draft else _start(key, scene, node)
+        tree_uid = parents[0].id_data.session_uid if parents else key[0]
+        activity = scene.session_uid, tree_uid, node.bl_idname
+        job = _start(key, scene, node, draft=True) if draft else _start(key, scene, node)
+        if job:
+            job.activity = activity
+        return job
     except Exception as exc:
         _restore_draft(node)
         node.status = str(exc) or "Preview failed"

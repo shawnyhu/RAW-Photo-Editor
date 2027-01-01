@@ -999,7 +999,10 @@ def _pause_at_fit(scene, detail, job, now):
             or not _matches_controls(scene, detail) or not _current(scene, detail)):
         return False
     if not detail.fit_until:
-        detail.fit_until = now + 1.5
+        # A busy host may deliver the second zoom well after the input.
+        # Preserve only the already running, validated scan across that
+        # gap. A completed scan retains its shorter publication deadline.
+        detail.fit_until = now + (1.5 if job.done.is_file() else 4.)
         detail.unconfirmed = True
         detail.geometry = detail.demand = ()
     return True
@@ -1027,6 +1030,8 @@ def hold_completed_fit(job, scene):
                 or view.zoom * view.image_width > view.width * 1.01
                 or view.zoom * view.image_height > view.height * 1.01):
             return False
+        if detail.fit_until:
+            detail.fit_until = min(detail.fit_until, now + 1.5)
         return _pause_at_fit(scene, detail, job, now)
     except (AttributeError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
         return False  # The normal publication checks will reject a closed or edited view.

@@ -22,22 +22,57 @@ def coverage():
     assert session.fraction(1., None) == 0.
 
 
+def cadence():
+    s = hud._Session((4, 3), 100.)
+    s.painted(100.)
+    assert not s.needs_redraw(100.01)
+    s.painted(100.02)  # zoom painted without a timer
+    assert not s.needs_redraw(100.03)
+    assert s.needs_redraw(100.05) and not s.needs_redraw(100.08)
+    s.painted(100.09)
+    assert not s.needs_redraw(100.25)  # presentation delayed the timer
+    assert s.interval == .20
+    assert not s.needs_redraw(100.29)
+    for n in range(10):
+        now = 101. + n
+        assert s.needs_redraw(now)
+        s.painted(now + .006)
+        s.needs_redraw(now + .026)
+        if s.interval == hud._INTERVAL:
+            break
+    assert s.interval == hud._INTERVAL
+    assert s.needs_redraw(120.) and not s.needs_redraw(120.9)
+    assert s.needs_redraw(121.1) and s.started == 100.
+
+
 class ID(dict):
     def __init__(self, uid, key, value):
         super().__init__({key: value})
         self.session_uid = uid
 
 
+def launch(scene, root, kind, *, nested=False):
+    preview = hud.film_preview
+    key = (99 if nested else root, kind)
+    parents = (NS(id_data=NS(session_uid=root)),) if nested else ()
+    active = {key: (scene, NS(bl_idname=kind), parents)}
+    job = preview.PreviewJob(key, None, None, None)
+    with (patch.object(preview, '_pending', {key: 0.}),
+          patch.object(preview, '_start', return_value=job)):
+        assert preview._launch(key, active) is job
+    assert job.activity == (scene.session_uid, root, kind) and not job.owner_scene
+    return job
+
+
 def visibility():
     # No image pixels, dimensions or GPU objects exist in this fixture.
     window = NS(as_pointer=lambda: 1)
-    region = NS(as_pointer=lambda: 2, type='WINDOW', tag_redraw=Mock())
+    region = NS(as_pointer=lambda: 2, type='WINDOW', width=600, height=400, tag_redraw=Mock())
     header = NS(as_pointer=lambda: 3, type='HEADER', tag_redraw=Mock())
     window.screen = NS(areas=[NS(type='IMAGE_EDITOR', regions=[header, region])])
     scene = ID(101, hud.compositor.PHOTO_TAG, 'current')
     scene.compositor_effects = [
-        NS(node_group=ID(i, hud.native_effects.KIND_TAG, kind), enable_for_preview=True)
-        for i, kind in [(4, hud.retouch_node.TYPE), (5, hud.film_preview.film_node.FILM_TYPE)]]
+        NS(node_group=NS(session_uid=i), enable_for_preview=True) for i in (4, 5)]
     space = NS(type='IMAGE_EDITOR', mode='VIEW', image=NS(type='COMPOSITING'))
     context = NS(window=window, window_manager=NS(windows=[window]), region=region, scene=scene,
                  space_data=space, workspace={'blender_raw_workspace': True})
@@ -50,10 +85,16 @@ def visibility():
         clock = replace(hud, 'monotonic', Mock(return_value=10.))
         tiles = replace(hud.viewport_tile, 'progress', Mock(return_value=None))
         replace(hud.jobs, '_pending', {('other', 'preview'): 0})
-        replace(hud.jobs, '_active', {('current', 'thumb'): ()})
+        running = NS(returncode=None), None, {}
+        replace(hud.jobs, '_active', {('current', 'thumb'): running})
         replace(hud.jobs, 'export_running', Mock(return_value=False))
         replace(hud.edited_preview, 'awaiting_viewer', Mock(return_value=True))
         replace(hud.adaptive_preview, '_worker', None)
+        replace(hud.adaptive_preview, '_intent', None)
+        replace(hud.adaptive_preview, '_swap', None)
+        replace(hud.smart_preview, '_pending', {})
+        replace(hud.smart_preview, '_running', None)
+        replace(hud.film_preview, '_pending', {})
         replace(hud.film_preview, '_job', None)
         replace(hud.film_preview, '_mask_job', None)
         stack.callback(hud._reset)
@@ -63,20 +104,26 @@ def visibility():
         space.image = None
         hud.jobs._pending['current', 'preview'] = 1
         hud._draw()
-        assert paint.call_args.args[1:] == ('Raw Reader', 0., None)
+        assert paint.call_args.args[1:] == ('Preparing preview', 0., None)
+        hud.jobs._active['current', 'preview'] = running
+        assert hud._stage(context) == ('Raw Reader', None)
         assert bpy.app.timers.is_registered(hud._pulse)
+        clock.return_value = 10.03
         assert hud._pulse() == hud._INTERVAL
         hud._pulse()  # one outstanding redraw until the region paints
         region.tag_redraw.assert_called_once()
         header.tag_redraw.assert_not_called()
 
         space.image = NS(type='COMPOSITING')
-        del hud.jobs._pending['current', 'preview']
-        hud.jobs._active['current', 'developer', 4, 6] = ()
+        hud.jobs._active['current', 'developer', 4, 6] = running
+        assert hud._stage(context) == ('Reader + Developer', None)
+        hud.jobs._active['current', 'preview'] = NS(returncode=0), None, {}
+        # A queued Reader and held result cannot obscure an active Developer.
         clock.return_value = 10.5
         hud._draw()
         assert paint.call_args.args[1:] == ('Raw Developer', .5, None)
         hud.jobs._active.clear()
+        hud.jobs._pending.clear()
 
         work = NS(uid='current', cancelled=False, speculative=True, developer=False, intent=(101, 'current'))
         hud.adaptive_preview._worker = work
@@ -87,17 +134,58 @@ def visibility():
         assert hud._stage(context) == ('Raw Developer', None)
         work.cancelled = True
         assert not hud._stage(context)
-        job = NS(key=(5, 'film'), switch_requested=False, cancelled=False)
-        mask = NS(key=(4, 'mask'), switch_requested=False, cancelled=False)
+        work.cancelled, work.intent = False, (102, 'current')
+        assert not hud._stage(context)
+        work.cancelled = True
+
+        # The Custom Compositor owns a nested Retouch. Its tree's type
+        # cannot determine which node is processing.
+        job = launch(scene, 5, hud.film_preview.film_node.FILM_TYPE)
+        mask = launch(scene, 4, hud.retouch_node.TYPE, nested=True)
         hud.film_preview._job, hud.film_preview._mask_job = job, mask
-        assert hud._stage(context) == ('Retouch + Film Simulation', None)
+        assert hud._stage(context) == ('Retouch + Film', None)
+        scene.compositor_effects[1].enable_for_preview = False
+        assert hud._stage(context) == ('Retouch', None)
+        scene.compositor_effects[1].enable_for_preview = True
+        scene.session_uid = 102
+        assert not hud._stage(context)
+        scene.session_uid = 101
         mask.cancelled = True
+        work.intent, work.developer, work.cancelled = (101, 'current'), False, False
+        assert hud._stage(context) == ('Reader + Film', None)
         tiles.return_value = (1, 4)
+        assert hud._stage(context) == ('Film + Reader', (1, 4))
+        mask.cancelled = False
+        assert hud._stage(context) == ('Film+Reader+Retouch', (1, 4))
+        work.cancelled = mask.cancelled = True
+        hud.jobs._pending['current', 'preview'] = 1
         assert hud._stage(context) == ('Film Simulation', (1, 4))
+        hud.jobs._pending.clear()
         tiles.return_value = (4, 4)
         assert hud._stage(context) == ('Film Simulation', None)
+        job.retire_at = 17.
+        assert not hud._stage(context)
+        job.retire_at = 0.
         job.switch_requested = True
         assert not hud._stage(context)
+
+        # A brief wait between successive jobs keeps the original clock.
+        hud.film_preview._pending[job.key] = 15.
+        clock.return_value = 11.
+        hud._draw()
+        assert paint.call_args.args[1:] == ('Preparing preview', 1., None)
+        hud.film_preview._pending.clear()
+        hud.smart_preview._pending[4, 'meter'] = 'here'
+        hud.smart_preview._running = ('elsewhere',)
+        assert hud._stage(context) == ('Preparing preview', None)
+        hud.smart_preview._running = ('here',)
+        assert hud._stage(context) == ('Raw Developer', None)
+        hud.smart_preview._pending.clear()
+        assert not hud._stage(context)
+        hud.adaptive_preview._intent = 101, 'current', 'decode', 0
+        with patch.object(hud.adaptive_preview, 'wants_decode', return_value=True):
+            assert hud._stage(context) == ('Preparing preview', None)
+        hud.adaptive_preview._intent = None
         app.is_job_running.side_effect = lambda key: key == 'COMPOSITE'
         assert hud._stage(context) == ('Compositing', None)
         context.window_manager.windows.append(NS())
@@ -122,5 +210,6 @@ def visibility():
 
 assert bpy.app.background and hud._handle is None and not hud._sessions
 coverage()
+cadence()
 visibility()
 print('PASS preview progress: ownership, stage, clock, tile coverage, redraw isolation and cleanup')

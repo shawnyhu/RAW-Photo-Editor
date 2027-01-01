@@ -10,7 +10,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 
 from . import (adaptive_preview, compositor, edited_preview, film_preview, gallery, jobs,
-               native_effects, retouch_node, smart_preview, viewer_background, viewport_tile)
+               retouch_node, smart_preview, viewer_background, viewport_tile)
 
 
 _handle = _shader = None
@@ -25,10 +25,45 @@ class _Session:
     identity: tuple
     started: float
     requested: float = 0.
+    sample: float = 0.
+    due: float = 0.
+    interval: float = _INTERVAL
     total: int = 0
     fill: float = 0.
     target: float = 0.
     changed: float = 0.
+
+    def painted(self, now):
+        # Reuse Blender's own repaints during navigation. Only measure redraws
+        # we requested, including the time after POST_PIXEL until the next
+        # event loop turn (GPU presentation can block there).
+        if not self.requested:
+            self.due = now + self.interval
+        self.requested = 0.
+
+    def needs_redraw(self, now):
+        if self.requested:
+            # A blocked event loop can run timers before the next paint.
+            # Re-tag a lost request without resetting the visible clock.
+            if now - self.requested < 1.:
+                return False
+            self.requested = self.sample = now
+            return True
+        if self.sample:
+            turn = now - self.sample
+            self.sample = 0.
+            # A WINDOW redraw includes the entire image. Let other events
+            # through after a slow turn, then ramp back up on fast turns.
+            if turn > .045:
+                self.interval = min(.20, max(self.interval, turn * 2.))
+                self.due = max(self.due, now + min(.10, turn))
+            elif turn < .035:
+                self.interval = max(_INTERVAL, self.interval * .75)
+        if now < self.due:
+            return False
+        self.sample = self.requested = now
+        self.due = now + self.interval
+        return True
 
     def fraction(self, elapsed, counts):
         """Smooth newly confirmed coverage. Never extrapolate beyond delivered tiles."""
@@ -44,26 +79,42 @@ class _Session:
         return value
 
 
-def _processing(scene):
-    """Identify running cards from job ownership, never their last saved status."""
-    running = {job.key[0] for job in (film_preview._job, film_preview._mask_job)
-               if job and not job.cancelled and not job.switch_requested}
-    if not running and not smart_preview._pending:
-        return
-    labels = []
-    for effect in scene.compositor_effects:
-        tree = effect.node_group
-        if not tree or not effect.enable_for_preview:
+def _processing(scene, uid):
+    """Report active nodes separately from work that is only queued."""
+    active = set()
+    waiting = any(k[0] == uid and k[1] in ('preview', 'developer') for k in jobs._pending)
+    for key, (process, _, _) in jobs._active.items():
+        if key[0] == uid and key[1] in ('preview', 'developer'):
+            # A completed Reader can be held until a composite finishes.
+            if process.returncode is None:
+                active.add('Reader' if key[1] == 'preview' else 'Developer')
+            else:
+                waiting = True
+    worker = adaptive_preview._worker
+    if (worker and worker.uid == uid and not worker.cancelled
+            and (not worker.intent or worker.intent[0] == scene.session_uid)
+            and (not worker.speculative or (worker.intent and worker.intent == adaptive_preview._intent))):
+        active.add('Developer' if worker.developer else 'Reader')
+
+    if not (film_preview._job or film_preview._mask_job or film_preview._pending or smart_preview._pending):
+        return active, waiting
+    # Never walk the internal node graph, poll a process or stat its files
+    # from a draw. A Custom Compositor can own both a mask and a Film job.
+    enabled = {effect.node_group.session_uid for effect in scene.compositor_effects
+               if effect.enable_for_preview and effect.node_group}
+    for job in (film_preview._job, film_preview._mask_job):
+        if not job or job.cancelled or job.switch_requested or job.retire_at or not job.activity:
             continue
-        if tree.session_uid in running:
-            label = 'Retouch' if tree.get(native_effects.KIND_TAG) == retouch_node.TYPE else 'Film Simulation'
-        elif any(key[0] == tree.session_uid for key in smart_preview._pending):
-            label = 'Raw Developer'
-        else:
-            continue
-        if label not in labels:
-            labels.append(label)
-    return ' + '.join(labels)
+        owner, root, kind = job.activity
+        if owner == scene.session_uid and root in enabled:
+            active.add('Retouch' if kind == retouch_node.TYPE else 'Film')
+    for token, source in smart_preview._pending.items():
+        if token[0] in enabled:
+            if smart_preview._running and smart_preview._running[0] == source:
+                active.add('Developer')
+            else:
+                waiting = True
+    return active, waiting or any(key[0] in enabled for key in film_preview._pending)
 
 
 def _stage(context):
@@ -75,26 +126,33 @@ def _stage(context):
         return
     if not image and not edited_preview.awaiting_viewer(context):
         return
-    if jobs.developing(uid):
-        return ('Raw Reader' if (uid, 'preview') in jobs._active or (uid, 'preview') in jobs._pending
-                else 'Raw Developer'), None
-    worker = adaptive_preview._worker
-    if (worker and worker.uid == uid and not worker.cancelled
-            and (not worker.speculative or worker.intent == adaptive_preview._intent)):
-        return ('Raw Developer' if worker.developer else 'Raw Reader'), None
+    active, waiting = _processing(scene, uid)
     counts = viewport_tile.progress(scene, context.region) if image else None
     if counts and 0 <= counts[0] < counts[1]:
-        return 'Film Simulation', counts
-    label = _processing(scene)
-    if label:
-        return label, None
+        active.add('Film')
+    else:
+        counts = None
+    if len(active) == 1:
+        card = active.pop()
+        titles = {'Reader': 'Raw Reader', 'Developer': 'Raw Developer', 'Film': 'Film Simulation'}
+        return titles.get(card, card), counts
+    if active:
+        # Compact simultaneous labels to leave space for elapsed time.
+        # Keep Film first when the count belongs to its visible tiles.
+        order = ('Film', 'Reader', 'Developer', 'Retouch') if counts else ('Reader', 'Developer', 'Retouch', 'Film')
+        names = [name for name in order if name in active]
+        if len(names) > 2:
+            return '+'.join('Dev' if n == 'Developer' else n for n in names), counts
+        return ' + '.join(names), counts
     # Blender reports the merged compositor job, not its current internal node.
     # The global flag alone does not identify the owner in a multi-window session.
     swap = adaptive_preview._swap
     if ((swap and swap[0] == scene.session_uid)
             or (bpy.app.is_job_running('COMPOSITE') and len(context.window_manager.windows) == 1)):
         return 'Compositing', None
-    if edited_preview.fitting(scene):
+    if (waiting or edited_preview.fitting(scene)
+            or (adaptive_preview._intent and adaptive_preview._intent[0] == scene.session_uid
+                and adaptive_preview.wants_decode(uid))):
         return 'Preparing preview', None
 
 
@@ -166,7 +224,7 @@ def _draw():
         session = _sessions[key] = _Session(identity, now)
         if not bpy.app.timers.is_registered(_pulse):
             bpy.app.timers.register(_pulse, first_interval=_INTERVAL)
-    session.requested = 0.
+    session.painted(now)
     _paint(context, stage[0], now - session.started, stage[1])
 
 
@@ -185,11 +243,10 @@ def _pulse():
                     continue
                 key = _key(window, region)
                 session = _sessions.get(key)
-                if session and (not session.requested or now - session.requested < 1.):
+                if session and region.width > 1 and region.height > 1:
                     visible.add(key)
-                    if not session.requested:
+                    if session.needs_redraw(now):
                         region.tag_redraw()
-                        session.requested = now
     for key in _sessions.keys() - visible:
         del _sessions[key]
     return _INTERVAL if _sessions else None

@@ -621,7 +621,9 @@ def publish_native(folder, *, painted=False):
                 if case in ('zoom_out', 'zoom_return', 'zoom_edit', 'zoom_expire'):
                     views.return_value = (fit,)
                     detail.demand = ((.6, .3), (48, 32))
+                    before_fit = tile.time.monotonic()
                     tile.poll(scene, views.return_value)
+                    assert detail.fit_until >= before_fit + 4.
                     assert tile._detail is detail and detail.unconfirmed and not detail.demand
                     assert not job.deferred.invalidated() and not s.inbox.exists()
                     if case == 'zoom_edit':
@@ -631,7 +633,10 @@ def publish_native(folder, *, painted=False):
                             tile.poll(scene, views.return_value)
                         assert not tile.active() and job.deferred.invalidated()
                     elif case != 'zoom_out':
-                        tile.poll(scene, (s.view,))
+                        # A delayed 1:1 event must reuse the original scan,
+                        # while even a late exposure/source edit invalidates it.
+                        with patch.object(tile.time, 'monotonic', return_value=detail.fit_until - .8):
+                            tile.poll(scene, (s.view,))
                         if case == 'zoom_edit':
                             assert not tile.active() and job.deferred.invalidated()
                         else:

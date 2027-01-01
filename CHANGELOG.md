@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.35 — 2027-01-01
+
+- The progress indicator follows the actual window refresh rate. During zooming and panning it uses existing redraws, and after a slow frame it gives the editor time to handle input. Simultaneous preview jobs share the label below the bar. Waiting jobs no longer hide the active node.
+- An in-flight full scan can survive a delayed return from Fit to 1:1. Its photo, controls and current view are revalidated before display.
+
 ## 1.5.1-beta.34 — 2027-01-01
 
 - The top left of the photo viewer now shows a live activity bar, the running node or compositor stage, elapsed time and available tile counts. It clears when the preview settles.
