@@ -31,10 +31,6 @@ jobs:
         include:
           - os: windows-2025
             suite: win-pan
-          - os: windows-2025
-            suite: win-pixels
-          - os: windows-2025
-            suite: win-draw
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

@@ -610,7 +610,12 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
         # completed Film, signature, framing and pixel (or matching passive
         # draw) have all passed, start watching the full frame immediately.
         # Keep the ordinary stability interval for native and ungraded views.
-        awaiting_fit = bool(stage == 'first fit' and not during_film and look and 'fit' not in look and
+        # Reader navigation waits for its own in-flight trigger below. A
+        # deferred scan can invalidate Ready before a second Fit sample,
+        # leaving the test waiting for a frame it already verified.
+        wait_for_reader = reader_zoom or reader_switch
+        awaiting_fit = bool(stage == 'first fit' and (not during_film or wait_for_reader)
+                            and look and 'fit' not in look and
                             size and size != (WIDTH, HEIGHT) and matched)
         sample = observe_look(look, region, photo, viewer, size) if look and size and matched else None
         if awaiting_fit and 'fit' in look:
