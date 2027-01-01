@@ -668,9 +668,14 @@ beta.31 允许在上述 1.5 秒剩余窗口暂存恰好完成的任务。回到 
 
 beta.32 只为 Mac 上同一已热身进程接手的六节点大 JPEG 首块放宽期限。在 2.5 秒时若仍符合条件，调度器允许继续到图块首次绘制或起始后 4 秒，先到者为准。尚未领取、进程已退出、失效、已显示或独立进程的请求没有额外时间。这是调度检查，不保证操作系统会在期限内安排绘制。既有内存上限和常规 Reader 回落保持不变。
 
+beta.33 处理全幅 Film 结果就绪后的另一次读取。Blender 5.3 会逐个执行启用的场景效果，单独绕开 Film Position 的位置输入仍会读取原图。只有按上述流程移交的完整图像、六张标准卡片和未修改的 Retouch、Transform 可以进入 `scan_preview.begin`。它核验已载入的 Film 尺寸、冷 Reader 文件、两个原生代理、连线和独占的效果根组。子图在此处只读，新建的根组和代理引用同一子图时，子图的用户计数可能为三。后台真正改动子图的 `_detach_centered` 仍检查独占性。
+
+临时跳过只作用于 Reader 和 Developer 的两个隐藏代理，不能修改用户的卡片或效果开关。依赖图更新和空闲计时器复核当前场景、画面和控制值。Film 输出失效、保存和渲染会恢复代理。撤销、重做和加载后按标记清理，工作进程加载独立快照时也会恢复。不要跨回调保留节点或图像的 RNA 对象。
+
 在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
 
 ```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/scan_preview.py
 blender -b --offline-mode --python-exit-code 1 -P tests/staged_detail.py
 blender -b --offline-mode --python-exit-code 1 -P tests/viewer_resolution.py
 blender -b --offline-mode --python-exit-code 1 -P tests/film_switch.py
@@ -679,8 +684,10 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/context_probe.py -P tests/focus_history_ui.py -P tests/adaptive_preview_ui.py -- /tmp/keys-ok --pinned-paint
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.31.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.32.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.33.zip
 ```
 
+- `PERF_LARGE_PROXY` 在停止计时并核对 Film 和 Viewer 后记录六个代理的静音状态。`110000` 还要求关闭 Film 的预览开关后，通过一次正常的视图层更新恢复处理，再读取全幅 Reader 核对像素。对照包为 `000000`。
 - `PERF_LARGE_HANDOFF` 以选片为零点。`submits` 含被废弃的整图请求。各 Film 时间对应最后一个原尺寸请求。`film_ready_s` 是主机首次处理完成文件的时间，包含调度延迟。`reader_bind_s` 只计 `apply_image` 调用，完整载入另见 `PERF_LARGE_LOAD`。
 - `scan_samples` 和 `scan_busy` 从首块和最后一次整图提交均已发生时算起，截止主机处理完成文件之前。心跳名义间隔 20 ms。没有回调的停顿不会被计为忙样本，需另看 `max_ms` 与 `peak_calls`。
 - `PERF_LARGE_PAN` 用 Blender 的平移操作，测量到首次 POST_PIXEL 中视口中心移动至少四个原图像素的时间。每步另计定时器调度和前一操作积压。它不能证明新区域已产生独立的高清图块。

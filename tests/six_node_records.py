@@ -44,8 +44,10 @@ baseline, previous_sha = {
     '1.5.1-beta.30': ('1.5.1-beta.29', 'dd469061b7e9bb02a8e13650d163d411e3892d158439459fe5b0cde9c81cb232'),
     '1.5.1-beta.31': ('1.5.1-beta.30', '9a9eba8c871442ecb2fef50e3480ded64809f40b5a154fc7a2f5c988713bef44'),
     '1.5.1-beta.32': ('1.5.1-beta.31', '1b4041f4490bc53eeb98d7b60b43f9d12870cb65d8c3bf1ade7926764ca0e062'),
+    '1.5.1-beta.33': ('1.5.1-beta.32', '656fa025152d54b5c8ba8ea37800ffe5d0668894e71686b58658f027e27de01c'),
 }[candidate]
-check_late = candidate == '1.5.1-beta.32'
+check_scan = candidate == '1.5.1-beta.33'
+check_late = check_scan or candidate == '1.5.1-beta.32'
 check_lazy_reader = check_late or candidate == '1.5.1-beta.31'
 check_roundtrip = check_lazy_reader or candidate == '1.5.1-beta.30'
 check_painted = check_roundtrip or candidate == '1.5.1-beta.29'
@@ -815,6 +817,20 @@ def check_reader_transfer(row):
         assert flags[:3] == ['0'] * 3 and float(row['photo_pixel_ms']) == 0
     else:
         assert flags == ['1'] * 6 and float(row['photo_pixel_ms']) > 0
+    if check_scan:
+        # A successful probe verifies normal evaluation on disabling Film,
+        # before requesting any original pixels for hashing.
+        bypass = row['version'] == candidate and lazy
+        assert row['proxy'] == ('110000' if bypass else '000000')
+        assert flags[3:] == ['0' if bypass else '1'] * 3
+        # Largest recorded PRE_VIEW to POST_VIEW overlap, which may
+        # differ from the longest heartbeat interval in this run.
+        calls = json.loads(row['view_gap_calls'])
+        assert 0 <= calls.get('pre_to_post_view', 0.) <= float(row['view_gap_ms']) + .02
+        assert 0 < float(row['view_gap_ms']) <= float(row['max_ms']) + .1
+        assert row['view_gap_phase'] and row['view_gap_next']
+        if row['scenario'] == 'trip':
+            assert row['redraw_ready_resident'] == flags[3]
     ready = float(row['film_ready_s'])
     finished = float(row['film_finished_s'])
     assert abs((finished - ready) * 1000 - float(row['handoff_ms'])) < .002
@@ -846,7 +862,7 @@ def check_redraw(row):
         else:
             assert row['deferred'] == '0' and int(row['scan_busy']) > 0
     else:
-        assert row['scenario'] in ('wait', 'trip') and not any(delay)
+        assert row['scenario'] in ('wait', 'trip', 'pan') and not any(delay)
     timing = {k.removeprefix('redraw_'): float(v) for k, v in row.items() if k.startswith('redraw_') and v}
     if row['scenario'] == 'trip':
         assert 0 < timing['operator_ms'] <= timing['timer_ms']
@@ -873,7 +889,7 @@ def check_painted_zoom(platform):
     else:
         ref, count = 'guard', 5
     verified = [r for r in rows(f'{baseline}-{ref}.csv') if r['version'] == baseline]
-    assert len(verified) == (6 if check_late else 1)
+    assert len(verified) == (4 if check_scan else 6 if check_late else 1)
     reference = verified[0]
     for r in verified:
         assert r['installer_sha256'] == previous_sha
@@ -942,7 +958,11 @@ def check_painted_zoom(platform):
         if check_lazy_reader:
             assert a['original_sha256'] == b['original_sha256']
     assert len(orders) == len(pairs)
-    if check_late:
+    if check_scan:
+        scenarios = ('trip', 'pan')
+        assert all(r['deferred'] == '1' for r in chain.from_iterable(pairs.values()))
+        print('PASS', platform, 'no redundant Reader load across native redraws, Film off wakes both groups')
+    elif check_late:
         assert {scenario for scenario, order in orders} == {'late', 'wait', 'trip'}
         scenarios = ('late',)
     else:
@@ -1012,7 +1032,9 @@ def check_retry_suite(platform, cases):
         required += ('cache_buffers', 'memory_reclaim')
     if check_painted:
         required += ('film_switch',)
-    assert len(cases) == 29 + 2 * int(check_memory) + int(check_painted)
+    if check_scan:
+        required += ('scan_preview',)
+    assert len(cases) == 29 + 2 * int(check_memory) + int(check_painted) + int(check_scan)
     assert all(cases[k]['version'] == candidate for k in required)
     check_idle_previews(cases)
     check_reused_exports(cases)

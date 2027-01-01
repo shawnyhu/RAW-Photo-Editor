@@ -19,6 +19,7 @@ ROOT_FILES = {
     "docs/workflow.md", "docs/development.md", "docs/development-log.md", "docs/render-audit.md",
     "docs/benchmarks/preview-comparison.md", "docs/benchmarks/public-preview-evidence.md",
     "docs/benchmarks/1.5.1-beta.32-pipeline.csv", "docs/benchmarks/1.5.1-beta.32-reader.csv",
+    "docs/benchmarks/1.5.1-beta.33-pipeline.csv", "docs/benchmarks/1.5.1-beta.33-reader.csv",
     "docs/benchmarks/1.5.1-beta.31-history.csv",
     "docs/benchmarks/1.5.1-beta.31-pipeline.csv", "docs/benchmarks/1.5.1-beta.31-reader.csv",
     "docs/benchmarks/1.5.1-beta.30-pipeline.csv", "docs/benchmarks/1.5.1-beta.30-return.csv",

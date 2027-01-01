@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.32**.
+This guide covers **RAW Photo Editor 1.5.1-beta.33**.
 
 ## Originals and adjustments
 
@@ -54,7 +54,7 @@ If your Mac has too little memory for the full preview, the editor can release r
 
 If an early read fails while you zoom in, the editor can try the regular read immediately. To limit disk use during fast browsing, it stops starting early reads when unrequested files reach eight items or the remaining allowance is too small for another photo. This separate 512 MiB allowance counts compressed and uncompressed files. A full-resolution preview request releases its entry. No extra controls are needed.
 
-On a Mac, when you zoom into a compatible JPEG over 24 MP and up to 33 MP, the first detailed area can stay visible while Film scans the full image. With a warm renderer and enough memory, the editor updates Raw Reader and Film together when the scan is ready. Blender can set the canvas size from the verified Reader dimensions and load the pixels later. You may still notice a pause when the final preview takes over.
+On a Mac, when you zoom into a compatible JPEG over 24 MP and up to 33 MP, the first detailed area can stay visible while Film scans the full image. With a warm renderer and enough memory, the editor updates Raw Reader and Film together when the scan is ready. With all six standard effects enabled and no Retouch or Transform edits, the editor can now show the finished scan without also loading the full Reader image into Blender during the redraw. Turning off Film Simulation or changing the workflow brings the live input back automatically. You may still notice a pause while Blender loads the scan and composites the final preview. Saving and rendering use the normal effect chain.
 
 If the shared renderer has already picked up a slow first tile, the editor can give it an extra 1.5 seconds to appear. You can continue to pan, edit or change photos. This grace period does not change the resolution or Film settings.
 
