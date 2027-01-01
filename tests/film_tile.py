@@ -431,3 +431,27 @@ with TemporaryDirectory() as scratch:
             engine.render_rgba(np.ones((16, 16, 4), np.float32), grain=True, grain_model=1,
                                _draft=True, _tile=(128, 128, 0, 0))
 print('PASS full-EV Film detail, shared preview pipeline, linear RGBA and edge parity', flush=True)
+
+if '--real-film' in sys.argv and sys.platform == 'darwin':
+    with TemporaryDirectory() as scratch, engine.preview_session():
+        folder = Path(scratch)
+        for dims in ((1280,768), (1537,1057), (2414, 1350)):
+            w, h = dims
+            source, dest = folder/'chart.exr', folder/'tile.npy'
+            chart(source,dims,3)
+            for recipe in (RECIPE, grain_recipe()):
+                ref = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
+                for center in ((.57,.41),(.62,.425),(.28,.52),(.03,.97)):
+                    errors=[]
+                    for pad in (0,16,32,64):
+                        plan=film_tile.plan(recipe,dims,center,(185,151))
+                        x,y,right,top=plan['box']
+                        l,b,r,t=plan['padded']
+                        l=max(0,l-pad)
+                        t=min(h,t+pad)
+                        plan['padded']=l,max(0,b-pad),min(w,r+pad),t
+                        plan['recipe']['_tile']=(*dims,l,h-t)
+                        film_tile.render(plan,source,.375,dest)
+                        delta=np.abs(np.load(dest,allow_pickle=False)-ref[y:top,x:right])
+                        errors.append([float(delta.max()),float(delta[48:-48,48:-48].max()),int(np.count_nonzero(delta))])
+                    print('PERF_SUPPORT', w,h,recipe['grain'],center,errors, flush=True)
