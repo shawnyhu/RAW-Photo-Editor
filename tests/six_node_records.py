@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9 through beta.12 and beta.15–16 against the tested ZIP."""
+"""Check the six-card measurements for beta.9 through beta.12 and beta.15–18 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
@@ -27,8 +27,12 @@ baseline, previous_sha = {
     '1.5.1-beta.12': ('1.5.1-beta.11', 'daf2ef7fc3e1940bd9dbbaef7c1a8025b50a34560d656e523d9444b6544f9056'),
     '1.5.1-beta.15': ('1.5.1-beta.12', '29b4ed5e074e168168b23701467958dcef26b3ad80c4876065fd599ef7994d64'),
     '1.5.1-beta.16': ('1.5.1-beta.15', 'dcf2f8b7eefb6dd04b025530a52b49f83c724dd79912bc064f39d147ebb18322'),
+    '1.5.1-beta.17': ('1.5.1-beta.16', '8c4cb8df058ba4466d58070b5ee7bec4fd8136260904aaadbe48eb0932679885'),
+    '1.5.1-beta.18': ('1.5.1-beta.17', '7c68fc67277936f100d51782f83d2378231a231d1ddbfe297d54d85cbb02a939'),
 }[candidate]
-check_output = candidate == '1.5.1-beta.16'
+check_gallery = candidate == '1.5.1-beta.18'
+check_reader = check_gallery or candidate == '1.5.1-beta.17'
+check_output = check_reader or candidate == '1.5.1-beta.16'
 check_regions = check_output or candidate == '1.5.1-beta.15'
 check_schedule = check_regions or candidate == '1.5.1-beta.12'
 check_resident = check_schedule or candidate == '1.5.1-beta.11'
@@ -82,6 +86,75 @@ def check_switch_output(cases):
         assert after['switch_created'] == '1' and int(after['switch_reused']) >= 2
 
 
+def check_return(cases):
+    assert cases['cache_buffers']['version'] == candidate
+    tags = ['light-old', 'light-new', 'light-new2', 'light-old2', 'trace-old', 'trace-new']
+    visits = [cases['adaptive_preview_ui-' + tag] for tag in tags]
+    assert len({row['job'] for row in visits}) == 1
+    for tag, row in zip(tags, visits):
+        assert row['version'] == (baseline if 'old' in tag else candidate)
+        assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production'
+        assert (row['width'], row['height']) == ('3600', '2400')
+        assert row['return_film'] == row['return_fit'] == 'True'
+        assert row['return_reader'] in ('True', 'False')
+        for path in ('open_photo', 'set_dimensions'):
+            assert int(row[path + '_calls']) > 0 and float(row[path + '_ms']) >= 0
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms'])
+        assert 0 <= float(row['handoff_drift_px']) < 3
+        passive = tag.startswith('light')
+        finish = float(row['return_ready_s' if passive else 'switch_fit_s'])
+        assert 0 < float(row['cache_draw_s']) < finish < float(row['process_s'])
+        if passive:
+            assert int(row['read_count']) == float(row['max_read_ms']) == 0
+            assert not row['switch_fit_s'] and not row['zoom_viewer_s']
+            assert abs(float(row['max_no_read_ms']) - float(row['max_ms'])) < .1
+            assert float(row['drawn_s'] or row['zoom_ready_s']) > 0
+            for field in ('passive_film_sha256', 'passive_viewer_sha256'):
+                assert re.fullmatch('[0-9a-f]{64}', row[field])
+                assert row[field] == visits[0][field], (tag, field)
+        else:
+            assert int(row['read_count']) > 0 and float(row['max_read_ms']) > 0
+            assert not row['return_ready_s'] and float(row['zoom_viewer_s']) > 0
+
+
+def check_gallery_visits(cases):
+    for tag in ('look', 'large'):
+        row = cases['adaptive_preview_ui-' + tag]
+        assert row['version'] == candidate
+        for i in range(2, 5):
+            assert 0 < float(row[f'paint{i}_s']) < float(row[f'native{i}_s'])
+    assert cases['adaptive_preview_ui-large']['promotions'] == '2'
+    for tag in ('light-old', 'light-new', 'light-new2', 'light-old2', 'trace-old', 'trace-new'):
+        row = cases['adaptive_preview_ui-' + tag]
+        assert int(row['read_small_calls']) >= 0 and float(row['read_small_ms']) >= 0
+        assert 0 <= int(row['gallery_reused']) <= int(row['reuse_thumbnail_calls'])
+        if row['version'] == baseline:
+            assert row['gallery_reused'] == '0'
+        if row['gallery_reused'] != '0':
+            assert row['read_small_calls'] == '0' and float(row['read_small_ms']) == 0
+            assert row['version'] == candidate
+    assert any(cases['adaptive_preview_ui-light-' + tag]['gallery_reused'] == '1'
+               for tag in ('new', 'new2'))
+
+
+def check_transport(process):
+    assert process['version'] == candidate
+    with (folder / f'{candidate}-reader.csv').open(newline='', encoding='utf-8') as stream:
+        rows = [r for r in csv.DictReader(stream) if r['platform'] == process['platform']]
+    assert len(rows) == 8
+    for row in rows:
+        for key in ('job', 'run', 'installer_sha256'):
+            assert row[key] == process[key]
+        assert (row['width'], row['height']) == ('3600', '2400')
+        assert all(float(row[k]) > 0 for k in ('write_ms', 'load_ms', 'reload_ms', 'file_bytes'))
+        assert re.fullmatch('[0-9a-f]{64}', row['rgba_sha256'])
+    for kind in ('jpeg', 'camera_rgb'):
+        group = [r for r in rows if r['source'] == kind]
+        assert [int(r['trial']) for r in group] == [1, 2, 3, 4]
+        assert [r['codec'] for r in group] == ['zip', 'none', 'none', 'zip']
+        assert len({r['rgba_sha256'] for r in group}) == 1
+
+
 targets = ('Windows', 'macOS-26', 'macOS-15') if check_resident else ('Windows', 'macOS-26')
 platforms = (args.platform,) if args.platform else targets
 for platform in platforms:
@@ -113,7 +186,15 @@ for platform in platforms:
     expected = 41 if repeat_windows else 37
     if check_resident:
         expected = 71 if check_output else 65 if check_regions else 60 if check_schedule else 46
-    assert len(rows) == expected
+    if check_reader:
+        expected += 8
+        check_return(cases)
+        if check_gallery:
+            expected += 1
+            check_gallery_visits(cases)
+        else:
+            check_transport(cases['reader_transport_benchmark'])
+    assert len(rows) == expected, (platform, len(rows), expected)
     if check_resident:
         assert {'film_transport', 'film_exchange', 'viewport_queue', 'viewer_priority'} <= cases.keys()
         new2, old2, live_old, zoom_old, zoom = [

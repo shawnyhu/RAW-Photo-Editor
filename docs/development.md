@@ -455,6 +455,39 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.16.zip
 - `PERF_REGION_WORKER` 中 `start_s`、`submit_s` 记录从按键到发起和完成派发下一张 Film 的时间，`bind_s`、`bound_s` 为其开始和完成绑定。场景变化时间与 `LOOK_FIT switch` 的首屏时间单列。按键时旧任务未完成，不代表事件真正送达时它仍在运行。确认两个进程对象相同、设备仅创建一次、累计至少复用两次，另查 `killed` 与 `cancelled`。
 - `PERF_SWITCH_FRAME` 比较同机下一张可见适屏图的完整 Film 与 Viewer 摘要。记录颜色、分辨率、图像身份与签名后再读回，仅用于测试。读取时间不计入首屏时间。正常整图及导出仍由上面的独立测试分别核对。
 
+#### 切回照片、主线程间隔与 Reader 交换（1.5.1-beta.17）
+
+在 Blender 5.3.1 两个独立配置中安装 beta.16 和 beta.17。先让蓝色测试卡完成六节点原尺寸预览，再打开红色卡，在 Film 扫描中放大和平移，等细节接管，再按方向键返回蓝色卡。两张均为 3600×2400 JPEG，开 Eterna 250、Production 颗粒和 Auto Level。每次重启 Blender 并给窗口测试一个新的标记文件路径。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/cache_buffers.py
+blender -b --offline-mode --python-exit-code 1 -P tests/reader_transport_benchmark.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/ready.txt --learn-scan --trace-gaps --trace-passive
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/sample.txt --learn-scan --trace-gaps
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.17.zip
+```
+
+- `cache_buffers.py` 在后台使用真实 EXR 和隔离的窗口状态验证缓存清理。旧版可以丢掉仍有余量保留的 Reader。另测图像丢失、非缓存图像、内存上限、活跃与已修改图像、合成忙碌及无窗口模式。
+- `--trace-passive` 按旧、新、新、旧顺序运行。计时中禁止测试脚本切片读取 Blender Image。仍检查场景、图像归属、预览签名、尺寸、焦点及局部帧缓冲的线对。若整图先就绪，只报告 `PERF_ZOOM_READY`。回到蓝色卡后继续观察至少 1.15 秒，停掉心跳，再读完整 Film 和 Viewer 浮点数据，验证有限值、中心颜色和两种摘要。同机四组必须分别相同。
+- 省略 `--trace-passive` 时按旧、新各跑一次，保留每次颜色、画布和对比度验证。`LOOK_*` 包含实际读回成本。`PERF_READY_*` 记录满足检查的时刻，不能与前者直接比较。`PERF_RETURN_PAINT` 是按键至缓存纹理绘制调用返回的时间，无法测量显示器何时呈现。`PERF_RETURN_COST` 对同一次切换分别统计打开照片和读取尺寸的调用次数与总毫秒数，存在嵌套。
+- 定时器目标间隔 20 毫秒。`PERF_GAP` 最多列出 24 个大于等于 80 毫秒的长间隔，附起止阶段、合成任务状态、重绘回调次数及函数重叠耗时。重叠时间不能相加，边界状态不能证明整段都在合成。最长间隔不等同于可见卡顿时长。`probe_read` 只统计测试脚本的 Image 切片，插件自己的读回始终保留。
+- `reader_transport_benchmark.py` 单独按 ZIP、无压缩、无压缩、ZIP 各写一次全浮点 EXR。输入为含噪纹理经 JPEG 编解码后的图像和模拟解马赛克后的相机 RGB。记录写入、创建 Blender Image 并读入、释放缓冲后重载及字节数。对比完整 RGBA、白平衡和测光数据。未清除系统页缓存，不能据此推算冷磁盘速度。此实验不修改插件的存储格式。
+
+#### 已保存缩略图的适屏回访（1.5.1-beta.18）
+
+沿用上一节切图测试，改为同机 beta.17 对 beta.18，使用本版探针。普通读回与被动计时均保留。增加以下窗口检查。
+
+```sh
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/fit_revisit_ui.py -P tests/adaptive_preview_ui.py -- /path/to/look.txt --auto-look
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/fit_large_ui.py -P tests/fit_revisit_ui.py -P tests/adaptive_preview_ui.py -- /path/to/large.txt --large-fit
+blender -b --offline-mode --python-exit-code 1 -P tests/fit_cache.py
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.18.zip
+```
+
+- 窗口测试对每张卡使用原生 Viewer 完成检查，再往返切换三次。缓存绘制需通过当前照片、朝向和真实帧缓冲颜色验证。1244 万像素的大图检查两次从适屏代理到原尺寸的缓存升级，确认大图读回上限不变。
+- 记录 `PERF_RETURN_COST` 中按键后的 `_read_small` 和 `reuse_thumbnail` 次数与毫秒数。仅当 `PERF_GALLERY_REUSE True` 出现时才能认定主动复用。只看 `_read_small` 为零会把结束过早、作业忙碌或被取消混进来。普通读回测试可能早于缩略图定时器退出，优先检查被动计时。
+- `fit_cache.py` 覆盖同值但属于另一轮的合成结果、同尺寸换图、缩略图替换或缺失、另一个视口、合成中断、再次调参、导出、忙碌、残留覆盖层与空帧恢复。计时测试完成后再独立核对整幅浮点摘要。切换场景的事件时间、GPU 绘制提交、完整合成就绪与实际像素取样分列记录。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

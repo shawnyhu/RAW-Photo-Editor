@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.16**.
+This guide covers **RAW Photo Editor 1.5.1-beta.18**.
 
 ## Originals and adjustments
 
@@ -22,7 +22,11 @@ The first preview fits the editor. Pause on a photo and the Viewer automatically
 
 When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
 
+For photos over 4 and up to 12 megapixels, a completed, uninterrupted return to the same Fit can keep the existing gallery thumbnail. This saves a full-frame readback. Blender still renders the native Viewer.
+
 Above 12 megapixels, eligible photos with **As Shot** exposure reuse the earlier Fit after the original-size render has confirmed the same settings. This avoids reading the full canvas again. Fine texture, grain and automatic levels can look different in a small preview. Wait for the native image to judge them at **1:1**. This temporary display never enters an export.
+
+Blender can also keep a recent decoded image in memory so returning to it skips a file read. Closed previews and oversized buffers that have already been dropped free their slots immediately. The editor limits inactive decoded buffers to 384 MiB and protects images still in use.
 
 When memory or space for the preview cache is tight, the Viewer can keep a smaller preview and load the extra detail as you zoom. A full Film scan can still take time, especially on large images.
 
