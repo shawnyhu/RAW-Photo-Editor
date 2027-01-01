@@ -30,7 +30,9 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            suite: mac-quality26
+            suite: mac-earlyreservepan26
+          - os: macos-15
+            suite: mac-earlyreservetrip15
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
