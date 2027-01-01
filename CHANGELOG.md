@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.23 — 2027-01-01
+
+- The Image Editor can check a composited photo’s dimensions using the native display geometry. This avoids copying a full frame from the GPU just to check its size during zoom, Fit and preview handoff. Ambiguous views still use Blender’s image dimensions.
+
 ## 1.5.1-beta.22 — 2027-01-01
 
 - Eligible six-card previews keep the fitted photo visible while Film processes the full decode. Reader and Film switch together after validation, so a photo switch or a zoom can take priority over an intermediate composite.

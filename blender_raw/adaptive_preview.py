@@ -640,7 +640,8 @@ def _draw_header(self, context):
                 row.enabled = True
                 output = max(scene.render.resolution_x, scene.render.resolution_y)
                 actual = round(output * source_edge(photo) / max(1, *photo.image.size))
-                inspecting = preview_view.at_actual_pixels(space.zoom_percentage * max(space.image.size) / 100., actual)
+                size = preview_view.viewer_size(scene, context.area)
+                inspecting = preview_view.at_actual_pixels(space.zoom_percentage * max(size) / 100., actual)
         row.operator(BR_OT_actual_pixels.bl_idname, text='Fit' if inspecting else '1:1',
                      icon='FULLSCREEN_ENTER' if inspecting else 'ZOOM_SELECTED')
         if context.workspace and context.workspace.get('blender_raw_workspace'):

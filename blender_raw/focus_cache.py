@@ -318,7 +318,7 @@ def reuse_thumbnail(scene, photo, token, viewer, painted):
         if area.spaces.active.image != viewer or not _display(scene, area.spaces.active):
             return False
         view = preview_view._snapshot(window, area, region)
-        return (view.key == item.view.key and view.size == item.view.size == tuple(viewer.size)
+        return (view.key == item.view.key and view.size == item.view.size == preview_view.viewer_size(scene, area, region)
                 and view.size == (scene.render.resolution_x, scene.render.resolution_y)
                 and item.stamp == focus_stamp.stamp(scene, photo, stack=token[2]))
     except (AttributeError, IndexError, KeyError, MemoryError, OSError, ReferenceError, RuntimeError,
@@ -441,7 +441,7 @@ def show_fit(context, photo):
             return
         _, area, region = viewers[0]
         space = area.spaces.active
-        if not _display(scene, space) or tuple(space.image.size) != item.view.size:
+        if not _display(scene, space) or preview_view.viewer_size(scene, area, region) != item.view.size:
             return
         if (item.stamp != focus_stamp.stamp(scene, photo)
                 or catalog.request(photo, 'preview')['key'] != photo.decode_key):

@@ -66,7 +66,10 @@ def draw_background():
     # Repeated/UDIM textures can occupy pixels beyond the primary image tile.
     if space.show_repeat or (image and image.source == 'TILED'):
         return
-    bounds = image_bounds(region) if image and min(image.size) > 0 else None
+    # A compositor Viewer can be GPU-only. Its native draw already
+    # supplied the bounds, so the canvas need not acquire host pixels.
+    ready = image and (image.has_data if image.type == 'COMPOSITING' else min(image.size) > 0)
+    bounds = image_bounds(region) if ready else None
     vertices = []
     for x0, y0, x1, y1 in outside_rectangles(region.width, region.height, bounds):
         if x1 > x0 and y1 > y0:

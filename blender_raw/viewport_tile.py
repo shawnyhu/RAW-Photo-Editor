@@ -1002,7 +1002,8 @@ def _draw():
     space = ctx.space_data
     image = space.image
     if (not film_display._standard_srgb(ctx.scene) or bpy.data.colorspace.working_space != 'Linear Rec.709'
-            or not preview_view.detail_visible(space) or tuple(image.size) != detail.view.size
+            or not preview_view.detail_visible(space)
+            or preview_view.viewer_size(ctx.scene, ctx.area, ctx.region) != detail.view.size
             or (ctx.scene.session_uid, ctx.window.as_pointer(), ctx.screen.session_uid,
                 ctx.area.as_pointer(), ctx.region.as_pointer(), image.session_uid) != detail.view.key):
         return

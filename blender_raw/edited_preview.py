@@ -196,7 +196,7 @@ def _fit_views():
                 scene.compositor_effects.active = scene.compositor_effects.active
                 retry = True
                 continue
-        size = tuple(viewers[0].spaces.active.image.size)
+        size = preview_view.viewer_size(scene, viewers[0])
         # Until the new image arrives, Blender can still expose the previous
         # photo's canvas. Edited graphs may produce a custom-sized Viewer.
         if min(size) <= 0:
@@ -356,7 +356,7 @@ def _commit():
     viewer = next((i for i in bpy.data.images if i.type == 'COMPOSITING'), None)
     if not viewer or not viewer.has_data:
         return
-    width, height = viewer.size
+    width, height = preview_view.completed_size(scene, viewer)
     if width < 1 or height < 1:
         return
     photo = catalog.lookup_photo(scene, token[1])

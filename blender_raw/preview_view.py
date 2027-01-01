@@ -33,6 +33,55 @@ def detail_visible(space):
                 and space.display_channels in {'COLOR', 'COLOR_ALPHA'})
 
 
+def _read_size(image):
+    return tuple(image.size)
+
+
+def viewer_size(scene, area, region=None):
+    """Confirm the actual Viewer buffer without asking for its CPU pixels.
+
+    In Blender 5.3 Image.size acquires a host buffer, including for a GPU
+    compositor. SpaceImageEditor.zoom uses the current buffer dimensions
+    and View2D extent, even during the draw preceding pan/zoom restoration.
+    Accept only a close match on both axes to a known, full-size canvas.
+    Never infer buffer size from the intended zoom_percentage alone.
+    """
+    space = area.spaces.active
+    image = space.image
+    try:
+        render = scene.render
+        width, height = render.resolution_x, render.resolution_y
+        if (image.type == 'COMPOSITING' and image.has_data and space.mode == 'VIEW'
+                and render.resolution_percentage == 100 and min(width, height) > 256):
+            if region is None:
+                region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            if region and region.type == 'WINDOW' and min(region.width, region.height) > 1:
+                w, h = region.width, region.height
+                u, v = region.view2d.region_to_view(0, 0)
+                x, y = region.view2d.region_to_view(w, h)
+                zx, zy = space.zoom
+                dx, dy = (x - u) * zx, (y - v) * zy
+                # Leave room for float32 rounding without accepting even
+                # a one-pixel difference. Resize and stale views fall back.
+                if (0. < zx <= 256. and 0. < zy <= 256. and dx > 0. and dy > 0.
+                        and abs(w / dx - width) < .05 and abs(h / dy - height) < .05):
+                    return width, height
+    except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError, OverflowError):
+        pass
+    return _read_size(image)
+
+
+def completed_size(scene, viewer):
+    """Use geometry only from an editor attached to this exact Viewer."""
+    for window in bpy.context.window_manager.windows:
+        if window.scene != scene:
+            continue
+        for area in window.screen.areas:
+            if area.type == 'IMAGE_EDITOR' and area.spaces.active.image == viewer:
+                return viewer_size(scene, area)
+    return _read_size(viewer)
+
+
 def _viewers(scene):
     if bpy.app.background or not scene:
         return
@@ -45,10 +94,10 @@ def _viewers(scene):
             space = area.spaces.active
             image = space.image
             if (space.mode != 'VIEW' or not image or image.type != 'COMPOSITING'
-                    or not image.has_data or min(image.size) <= 0):
+                    or not image.has_data):
                 continue
             region = next((r for r in area.regions if r.type == 'WINDOW'), None)
-            if region and min(region.width, region.height) > 1:
+            if region and min(region.width, region.height) > 1 and min(viewer_size(scene, area, region)) > 0:
                 yield window, area, region
 
 
@@ -63,7 +112,7 @@ def _snapshot(window, area, region):
     # The zoom setter is immediate. Until the next draw, View2D can
     # still describe Fit, including its old center before a simultaneous pan.
     zoom = space.zoom_percentage / 100.
-    size = tuple(image.size)
+    size = viewer_size(window.scene, area, region)
     drawn = isclose((x - u) * size[0] * zoom, w, abs_tol=1., rel_tol=.001)
     return ViewerSnapshot(key, w, h, zoom, *size, ((u + x) / 2., (v + y) / 2.),
                           detail_visible(space), drawn)
@@ -172,10 +221,10 @@ def capture_focus(context, photo):
     from . import adaptive_preview, gallery
     space = context.space_data
     native = adaptive_preview.source_edge(photo)
-    if not native or not space.image or not space.image.has_data or min(space.image.size) <= 0:
+    if not native or not space.image or not space.image.has_data:
         return
     view = _snapshot(context.window, context.area, context.region)
-    if not at_actual_pixels(view.zoom * max(view.size), native) or not _source_canvas(photo):
+    if min(view.size) <= 0 or not at_actual_pixels(view.zoom * max(view.size), native) or not _source_canvas(photo):
         return
     if view.size != tuple(photo.image.size):
         # A full Reader can arrive before Film finishes replacing the proxy.
@@ -211,7 +260,7 @@ def restore_focus(context, photo, focus):
     if (not focus.matches(context) or not viewer_background.is_viewer(context) or space.show_repeat
             or photo != adaptive_preview._visible() or not bpy.ops.image.view_pan.poll()):
         return False
-    size = tuple(space.image.size)
+    size = viewer_size(context.scene, context.area, context.region)
     if size != tuple(photo.image.size) or not _same_aspect(focus.size, size) or not _source_canvas(photo):
         return False
     zoom = adaptive_preview.source_edge(photo) / max(size)

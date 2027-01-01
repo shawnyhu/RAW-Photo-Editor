@@ -37,7 +37,8 @@ checks the new decision against the first worker's actual service time.
 Add --trace-gaps to --learn-scan, --reader-zoom or --six-stages to record
 timer intervals, viewport operations, test pixel reads and full-frame checks.
 With --six-stages or --learn-scan, add --trace-passive to delay pixel checks
-until after the timer stops. This measures readiness, not visible pixels.
+until after the timer stops. The six-stage probe uses the matching POST_PIXEL
+draw and View2D framing in place of querying the Viewer's buffer dimensions.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -121,6 +122,7 @@ auto_switch = '--auto-switch' in args
 reuse_edits = '--reuse-edits' in args
 reuse_export = '--reuse-export' in args or reuse_edits
 six_stages = '--six-stages' in args or reuse_export
+passive_six = trace_passive and six_stages
 omit_grain = '--omit-grain' in args
 omit_film = '--omit-film' in args
 assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit_film))
@@ -324,6 +326,16 @@ def current_token(photo):
             and token[-1] == photo.decode_key and token == edited_preview._signature(photo.scene))
 
 
+def matching_draw(photo, viewer, region, start):
+    # Keep the exact completion object. A later composite of the same grade
+    # needs its own draw, even when both signatures compare equal.
+    token = edited_preview._finished or edited_preview._settled
+    return bool(viewer and passive_draw and passive_draw[0] >= start and token
+                and passive_draw[1] is token and passive_draw[2] == viewer.session_uid
+                and token[:2] == (photo.scene.as_pointer(), photo.uid) and token[-1] == photo.decode_key
+                and np.allclose(passive_draw[3], view(region), rtol=0, atol=.001))
+
+
 def read_sample(image, start, count):
     assert not trace_passive
     if not trace_gaps:
@@ -413,6 +425,8 @@ def observe_look(look, region, photo, viewer, size):
             look[stage] = elapsed
             prefix = 'PERF_READY_' if trace_passive else 'LOOK_'
             print(prefix + stage.upper(), look['label'], photo.name, f'{elapsed:.3f}s', size, rgba, flush=True)
+            if passive_six:
+                print('PERF_PASSIVE_DRAW', stage, f'elapsed={passive_draw[0]-look["start"]:.6f}', flush=True)
     return rgba
 
 
@@ -446,11 +460,16 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
             continue
         viewer = area.spaces.active.image
         size = tuple(photo.image.size) if photo.image else None
-        displayed = tuple(viewer.size) if viewer and viewer.has_data else None
+        if passive_six:
+            matched = matching_draw(photo, viewer, region, start)
+            displayed = 'drawn' if matched else None
+        else:
+            displayed = tuple(viewer.size) if viewer and viewer.has_data else None
+            matched = size == displayed
         if (size, displayed) != previous:
             previous = size, displayed
             print(f'{stage} +{monotonic()-start:.3f}s Reader {size} Viewer {displayed}', flush=True)
-        sample = observe_look(look, region, photo, viewer, size) if look and size and size == displayed else None
+        sample = observe_look(look, region, photo, viewer, size) if look and size and matched else None
         expected = size == (WIDTH, HEIGHT) if full else size and 0 < max(size) < WIDTH
         if allow_native_fit and not full and size == (WIDTH, HEIGHT):
             # A warm Viewer can keep its original pixels at the fitted zoom.
@@ -458,7 +477,7 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
             from bl_ext.user_default.raw_photo_editor import adaptive_preview
             expected = (not adaptive_preview.bound_limit(photo)
                         and photo.decode_key == catalog.request(photo, 'preview', preview_limit=0)['key'])
-        if not expected or size != displayed:
+        if not expected or not matched:
             stable = None
             continue
         if trace_passive and (viewer.type != 'COMPOSITING' or not current_token(photo) or not ready(photo, size)):
@@ -1444,7 +1463,9 @@ def check_automatic(window, area, region, red, blue, select):
         deadline = monotonic() + 2.6
         while monotonic() < deadline:
             assert photo.decode_key == native[photo.uid] and not engine.bound_limit(photo)
-            assert tuple(photo.image.size) == tuple(space.image.size) == (WIDTH, HEIGHT)
+            assert tuple(photo.image.size) == (WIDTH, HEIGHT)
+            if not passive_six:
+                assert tuple(space.image.size) == (WIDTH, HEIGHT)
             assert window.scene == photo.scene and not jobs.developing(photo.uid)
             np.testing.assert_allclose(view(region), frame, atol=.001)
             yield
@@ -1456,7 +1477,7 @@ def check_automatic(window, area, region, red, blue, select):
             assert not bpy.context.window_manager.blender_raw_keep_focus
             look.update(label='first', start=monotonic())
             if trace_gaps:
-                trace_preview(patches)
+                trace_preview(patches, area, region)
             trace_worker_pipelines(patches)
             if serial_reader:
                 print('PERF_SERIAL_READER', flush=True)
@@ -1533,7 +1554,7 @@ def check_automatic(window, area, region, red, blue, select):
             if trace_passive:
                 global returned_frame
                 assert current_token(red) and ready(red, (WIDTH, HEIGHT))
-                assert space.image.type == 'COMPOSITING' and tuple(space.image.size) == (WIDTH, HEIGHT)
+                assert space.image.type == 'COMPOSITING' and matching_draw(red, space.image, region, start)
                 returned_frame = red, space.image
                 print('PASS six-card Fit to native readiness without pixel readback', flush=True)
                 return
@@ -1955,9 +1976,12 @@ intermediate = None
 # Opt-in diagnostics for the multi-photo sequence. No extra pixel reads.
 # Measure overlaps rather than subtracting probes from the overall maximum.
 returned_frame = None
+passive_draw = None
 trace_phase = 'initial'
 trace_spans = []
 trace_states = []
+geometry_times = []
+size_reads = []
 trace_draws = []
 
 
@@ -1968,12 +1992,14 @@ def trace_call(name, callback):
             return callback(*pos, **kw)
         finally:
             end = monotonic()
+            if passive_six and name == 'capture_views' and trace_phase == 'first automatic':
+                geometry_times.append((end - start) * 1000)
             if name in ('open_photo', '_set_dimensions') or end - start >= .0001:
                 trace_spans.append((start, end, name))
     return wrapped
 
 
-def trace_preview(patches):
+def trace_preview(patches, area, region):
     from unittest.mock import patch
     from bl_ext.user_default.raw_photo_editor import adaptive_preview, focus_cache
     for owner, names in (
@@ -1989,8 +2015,27 @@ def trace_preview(patches):
         for name in names:
             patches.enter_context(patch.object(owner, name, trace_call(name, getattr(owner, name))))
 
+    if passive_six and hasattr(adaptive_preview.preview_view, '_read_size'):
+        read_size = adaptive_preview.preview_view._read_size
+
+        def record_size(image):
+            size = read_size(image)
+            if trace_phase == 'first automatic':
+                size_reads.append(size)
+            return size
+
+        patches.enter_context(patch.object(adaptive_preview.preview_view, '_read_size', record_size))
+
     def paint():
-        trace_draws.append(monotonic())
+        global passive_draw
+        now = monotonic()
+        trace_draws.append(now)
+        if passive_six and bpy.context.area == area and bpy.context.region == region:
+            viewer = area.spaces.active.image
+            token = edited_preview._finished or edited_preview._settled
+            passive_draw = None
+            if viewer and token and token[0] == bpy.context.scene.as_pointer():
+                passive_draw = now, token, viewer.session_uid, view(region)
     if hasattr(focus_cache, 'reuse_thumbnail'):
         reuse = focus_cache.reuse_thumbnail
 
@@ -2006,6 +2051,12 @@ def trace_preview(patches):
 
 def trace_report():
     stop = monotonic()
+    if passive_six:
+        from bl_ext.user_default.raw_photo_editor import preview_view
+        print('PERF_GEOMETRY', f'calls={len(geometry_times)}',
+              f'max_ms={max(geometry_times, default=0.):.5f}',
+              'fallback=' + (str(size_reads.count((WIDTH, HEIGHT))) if hasattr(preview_view, '_read_size') else 'NA'),
+              flush=True)
     from bisect import bisect_left
     from collections import Counter
     import json

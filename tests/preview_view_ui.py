@@ -8,6 +8,7 @@ import os
 import sys
 import time
 import traceback
+from unittest.mock import patch
 
 import bpy
 
@@ -49,9 +50,21 @@ def test():
         region = next(r for r in area.regions if r.type == 'WINDOW')
         return bpy.context.temp_override(window=window, area=area, region=region)
 
-    def render(width, height):
+    def assert_fast_size(size):
+        with patch.object(preview_view, '_read_size', side_effect=AssertionError('Viewer CPU read')):
+            for area in large, small:
+                assert preview_view.viewer_size(scene, area) == size
+            assert preview_view.completed_size(scene, viewer) == size
+            assert [v.size for v in capture()] == [size, size]
+
+    def render(width, height, stale_snapshot=None):
         scene.render.resolution_x, scene.render.resolution_y = width, height
         source.image = bpy.data.images.new('Test photo', width=width, height=height)
+        if stale_snapshot:
+            # The timer sees new pixels before either View2D gets a redraw.
+            viewer.scale(width, height)
+            assert_fast_size((width, height))
+            assert preview_view.restore_views(scene, stale_snapshot) == 2
         deadline = time.monotonic() + 20
         while not (viewer.has_data and tuple(viewer.size) == (width, height)
                    and not bpy.app.is_job_running('COMPOSITE')):
@@ -91,6 +104,7 @@ def test():
     latest = capture()
     for size in ((1440, 1080), (641, 481), (1440, 1080), (640, 480)):
         yield from render(*size)
+        assert_fast_size(size)
         assert preview_view.restore_views(scene, snapshot) == 2
         yield
         assert_preserved(latest)
@@ -99,11 +113,8 @@ def test():
     yield
     assert abs(large.spaces.active.zoom_percentage - fit) < .01
 
-    # The timer may see new pixels while View2D still refers to the last draw.
     snapshot = capture()
-    viewer.scale(1280, 960)
-    assert preview_view.restore_views(scene, snapshot) == 2
-    yield
+    yield from render(1280, 960, stale_snapshot=snapshot)
     assert_preserved(snapshot)
     snapshot = capture()
 

@@ -17,6 +17,65 @@ else:
 resolution = engine.viewer_resolution
 
 
+def viewer_size():
+    """Space.zoom sees the new buffer even when View2D still shows the old Fit."""
+    preview = engine.preview_view
+    old, new = (1024, 683), (3600, 2400)
+    render = Obj(resolution_x=new[0], resolution_y=new[1], resolution_percentage=100)
+    scene = Obj(render=render)
+    image = Obj(type='COMPOSITING', has_data=True, size=old)
+    space = Obj(mode='VIEW', image=image, zoom_percentage=125.)
+    region = Obj(width=973, height=707, type='WINDOW', view2d=None)
+    header = Obj(type='HEADER')
+    area = Obj(type='IMAGE_EDITOR', spaces=Obj(active=space), regions=[header, region])
+
+    def geometry(buffer, drawn=old, zoom=.65):
+        # Model ED_space_image_get_zoom independently from the pending zoom setter.
+        w, h = drawn[0] * zoom, drawn[1] * zoom
+        region.view2d = Obj(region_to_view=lambda x, y: (.6 + (x - region.width / 2) / w,
+                                                       .4 + (y - region.height / 2) / h))
+        space.zoom = w / buffer[0], h / buffer[1]
+
+    with patch.object(preview, '_read_size', wraps=preview._read_size) as read:
+        def fallback():
+            read.reset_mock()
+            assert preview.viewer_size(scene, area, region) == image.size
+            read.assert_called_once_with(image)
+
+        for drawn in old, new:
+            geometry(new, drawn)
+            assert preview.viewer_size(scene, area, region) == new
+            assert preview.viewer_size(scene, area) == new
+        read.assert_not_called()
+        for buffer in old, (3599, 2400), (3600, 2401), (256, 256):
+            geometry(buffer)
+            fallback()
+        # Even perfect agreement is unsafe at Blender's missing-buffer size
+        # or at extreme zoom, where float32 precision can obscure a pixel.
+        for w, h in (256, 256), (641, 256):
+            with patch.multiple(render, resolution_x=w, resolution_y=h):
+                geometry((w, h))
+                fallback()
+        geometry(new, new, 512.)
+        fallback()
+        geometry(new)
+        zx, zy = space.zoom
+        for owner, attr, value in (
+                (space, 'zoom', None), (space, 'zoom', (zx, None)),
+                (space, 'zoom', (float('nan'), zy)), (space, 'zoom', (zx, 0.)),
+                (space, 'zoom', (float('inf'), zy)), (space, 'mode', 'PAINT'),
+                (image, 'type', 'IMAGE'), (image, 'has_data', False),
+                (render, 'resolution_percentage', 50), (region, 'type', 'HEADER'),
+                (region, 'width', 1), (region, 'height', 1), (region, 'view2d', None)):
+            with patch.object(owner, attr, value):
+                fallback()
+        with patch.object(area, 'regions', [header]):
+            read.reset_mock()
+            assert preview.viewer_size(scene, area) == image.size
+            read.assert_called_once_with(image)
+    print('PASS live Viewer size across stale Fit and guarded fallback to Image.size')
+
+
 def policy():
     canvas = resolution.IdleCanvas()
     scene = Obj(as_pointer=lambda: 1, session_uid=2)
@@ -216,6 +275,7 @@ def changed_source(folder):
     print('PASS source replaced during full read cannot publish to shared cache')
 
 
+viewer_size()
 policy()
 native_fit_submission()
 with TemporaryDirectory() as folder:

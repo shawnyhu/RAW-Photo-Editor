@@ -333,7 +333,7 @@ def header(s):
     # header while the requested 1:1 detail is displayed above that image.
     image = Obj(type='COMPOSITING', size=s.view.size, has_data=True)
     space = Obj(mode='VIEW', image=image, zoom_percentage=s.view.zoom * 100.)
-    context = Obj(scene=s.photo.scene, space_data=space, workspace=None)
+    context = Obj(scene=s.photo.scene, space_data=space, workspace=None, area=Obj(spaces=Obj(active=space)))
     owner = Mock()
     with patch.object(catalog, 'library', return_value=Obj(active_index=0, photos=[s.photo])):
         adaptive._draw_header(owner, context)
