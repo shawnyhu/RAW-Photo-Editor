@@ -415,6 +415,29 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.12.zip --plat
 - `preview_binding.py` 检查负值、HDR、半透明、草稿覆盖和恢复、蒙版首次读取与手绘修正。可选计时脚本每组用相同内容的 1024×640 ZIP EXR 运行 10 次，报告主线程绑定中位数（毫秒）与旧图回读次数。该脚本不包含渲染、窗口重绘和磁盘冷启动。
 - macOS 15 另有 4 对同一安装包的放大实验。按 [测试分支](https://github.com/shawnyhu/RAW-Photo-Editor/tree/fbeb9b852cc83b7f67b448003ba8917fb395e04b) 在诊断组先运行 `tests/allow_cold_detail.py` 再运行 `--zoom-in-flight`，对照组只运行后者。诊断覆盖只在测试进程内生效。记录与新旧版本配对数据分开校验。
 
+#### Film 原尺寸画面直接显示局部（1.5.1-beta.15）
+
+在独立配置安装 beta.12 和 beta.15。用同一份 `adaptive_preview_ui.py` 跑 `--six-stages`、`--zoom-in-flight`、`--learn-scan` 和 `--during-film`。新增以下检查只在 beta.15 跑。每次界面测试都需要独立标志文件。
+
+```sh
+blender -b --offline-mode --python-exit-code 1 -P tests/film_region.py -- --real-film
+blender -b --offline-mode --python-exit-code 1 -P tests/viewport_region.py
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/region.txt --zoom-in-flight --region-only
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/region-dng.txt --zoom-in-flight --region-only --raw-dng
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/region-switch.txt --zoom-in-flight --region-switch
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/region-controls.txt --zoom-in-flight --region-controls
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/region-fit.txt --zoom-in-flight --region-fit
+```
+
+- `--region-only`、`--region-switch`、`--region-controls` 与 `--region-fit` 仅在探针内抬高额外进程的时间预算，禁止额外冷启动。除提前回到 Fit 的探针外，均要求真实窗口已在小图上绘制当前原尺寸区域。不能用这四项来代替实际调度的版本对照。常规 `--zoom-in-flight` 和 `--learn-scan` 保留原时间判断。
+- `--region-only` 等待整图接管并确认焦点偏差小于 3 像素，然后才读取完整的 `PERF_FRAME`。同机旧版 JPEG 对照用 `--six-stages`，DNG 对照用 `--six-stages --raw-dng`。分别核对两种输入的 Film 和 Viewer 摘要。不要跨设备比较哈希。
+- `--region-switch` 在局部刚绘出时按下方向键，检查旧区域已经退出和下一张首屏颜色。此项故意不等整图，可能没有原任务的 `PERF_PASS` 和整图摘要。另用 `--during-film` 单独检查设备提交前切图。
+- `--region-controls` 在原尺寸区域已经画出、Blender 仍在合成时关闭最后一个 Auto Level 节点，强制多次重绘。必须打印 `PERF_CONTROL live_edits=1 stale_draws=0` 并核对最后的 Film 与 Viewer 浮点摘要一致。未触发编辑也算测试失败。
+- `--region-fit` 在扫描期间收到局部请求后立刻回到 Fit。检查请求消失、当前 Film 任务未终止、完整结果只生成一次、没有写局部或绘制旧区域，最后记录两份 `PERF_FRAME`。
+- `PERF_ZOOM` 中 `region` 指已从全图浮点结果直接截取并实测绘出的区域。`tile` 是单独进行 Film 计算的图块。`viewer_pixels` 只证明原尺寸 Viewer 已有目标像素。`region_s` 只计工作进程内裁切、应用电平、羽化和文件发布的秒数，不含整图 Film 计算、已有的直方图统计、主线程读取或绘制。
+- `tests/film_region.py` 和 `tests/viewport_region.py` 覆盖全图测光、手动五点、行序、透明度、空间限制、取消、编辑失效、平移时旧响应和交接竞争。Fit、导出和调参需撤回尚未被读取的 region.json，若文件已被占用，应直接丢弃结果。合成期间切换照片不等待工作进程退出。绘制前只读当前卡片与曝光等少量属性，完整签名和文件校验在定时器中完成。
+- 校验归档中的单系统数据可用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.15.zip --platform Windows`，或将平台替换为 `macOS-15`、`macOS-26`。不指定平台时要求三个系统全部有记录。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

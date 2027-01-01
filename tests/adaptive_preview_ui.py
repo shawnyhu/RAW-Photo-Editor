@@ -22,8 +22,8 @@ a second renderer and require a visible full-scan crop and stable handoff
 before recording the same full-resolution hashes as --six-stages, or use
 --region-switch to switch while that verified crop is still visible.
 --region-controls disables the Levels card during live compositing and checks
-that no old region is drawn again. These three
-diagnostics change the cold-start budget. Keep them separate from normal timings.
+that no old region is drawn again. --region-fit returns to Fit during the scan
+and verifies that the pending write was withdrawn. These diagnostics change the cold-start budget. Keep them separate from normal timings.
 Use --learn-scan to run the same zoom after settling a different photo. It
 checks the new decision against the first worker's actual service time.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
@@ -84,7 +84,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
                          '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look',
                          '--large-fit', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export',
-                         '--region-only', '--region-switch', '--region-controls'}
+                         '--region-only', '--region-switch', '--region-controls', '--region-fit'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -101,7 +101,8 @@ edit_look = '--edit-look' in args
 learn_scan = '--learn-scan' in args
 region_switch = '--region-switch' in args
 region_controls = '--region-controls' in args
-force_region = '--region-only' in args or region_switch or region_controls
+region_fit = '--region-fit' in args
+force_region = '--region-only' in args or region_switch or region_controls or region_fit
 if force_region:
     assert '--zoom-in-flight' in args
     assert len(set(args[1:]) - {'--raw-dng'}) == 2
@@ -115,7 +116,7 @@ default_stack = '--default-stack' in args
 assert not default_stack or (automatic and not auto_look)
 if automatic:
     assert len(set(args[1:]) - {'--raw-dng', '--default-stack', '--omit-film', '--omit-grain',
-                                '--region-only', '--region-switch', '--region-controls'}) == 1
+                                '--region-only', '--region-switch', '--region-controls', '--region-fit'}) == 1
 elif raw_dng:
     assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
     assert not ('--charts' in args and '--trace-pan' in args)
@@ -857,6 +858,24 @@ def navigate_during_film(window, area, region, red, blue, look):
     response = monotonic() - start
     if zoom_in_flight:
         from bl_ext.user_default.raw_photo_editor import viewport_tile
+        if region_fit:
+            request = job.done.with_name('region.json')
+            while not request.is_file():
+                assert monotonic() - start < 20 and film_preview._job is job and not job.done.exists()
+                yield
+            assert viewport_tile.active() and viewport_tile._detail.pending
+            back = monotonic()
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
+            while viewport_tile.active():
+                assert monotonic() - back < 4
+                yield
+            assert not request.exists() and film_preview._job is job and not job.done.exists()
+            print('PERF_WITHDRAW', f'fit_s={monotonic()-back:.5f}', flush=True)
+            final = yield from wait_frame(area, region, red, 'return to fit', start, full=True, look=look)
+            check_fit(final, region)
+            frame_digests(red, area.spaces.active.image)
+            return
         paints, sources = [], []
         target = tuple(frame[:2])
         probe = bpy.types.SpaceImageEditor.draw_handler_add(
@@ -1065,7 +1084,7 @@ def check_automatic(window, area, region, red, blue, select):
     look = {} if auto_look else None
 
     services, decisions = [], []
-    cold_starts, region_draws = [], []
+    cold_starts, region_draws, finished_scans = [], [], []
     changes, stale_draws = [], []
 
     def trace_worker_pipelines(patches):
@@ -1083,6 +1102,8 @@ def check_automatic(window, area, region, red, blue, select):
                 if learn_scan and job.scan and look['label'] == 'seed':
                     services.append(record['scan_seconds'])
                 if 'timings' in record:
+                    if region_fit and tuple(record['size']) == (WIDTH, HEIGHT):
+                        finished_scans.append('region_pixels' in record['timings'])
                     print('PERF_PASS', look['label'], 'draft' if job.draft else 'scan',
                           json.dumps(dict(size=record['size'], created=record['created'], reused=record['reused'], **record['timings'])), flush=True)
             return complete(job, active)
@@ -1239,6 +1260,10 @@ def check_automatic(window, area, region, red, blue, select):
                     assert not stale_draws, stale_draws
                     print('PERF_CONTROL', f'live_edits={len(changes)}', f'stale_draws={len(stale_draws)}', flush=True)
                 assert not cold_starts, cold_starts
+                if region_fit:
+                    assert not region_draws and finished_scans == [False], (region_draws, finished_scans)
+                    print('PASS cancelled crop, original scan finished once without region output', flush=True)
+                    return
                 assert set(region_draws) == {(red.scene.session_uid, red.scene.session_uid)}, region_draws
                 print('PASS native scan crop without a second renderer', len(region_draws), 'draws', flush=True)
             if learn_scan:

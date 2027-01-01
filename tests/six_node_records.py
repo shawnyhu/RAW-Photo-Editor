@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9 through beta.12 against the tested ZIP."""
+"""Check the six-card measurements for beta.9 through beta.12 and beta.15 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
@@ -25,8 +25,10 @@ baseline, previous_sha = {
     '1.5.1-beta.10': ('1.5.1-beta.9', 'f3934d7bc172c50e86dc894d163c6c904ba4acb2714777d58728c590475a40f7'),
     '1.5.1-beta.11': ('1.5.1-beta.10', '60b7416e6c77cb4e537d7d002b3f7c9bdfc720c15509257ae4cc9e3d8348d2c2'),
     '1.5.1-beta.12': ('1.5.1-beta.11', 'daf2ef7fc3e1940bd9dbbaef7c1a8025b50a34560d656e523d9444b6544f9056'),
+    '1.5.1-beta.15': ('1.5.1-beta.12', '29b4ed5e074e168168b23701467958dcef26b3ad80c4876065fd599ef7994d64'),
 }[candidate]
-check_schedule = candidate == '1.5.1-beta.12'
+check_regions = candidate == '1.5.1-beta.15'
+check_schedule = check_regions or candidate == '1.5.1-beta.12'
 check_resident = check_schedule or candidate == '1.5.1-beta.11'
 check_reuse = check_resident or candidate == '1.5.1-beta.10'
 hashes = {baseline: previous_sha, candidate: sha256(args.installer.read_bytes()).hexdigest()}
@@ -79,7 +81,7 @@ for platform in platforms:
     repeat_windows = candidate == '1.5.1-beta.10' and platform == 'Windows'
     expected = 41 if repeat_windows else 37
     if check_resident:
-        expected = 60 if check_schedule else 46
+        expected = 65 if check_regions else 60 if check_schedule else 46
     assert len(rows) == expected
     if check_resident:
         assert {'film_transport', 'film_exchange', 'viewport_queue', 'viewer_priority'} <= cases.keys()
@@ -99,22 +101,59 @@ for platform in platforms:
                 assert before['job'] == after['job']
                 assert before['version'] == baseline and after['version'] == candidate
             for before, after in live_pairs:
-                assert before['claimed'] == 'False'
-                assert after['claimed'] in ('True', 'False') and after['killed'] in ('True', 'False')
-                if after['claimed'] == 'True' and after['killed'] == 'False':
-                    assert int(after['switch_reused']) >= 1
+                # beta.12 was the first version that could claim and reuse a
+                # scan before submission. Validate both sides from then on.
+                if not check_regions:
+                    assert before['claimed'] == 'False'
+                for row in ((before, after) if check_regions else (after,)):
+                    assert row['claimed'] in ('True', 'False') and row['killed'] in ('True', 'False')
+                    if row['claimed'] == 'True' and row['killed'] == 'False':
+                        assert int(row['switch_reused']) >= 1
             learned = cases['adaptive_preview_ui-learn']
             assert learned['version'] == candidate and learned['launched']
             service = float(learned['training_scan_s'])
             assert 0 < service < float(learned['training_first_s'])
             elapsed = float(learned['scan_elapsed_s'])
             assert elapsed > 0 and abs(max(0., service - elapsed) - float(learned['remaining_s'])) < .0001
-            for tag, version in [('old', baseline), ('new', candidate), ('new2', candidate), ('old2', baseline)]:
-                binding = cases['preview_binding_benchmark-' + tag]
-                assert binding['version'] == version and binding['job'] == learned['job']
-                assert binding['bind_trials'] == '10'
-                assert int(binding['bind_previous_reads']) == (10 if version == baseline else 0)
-                assert all(float(binding['bind_' + k + '_ms']) > 0 for k in ('replace', 'film', 'mask'))
+            if check_regions:
+                assert {'film_region', 'viewport_region'} <= cases.keys()
+                prior = cases['adaptive_preview_ui-learn-old']
+                assert prior['version'] == baseline and prior['job'] == learned['job']
+                zoom_samples.append(prior)
+                for suffix, filetype in [('', 'JPEG'), ('-dng', 'DNG')]:
+                    reference = cases['adaptive_preview_ui-region-ref' + suffix]
+                    crop = cases['adaptive_preview_ui-region' + suffix]
+                    assert reference['version'] == baseline and crop['version'] == candidate
+                    assert reference['job'] == crop['job'] == learned['job']
+                    for row in (reference, crop):
+                        assert row['input'] == filetype and (row['width'], row['height']) == ('3600', '2400')
+                        assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production'
+                    for field in ('native_film_sha256', 'native_viewer_sha256'):
+                        assert re.fullmatch('[0-9a-f]{64}', reference[field])
+                        assert reference[field] == crop[field], (platform, field, filetype)
+                    assert crop['draw_source'] == 'region' and int(crop['region_draws']) > 0
+                    zoom_samples.append(crop)
+                guarded = cases['adaptive_preview_ui-region-controls']
+                assert guarded['job'] == learned['job'] and guarded['version'] == candidate
+                assert guarded['live_edits'] == '1' and guarded['stale_draws'] == '0'
+                assert guarded['draw_source'] == 'region' and int(guarded['region_draws']) > 0
+                assert re.fullmatch('[0-9a-f]{64}', guarded['native_film_sha256'])
+                assert guarded['native_film_sha256'] == guarded['native_viewer_sha256']
+                assert guarded['native_film_sha256'] == cases['adaptive_preview_ui-region-ref']['native_film_sha256']
+                zoom_samples.append(guarded)
+                switched = cases['adaptive_preview_ui-region-key']
+                assert switched['job'] == learned['job'] and switched['version'] == candidate
+                assert switched['draw_source'] == 'region' and int(switched['region_draws']) > 0
+                assert switched['cold_processes'] == '0' and float(switched['drawn_s']) > 0
+                assert float(switched['paint_to_key_s']) >= 0 and not switched['handoff_drift_px']
+                assert 0 < float(switched['scene_switch']) < float(switched['switch_fit_s'])
+            else:
+                for tag, version in [('old', baseline), ('new', candidate), ('new2', candidate), ('old2', baseline)]:
+                    binding = cases['preview_binding_benchmark-' + tag]
+                    assert binding['version'] == version and binding['job'] == learned['job']
+                    assert binding['bind_trials'] == '10'
+                    assert int(binding['bind_previous_reads']) == (10 if version == baseline else 0)
+                    assert all(float(binding['bind_' + k + '_ms']) > 0 for k in ('replace', 'film', 'mask'))
             zoom_samples.extend((zoom_old2, zoom_new2, learned))
             for after in (zoom, zoom_new2, learned):
                 assert int(after['cold_processes']) in (0, 1)
@@ -129,7 +168,12 @@ for platform in platforms:
             assert row['still_rendering_at_keypress'] == 'True'
             assert 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
         for row in zoom_samples:
-            assert row['draw_source'] in ('tile', 'viewer', 'viewer_pixels')
+            if row['draw_source'] == 'region':
+                assert check_regions and row['version'] == candidate and row['cold_processes'] == '0'
+                assert 0 < int(row['region_pixels']) <= 3_000_000
+                assert 0 < float(row['region_s']) < float(row['drawn_s']) < float(row['zoom_viewer_s'])
+            else:
+                assert row['draw_source'] in ('tile', 'viewer', 'viewer_pixels')
             assert 0 < float(row['drawn_s']) < float(row['process_s'])
             assert 0 <= float(row['handoff_drift_px']) < 3 and float(row['zoom_viewer_s']) > 0.
         # Validate both full float buffers on the same renderer, in both run orders.
@@ -211,7 +255,7 @@ for platform in platforms:
     print('PASS', platform, len(rows), 'installed processes,', len(kinds), 'matched full six-card exports')
 
 
-if check_schedule and args.platform in (None, 'macOS-15'):
+if candidate == '1.5.1-beta.12' and args.platform in (None, 'macOS-15'):
     with (folder / f'{candidate}-mac-control.csv').open(newline='', encoding='utf-8') as data:
         control = list(csv.DictReader(data))
     assert len({r['job'] for r in control}) == 1

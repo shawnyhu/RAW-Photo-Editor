@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.12**.
+This guide covers **RAW Photo Editor 1.5.1-beta.15**.
 
 ## Originals and adjustments
 
@@ -30,7 +30,11 @@ With the regular image sampling tool, point at a detail in the photo Viewer and 
 
 Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. **Refining** stays visible while the full scan catches up with the local detail. The editor selects the preview resolution automatically. A previous selection saved in an older project does not lock the Viewer to that size.
 
-With the standard sRGB view and a compatible live Film Simulation, the area you zoomed into can show native detail first. Production grain stays anchored to the same image pixels. Even when the full scan has already started, zooming to 1:1 and pausing briefly can bring the visible area into focus first. Pan to check another area while the full scan runs. On photos up to 24 MP the editor uses recent render times and available memory to decide whether a second renderer can show that detail sooner. If the full image is nearly ready, the editor lets it finish. On larger photos the same worker can prepare one more small area before it starts the full scan. Recent areas stay sharp when you pan back. The full scan takes over automatically. Wait for it to judge automatic levels. Halation, diffusion, active Retouch adjustments, transformed photos and custom graphs use full-frame previews. Saving and exporting never use this overlay.
+With the standard sRGB view and a compatible live Film Simulation, zoom to **1:1** and pause briefly. The part of the photo you are inspecting can come into focus while the rest is still developing. Production grain stays anchored to the image. You can pan or move to another photo at any time.
+
+On photos up to 24 MP, the editor uses recent render times and available memory to decide whether a second renderer can prepare a small area sooner. If the full Film scan is likely to finish first, the editor can show the visible part of that scan while Blender composites the whole photo. This path includes the actual grain, halation, diffusion and automatic black and white points from the full image. On larger photos the original worker can prepare one more small area before starting the full scan.
+
+The full Viewer takes over automatically. If you change exposure or disable or reorder a card mid-render, the old detail disappears while the new preview develops. Wait for **Refining** to disappear before judging automatic levels, since an earlier tile can still use the small preview’s levels. Active Retouch adjustments, changes to framing, custom graphs or limited memory can require the full preview. Saving and exporting never use the temporary overlay.
 
 The editor keeps the Film renderer ready for a short time after a preview. If you switch photos while it is still reading the previous image, it can skip the old scan and use the same renderer for the new photo. This happens automatically. When memory is tight it can release the renderer or wait for the full image instead of preparing a second region. Eligible opaque previews can use up to 2 GiB of uncompressed cache files per session to reduce loading delays. Enabling **Pack Cache Images** before rendering keeps new scans compressed.
 
