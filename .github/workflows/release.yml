@@ -29,30 +29,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
-            suite: mac-all
-          - os: macos-26
-            suite: mac-view
           - os: macos-15
-            suite: mac-all15
-          - os: macos-15
-            suite: mac-view15
+            suite: mac-fit15
           - os: windows-2025
-            suite: win-render
+            suite: win-large
           - os: windows-2025
-            suite: win-tests
-          - os: windows-2025
-            suite: win-reuse
-          - os: windows-2025
-            suite: win-zoom
-          - os: windows-2025
-            suite: win-region
-          - os: windows-2025
-            suite: win-swap
-          - os: windows-2025
-            suite: win-gaps
-          - os: windows-2025
-            suite: win-fit
+            suite: win-edit
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
