@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.40**.
+This guide covers **RAW Photo Editor 1.5.1-beta.43**.
 
 ## Originals and adjustments
 
@@ -24,7 +24,7 @@ During zoom and preview changes, the editor checks the displayed image size with
 
 On supported photos between 2 and 12 megapixels, the fitted image stays visible while Film Simulation processes the full resolution. Zoom, pan or move to another photo at any time. The Viewer checks that the photo and settings still match before showing the full result. If you are dragging, it waits until you finish the gesture.
 
-This happens automatically with a single Standard/sRGB Viewer, all six workflow cards, **As Shot** exposure, inactive Retouch and unchanged Transform. It requires a shared Reader and Developer decode, enough memory and an active hardware renderer. It covers ordinary images and compatible camera RAW files on Mac, and compatible camera RAW files on Windows with hardware Vulkan. Other configurations use the regular preview queue.
+This happens automatically with a single Standard/sRGB Viewer, all six workflow cards, **As Shot** exposure, inactive Retouch and unchanged Transform. Reader and Developer must share the same decode, with enough free memory and a running Film renderer. Mac supports ordinary images and compatible camera RAW files. On Windows this also works with JPEGs using hardware or software Vulkan. Compatible Windows RAW files require hardware Vulkan for this shortcut. Other configurations use the regular preview queue.
 
 When you return to a photo at Fit, the Viewer can briefly show a reduced copy of a completed edit. It checks the linked file, adjustments and display settings first. On eligible photos over 4 and up to 12 megapixels, the editor gives this image the first redraw before it requests a fresh composite. The cache holds up to four photos in 32 MiB. It works in one Standard/sRGB Viewer with the six workflow cards, unchanged Transform and inactive Retouch. Other configurations use the normal Viewer.
 
@@ -40,7 +40,7 @@ With the regular image sampling tool, point at a detail in the photo Viewer and 
 
 Click **1:1** in the Image Editor header to inspect detail at one developed pixel per display pixel. Click it again to return to the whole photo. In a narrow editor, use Blender’s operator search for **Fit / Actual Pixels**. The button reads **Fit** at actual pixels. The editor selects the preview resolution automatically. A previous selection saved in an older project does not lock the Viewer to that size.
 
-In the Raw Photo Editor workspace, the upper left of the Viewer shows a moving bar while the preview is being prepared. The label below names the active node or stage and shows elapsed time. Two labels such as **Reader + Film** indicate simultaneous jobs. **Compositing** covers the pass Blender reports as a single job. A fraction such as **2/5** counts completed parts of the current preview task. The moving highlight shows activity, including when a renderer cannot report a percentage. The bar normally runs along the bottom edge of the top header, just above the label. If you hide the header or move it to the bottom, the bar stays inside the top left of the image area. The indicator clears automatically when the preview settles. During a slow draw it yields time for input. A busy Blender window or graphics driver can still delay a refresh.
+In the Raw Photo Editor workspace, the upper left of the Viewer shows a moving bar while the preview is being prepared. The label below names the active node or stage. During a full Film scan with a top header it shows the requested pixel dimensions, such as **6048×4032**. The photo may still be coming into focus. Other stages show elapsed time. A narrow editor can hide this extra information. Two labels such as **Reader + Film** indicate simultaneous jobs. **Compositing** covers the pass Blender reports as a single job. A fraction such as **2/5** counts completed parts of the current preview task. The moving highlight shows activity, including when a renderer cannot report a percentage. The bar normally runs along the bottom edge of the top header, just above the label. If you hide the header or move it to the bottom, the bar stays inside the top left of the image area. The indicator clears automatically when the preview settles. During a slow draw it yields time for input. A busy Blender window or graphics driver can still delay a refresh.
 
 With the standard sRGB view and a compatible live Film Simulation, zoom to **1:1** and pause briefly. The part of the photo you are inspecting can come into focus while the rest is still developing. Production grain stays anchored to the image. You can pan or move to another photo at any time.
 

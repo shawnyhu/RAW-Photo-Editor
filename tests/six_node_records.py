@@ -865,7 +865,39 @@ def check_activity(row, *, zoom=False):
         assert 0 <= start < ready <= total <= 5
 
 
+def check_native_grids(platform):
+    """Compare complete float32 outputs across different internal dispatch layouts."""
+    with (folder / f'{candidate}-native.csv').open(newline='', encoding='utf-8') as stream:
+        entries = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+    windows = platform == 'Windows'
+    sizes = {(1621, 1301), (887, 1291), (2385, 1153)} if windows else {
+        (4033, 6049) if platform == 'macOS-15' else (6048, 4032)}
+    modes = {'full', 'limited', 'adaptive'} if windows else {'preview', 'export'}
+    assert len(entries) == len(sizes) * len(modes)
+    job, = {(r['run'], r['job']) for r in entries}
+    with (folder / f'{candidate}-{"precision" if windows else "reader"}.csv').open(
+            newline='', encoding='utf-8') as stream:
+        assert any((r['run'], r['job']) == job and r['platform'].startswith(platform)
+                   and r['installer_sha256'] == hashes[candidate] for r in csv.DictReader(stream))
+    for width, height in sizes:
+        same = [r for r in entries if (int(r['width']), int(r['height'])) == (width, height)]
+        assert {r['mode'] for r in same} == modes
+        digest, = {r['rgba_sha256'] for r in same}
+        assert re.fullmatch('[0-9a-f]{64}', digest)
+        for r in same:
+            assert r['installer_sha256'] == hashes[candidate] and r['version'] == candidate
+            assert r['blender'] == '5.3.1' and 0 < float(r['seconds']) < inf
+            if not windows:
+                count = (14 if width == 4033 else 13) if r['mode'] == 'preview' else 1
+                assert r['metal_mode'] in ('1', '2')
+                assert r['metal_grain_dispatches'] == r['metal_final_dispatches'] == str(count)
+                assert 0 < float(r['metal_max_grain_command_ms']) <= float(r['metal_max_command_ms'])
+    print('PASS', platform, 'complete RGBA floats agree across native dispatch layouts')
+
+
 def check_precision(platform):
+    if check_native:
+        check_native_grids(platform)
     with (folder / f'{candidate}-precision.csv').open(newline='', encoding='utf-8') as f:
         rows = [r for r in csv.DictReader(f) if r['platform'].startswith(platform)]
     cases = {r['test']: r for r in rows}
@@ -1195,6 +1227,36 @@ def check_fit_recheck(cases):
     print('PASS Windows Fit recheck, two separate jobs with four installed processes each')
 
 
+def check_windows_repetition(cases):
+    """Keep the independent Windows runs separate, checking all matching hashes."""
+    with (folder / f'{candidate}-recheck.csv').open(newline='', encoding='utf-8') as stream:
+        rows = list(csv.DictReader(stream))
+    repeated = {r['test']: r for r in rows}
+    suites = {'win-draw', 'win-pan', 'win-pixels'}
+    assert len(repeated) == len(rows) == 30
+    assert repeated.keys() == {k for k, r in cases.items() if r['suite'] in suites}
+    assert len({r['run'] for r in rows}) == 1 and len({r['job'] for r in rows}) == 3
+    assert not {r['job'] for r in rows}.intersection(r['job'] for r in cases.values())
+    check_idle_previews(repeated)
+    check_exports(repeated, ('identity', 'portrait', 'identity_dng', 'dng'))
+    for name, row in repeated.items():
+        check_installed_process(row)
+        original = cases[name]
+        for field in ('version', 'platform', 'suite'):
+            assert row[field] == original[field]
+        for field in row:
+            if field.endswith('_sha256'):
+                assert row[field] == original[field], (name, field)
+        if row['suite'] == 'win-draw':
+            check_activity(row)
+            check_session(row)
+        if row['suite'] == 'win-pan':
+            check_session(row)
+            start = float(row['trigger_elapsed']) + float(row['drawn_s'])
+            check_pan_inputs(row, start, float(row['process_s']), during_scan=False)
+    print('PASS independent Windows Fit, pan and export repetition')
+
+
 def check_retry_suite(platform, cases):
     # Focused follow-up. The full scheduling matrix is archived with beta.26.
     required = ('original_overlap', 'adaptive_preview', 'reader_exchange', 'viewer_resolution',
@@ -1259,6 +1321,7 @@ def check_retry_suite(platform, cases):
         assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
                    if r['version'] == candidate)
     if check_native and windows_pan:
+        check_windows_repetition(cases)
         assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
                    if r['version'] == baseline)
         assert any(r['defer_start'] and float(r['defer_start']) < float(r['reader_bind_start'])

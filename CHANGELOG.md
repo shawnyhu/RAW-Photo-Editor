@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1-beta.43 — 2027-01-01
+
+- On Windows, eligible JPEGs can keep the fitted photo on screen until the full Film Simulation result is ready. This skips an intermediate full-size composite. Vulkan can also process fewer overlapping tiles when the device has enough memory.
+- On Mac, large previews under memory protection submit the grain and final colour calculations in smaller batches. Zooming back to 1:1 after a slow frame can reuse the scan already in progress.
+- The moving bar in the top header now shows the target resolution below it during a full Film scan. Changing the seconds counter no longer triggers redraws of the entire photo during that scan. Narrow views give the node name priority.
+- A pan arriving with an older region can still use the waiting renderer. Switching film stocks during a long software Vulkan scan can retire obsolete work earlier.
+
 ## 1.5.1-beta.40 — 2027-01-01
 
 - Grain-free Film detail on Mac now reads a little more of the original beyond the soft border. This corrects a small difference at the edge of the preview.

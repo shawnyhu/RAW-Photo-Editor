@@ -688,6 +688,14 @@ beta.37–38 将直接适屏扫描期间的原图预读扩展到 Windows。只�
 
 从 beta.39 起，`film_tile._metal_axis` 按左上原点对齐额外读入的滤镜边缘。Metal 的计算格以 16 像素为步长，先按 EXR 的上边沿计算，再转回 Blender 下边沿。内部平移保持相同读入尺寸，单为对齐每轴最多多读 30 像素。beta.40 在关闭颗粒且 DIR 有效时还会对每个边缘多读 16 像素，保证羽化带也有足够的滤镜输入。可见框保持原样，仍按实际输入检查内存和像素上限。Mac 无颗粒的直通预览也使用原生局部入口，以全幅尺寸计算物理像距，保留原配方。不对这条路径重复缩放 DIR 半径。Windows 沿用原来的 Vulkan 预览。导出仍禁止使用 `_tile`。
 
+### beta.43 原生扫描与视口调度
+
+- Windows JPEG 与 Mac 共用 `full_source → defer_native_fit → publish_native` 的输入、配方、窗口、文件和缓存校验。适屏预览仅限 2–12 MP 的单窗口六节点直通路径。Windows 的软件 Vulkan 只给 JPEG 开放此提前提交。若 1:1 已可见，则走原有的优先图块流程。不能因为等到 EXR 就把未核验的文件交给 Blender。调参、切图、撤销、色彩管理与原文件更换都要走失效判断。
+- `viewport_tile._follow_scan` 在冷图块已画出且整图预计剩余不超过 0.5 秒时，允许同一延迟绑定请求拿到全幅结果中的局部。新的平移可以撤销这个提示，回复与平移同时到达也要优先新范围。Mac 的 4 秒或完成后的 1.5 秒等待限制针对仍停留在适屏的情况。若下一次检查时已回到 1:1，两个定时器都必须先核对画面身份，保留 300 秒总上限。
+- `preview_progress._caption_key` 把上栏动画和整图重绘分开。整图 Film 工作进行时显示目标尺寸。计数、节点和尺寸变化仍能触发图像区刷新。25 ms 是活动条的目标调度周期，实际刷新取决于 Blender 和窗口系统。不要在绘制函数里等待工作进程、读取原图或同步 GPU。
+- Apple Silicon 在内存保护路径中对全幅预览分行提交逐像素的 Production 颗粒生成及最后的密度转色。颗粒要求直通 DIR 缓存复用。每批目标约 200 万像素，按 64 行对齐。图像尺寸与平面跨度仍是整幅，随机坐标包含起始行。滤镜、局部预览和普通导出保留原路径。Windows Vulkan 在保留 320 px 滤镜边缘及 16 px 网格的情况下把边缘空出的工作区用于有效输出。仍然检查存储上限、可用内存和用户覆盖值。两端的重建方法和源码见 [原生库说明](../blender_raw/vendor/spektrafilm/NOTICE.md)。
+- `--trace-stalls` 仅用于独立的 `--trace-gaps --trace-passive` 诊断。在 macOS 上由辅助进程对当前 Blender 主线程采样，只输出分类统计。优先查看 `sample_exit=0` 且 `ended_in_gap=true` 的结果。采样跨越空档或失败时不能归因。正式计时不要启用它。
+
 在 Blender 5.3.1 的独立配置安装目标 ZIP 后运行下列命令。大图窗口命令用 6048×4032 JPEG，测试用的内存读数上限只在测试进程内生效。去掉 `--during-read` 在适屏停留 15 秒。保留它可追加 `--large-pan` 或 `--large-roundtrip` 二选一。
 
 ```sh
@@ -714,6 +722,14 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.37.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.38.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.39.zip
 python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.40.zip
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.43.zip
+python3 tests/vulkan_tile_balance.py
+python3 tests/metal_scratch.py
+# 已安装扩展的 Apple Silicon Blender。在触发内存保护的测试机上加 --expect-split
+blender -b --offline-mode --python-exit-code 1 -P tests/metal_grain_rows.py
+blender -b --offline-mode --python-exit-code 1 -P tests/metal_grain_rows.py -- --portrait
+# Windows，使用已安装扩展的 Blender
+python tests/film_dir_compare.py C:/path/to/blender.exe
 blender -b --offline-mode --python-exit-code 1 -P tests/film_tile.py -- --installed --real-film --check-alignment
 ```
 
