@@ -112,7 +112,10 @@ def native_fit_submission():
     process = Obj(poll=lambda: None)
     session = Obj(rendered=True, last=99., heavy=False, process=process)
 
-    with (patch.multiple(film, bpy=ui, _session=session, _job=None, _mask_job=None,
+    device = Obj(vulkan_device='NVIDIA GeForce RTX')
+    with (patch.object(film, 'sys', Obj(platform='win32')),
+          patch.object(film.spektrafilm_engine, 'backend_info', return_value=device),
+          patch.multiple(film, bpy=ui, _session=session, _job=None, _mask_job=None,
                          _pending={}, _dragging=set(), _resized={scene.session_uid}),
           patch.object(film, 'time', Obj(monotonic=lambda: 100.)),
           patch.object(film, '_session_headroom', return_value=True),
@@ -123,8 +126,12 @@ def native_fit_submission():
           patch.object(tile, 'fit_ready', return_value=True),
           patch.object(film, '_tick') as tick):
         film.start_native_fit(scene, (view,))
-        tick.assert_called_once_with(native_fit=scene.session_uid)
+        tick.assert_called_once_with()
         tick.reset_mock()
+        for adapter in ('llvmpipe (LLVM 20)', 'Microsoft Basic Render Driver', 'lavapipe', 'SwiftShader', ''):
+            with patch.object(device, 'vulkan_device', adapter):
+                film.start_native_fit(scene, (view,))
+            tick.assert_not_called()
         film.start_native_fit(scene, ())
         film.start_native_fit(scene, (view, view))
         tick.assert_not_called()
@@ -147,8 +154,12 @@ def native_fit_submission():
                 assert not tick.called, (name, blocked)
         assert film._resized == {scene.session_uid}
         assert film._session is session
-        film.start_native_fit(scene, (view,))
-        tick.assert_called_once_with(native_fit=scene.session_uid)
+        pending = Obj(owner_scene=scene.session_uid, scan=object(), early_fit=False)
+        tick.side_effect = lambda: setattr(film, '_job', pending)
+        with patch.object(film.sys, 'platform', 'darwin'), patch.object(device, 'vulkan_device', ''):
+            film.start_native_fit(scene, (view,))
+        assert pending.early_fit
+        tick.assert_called_once_with()
     print('PASS native Fit overlaps Reader only for a warm, idle, visible six-card preview')
 
 

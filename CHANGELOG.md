@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.21 — 2027-01-01
+
+- Windows keeps the normal preview queue when Film reports a software or unknown Vulkan adapter. This avoids restarting a busy software renderer on early photo switches. Compatible hardware can still overlap the full Film scan with Reader composition.
+
 ## 1.5.1-beta.20 — 2027-01-01
 
 - Zooming while Blender prepares the original-size Reader can now request the visible area from the full Film scan. The Viewer checks the scene, source and settings before displaying the result.

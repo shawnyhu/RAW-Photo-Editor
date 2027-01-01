@@ -146,41 +146,6 @@ def output_scheduler():
     print('PASS post-render cancellation at key/poll, timeout, export, late success and A-B-A')
 
 
-def first_redraw():
-    # The parent supplies an absolute monotonic deadline. A busy worker
-    # that spent the window reading its input must not wait again.
-    for mode in ('ordinary', 'expired', 'partial', 'switch', 'bounded', 'already'):
-        with TemporaryDirectory() as folder:
-            work = Path(folder)
-            clock = Mock(now=100.)
-            clock.monotonic.side_effect = lambda: clock.now
-
-            def advance(delay):
-                assert 0 < delay <= .012
-                clock.now += delay
-                if mode == 'switch':
-                    assert session.claim_native(work)
-
-            clock.sleep.side_effect = advance
-            deadline = dict(ordinary=0., expired=99., partial=100.07, switch=100.3,
-                            bounded=200., already=100.2)[mode]
-            if mode == 'already':
-                assert session.claim_native(work)
-            with patch.object(session, 'time', clock):
-                try:
-                    if mode != 'already':
-                        session._submit(work, claim=False, claim_after=deadline)
-                        assert clock.now == 100.
-                    session._submit(work, claim_after=deadline)
-                    assert mode not in ('already', 'switch')
-                except session._Superseded:
-                    assert mode in ('already', 'switch')
-            assert (work / 'native-claim').is_file()
-            expected = dict(partial=.07, switch=.012, bounded=session.SWITCH_WINDOW).get(mode, 0.)
-            assert abs(clock.now - 100 - expected) < .00001
-    print('PASS first redraw cancellation, remaining deadline, upper bound and immediate submission')
-
-
 def during_input(folder, image):
     clock = Mock(now=0.)
     clock.monotonic.side_effect = lambda: clock.now
@@ -284,7 +249,6 @@ def real_worker(folder, image):
 
 scheduler()
 output_scheduler()
-first_redraw()
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
     source = root / 'chart.exr'

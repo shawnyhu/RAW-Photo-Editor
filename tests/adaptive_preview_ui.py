@@ -1273,11 +1273,6 @@ def check_automatic(window, area, region, red, blue, select):
             if path.name == 'region.json' and reader_zoom:
                 print('PERF_REGION_OFFER', look['label'], f'busy={preview_guard.busy()}', flush=True)
             if path.name == 'next.json':
-                if 'claim_after' in request:
-                    assert request['native_scan'] and 'source' in request and not request['draft']
-                    remaining = request['claim_after'] - monotonic()
-                    assert remaining <= film_preview.film_session.SWITCH_WINDOW
-                    print('PERF_CLAIM_WINDOW', look['label'], f'remaining_s={remaining:.6f}', flush=True)
                 request = dict(request, measure=True)
             return publish(path, request)
 

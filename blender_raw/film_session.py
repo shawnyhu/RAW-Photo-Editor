@@ -32,21 +32,9 @@ def claim_native(work):
     return True
 
 
-# Only the warm, speculative full scan can receive a deadline. The parent
-# and its Blender child share the system monotonic clock. Reading the input
-# and calculating the reuse signature count toward this window.
-SWITCH_WINDOW = .55
-
-
-def _submit(work, *, claim=True, claim_after=0.):
+def _submit(work, *, claim=True):
     try:
         if claim:
-            if claim_after:
-                deadline = min(time.monotonic() + SWITCH_WINDOW, claim_after)
-                while (remaining := deadline - time.monotonic()) > 0:
-                    if (work / 'native-claim').is_file():
-                        raise _Superseded
-                    time.sleep(min(.012, remaining))
             if not claim_native(work):
                 raise _Superseded
         elif (work / 'native-claim').is_file():
@@ -450,9 +438,7 @@ def serve(folder, load):
             try:
                 direct = req.get('native_scan') and 'source' in req and not req['draft']
                 if direct:
-                    def submit(claim):
-                        _submit(work, claim=claim, claim_after=req.get('claim_after', 0.))
-                    submit(False)
+                    _submit(work, claim=False)
                 session.prepare(preview=True)
                 if 'snapshot' in req:
                     token = None
@@ -471,7 +457,7 @@ def serve(folder, load):
                                             scope=scope, receipt=receipt,
                                             exchange_budget=req.get('exchange_budget', 0),
                                             region=(work / 'region.json') if direct else None,
-                                            before_render=submit if direct else None,
+                                            before_render=(lambda claim: _submit(work, claim=claim)) if direct else None,
                                             output_check=(lambda **kw: _output_check(work, **kw)) if direct else None)
                 if not req['draft'] and req.get('verify_cache'):
                     if timings is not None:
