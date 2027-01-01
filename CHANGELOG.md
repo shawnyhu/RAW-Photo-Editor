@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.17 — 2027-01-01
+
+- Switching back to a photo can reuse more of its decoded image data. Removed previews and scans that no longer fit in memory no longer take up slots in the recent image cache. Memory limits and rendered pixels are unchanged.
+
 ## 1.5.1-beta.16 — 2027-01-01
 
 - Switching photos just after 1:1 detail appears can now keep the Film renderer ready for the next photo. A direct preview can stop writing the previous photo after the GPU finishes. Late results are discarded even if you switch back immediately.

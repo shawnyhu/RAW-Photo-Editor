@@ -866,17 +866,23 @@ def _trim_cache_buffers():
     # frames by bytes as well as count, only after the new bindings settle.
     remaining = 384 * 1024**2
     live = _visible_images()
-    for rank, name in enumerate(reversed(tuple(_recent_images))):
+    # Count only buffers that survive this pass. An invalidated Film image
+    # or a too-large scan must not crowd out a still-resident Reader.
+    retained = 0
+    for name in reversed(tuple(_recent_images)):
         image = bpy.data.images.get(name)
         if not image or not image.get(_CACHE_KEY) or not image.has_data:
             _recent_images.remove(name)
-        elif image not in live and not image.is_dirty:
-            size = 16 * image.size[0] * image.size[1]
-            if rank >= 5 or size > remaining:
+            continue
+        if image not in live and not image.is_dirty:
+            width, height = image.size
+            size = 16 * width * height
+            if retained >= 5 or size > remaining:
                 image.buffers_free()
                 _recent_images.remove(name)
-            else:
-                remaining -= size
+                continue
+            remaining -= size
+        retained += 1
     return None
 
 

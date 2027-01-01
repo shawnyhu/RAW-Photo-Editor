@@ -29,6 +29,7 @@ that no old region is drawn again. --region-fit returns to Fit during the scan
 and verifies that the pending write was withdrawn. These diagnostics change the cold-start budget. Keep them separate from normal timings.
 Use --learn-scan to run the same zoom after settling a different photo. It
 checks the new decision against the first worker's actual service time.
+Add --trace-gaps to record timer intervals and overlapping viewport operations.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -80,6 +81,17 @@ from bl_ext.user_default.raw_photo_editor import (
 
 args = sys.argv[sys.argv.index('--') + 1:]
 marker = Path(args[0])
+# In passive traces a ready token is a state transition, not proof of a
+# visible pixel. Keep framebuffer inspection and verify both float buffers
+# outside the timed loop. Ordinary runs still check each transition.
+trace_passive = '--trace-passive' in args
+if trace_passive:
+    args.remove('--trace-passive')
+    assert sorted(args[1:]) == ['--learn-scan', '--trace-gaps']
+trace_gaps = '--trace-gaps' in args
+if trace_gaps:
+    args.remove('--trace-gaps')
+    assert '--learn-scan' in args
 assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detail', '--reference', '--pan-grain',
                          '--grain-reference', '--charts', '--hold-full', '--trace-pan', '--oriented', '--browse',
                          '--early-zoom', '--pinned', '--pinned-detail', '--pinned-paint', '--pinned-reuse',
@@ -292,9 +304,26 @@ def ready(photo, size):
     return True
 
 
+def current_token(photo):
+    token = edited_preview._finished or edited_preview._settled
+    return (bool(token) and token[:2] == (photo.scene.as_pointer(), photo.uid)
+            and token[-1] == photo.decode_key and token == edited_preview._signature(photo.scene))
+
+
+def read_sample(image, start, count):
+    assert not trace_passive
+    if not trace_gaps:
+        return image.pixels[start:start+count]
+    begin = monotonic()
+    try:
+        return image.pixels[start:start+count]
+    finally:
+        trace_spans.append((begin, monotonic(), 'probe_read'))
+
+
 def pixel(viewer, size):
     i = 4 * ((size[1]//2)*size[0] + size[0]//2)
-    return tuple(viewer.pixels[i:i+4])
+    return tuple(read_sample(viewer, i, 4))
 
 
 def matches(photo, rgba):
@@ -313,12 +342,15 @@ def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
         pixels = np.empty(size[0] * size[1] * 4, np.float32)
         item.pixels.foreach_get(pixels)
         assert np.isfinite(pixels).all()
+        if event == 'PERF_PASSIVE_FRAME' and label == 'viewer':
+            center = pixels.reshape(size[1], size[0], 4)[size[1]//2, size[0]//2]
+            assert matches(photo, center), center
         print(event, label, sha256(pixels).hexdigest(), flush=True)
         del pixels
 
 
 def observe_look(look, region, photo, viewer, size):
-    """Time completed Viewer pixels only. An early Reader or an overlay is not a Film result."""
+    """Require a completed Film scan. Passive diagnostics record readiness without sampling."""
     native = size == (WIDTH, HEIGHT)
     if ('native' if native else 'fit') in look:
         return
@@ -352,8 +384,8 @@ def observe_look(look, region, photo, viewer, size):
         return
     if token != edited_preview._signature(scene):
         return
-    rgba = pixel(viewer, size)
-    if not matches(photo, rgba):
+    rgba = None if trace_passive else pixel(viewer, size)
+    if not trace_passive and not matches(photo, rgba):
         return
     elapsed = monotonic() - look['start']
     if region_switch and look['label'] == 'switch' and not draft and not native:
@@ -362,11 +394,14 @@ def observe_look(look, region, photo, viewer, size):
     for stage in stages:
         if stage not in look:
             look[stage] = elapsed
-            print('LOOK_' + stage.upper(), look['label'], photo.name, f'{elapsed:.3f}s', size, rgba, flush=True)
+            prefix = 'PERF_READY_' if trace_passive else 'LOOK_'
+            print(prefix + stage.upper(), look['label'], photo.name, f'{elapsed:.3f}s', size, rgba, flush=True)
     return rgba
 
 
 def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, allow_native_fit=False, look=None):
+    global trace_phase
+    trace_phase = stage
     stable = None
     previous = None
     first = None
@@ -409,22 +444,26 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
         if not expected or size != displayed:
             stable = None
             continue
+        if trace_passive and (viewer.type != 'COMPOSITING' or not current_token(photo) or not ready(photo, size)):
+            stable = None
+            continue
         if first is None:
             # Keep the existing sample for timeout diagnostics. A second
             # Image.pixels slice can copy the entire 24 MP Viewer again.
-            last_pixel = sample or pixel(viewer, size)
-            if not matches(photo, last_pixel):
-                mismatches += 1
-                continue
+            if not trace_passive:
+                last_pixel = sample or pixel(viewer, size)
+                if not matches(photo, last_pixel):
+                    mismatches += 1
+                    continue
             first = monotonic() - start
             print(f'{stage} first +{first:.3f}s {size}', flush=True)
-            if full and (measure or automatic):
+            if full and (measure or automatic) and not trace_passive:
                 # Native Viewer pixels and POST_PIXEL overlays can live in
                 # separate framebuffers. Check the same line pairs directly
                 # on the completed Viewer on both versions.
                 col, row = round(WIDTH * .60), round(HEIGHT * .40)
                 offset = 4 * (WIDTH * row + col)
-                line = np.array(viewer.pixels[offset:offset + 192])[::4]
+                line = np.array(read_sample(viewer, offset, 192))[::4]
                 contrast = float(np.mean(abs(line[2:] - line[:-2])))
                 print(f'1:1 Viewer +{first:.3f}s line contrast {contrast:.4f}', flush=True)
                 assert contrast > .16
@@ -464,8 +503,9 @@ def wait_frame(area, region, photo, stage, start, *, full=False, focus=None, all
         elif monotonic() - stable[0] >= (.08 if automatic and not full else .65):
             assert viewer.type == 'COMPOSITING' and bpy.context.window.scene == photo.scene
             # Check a rendered pixel so a stale canvas of the right dimensions cannot pass.
-            rgba = pixel(viewer, size)
-            assert matches(photo, rgba), (stage, rgba)
+            rgba = None if trace_passive else pixel(viewer, size)
+            if not trace_passive:
+                assert matches(photo, rgba), (stage, rgba)
             assert focus is None or aligned, (stage, frame, focus)
             print(f'{stage} settled +{monotonic()-start:.3f}s {size} view {frame} RGBA {rgba}', flush=True)
             return frame
@@ -731,7 +771,7 @@ def inspect_pans(window, area, region, start, readings, expected):
             assert abs(frame[1] - initial[1])*HEIGHT < 3
             row, col = round(frame[1]*HEIGHT), round(frame[0]*WIDTH)
             pos = 4 * (row*WIDTH + col - 24)
-            red = np.array(image.pixels[pos:pos + 192])[::4]
+            red = np.array(read_sample(image, pos, 192))[::4]
             contrast = float(np.mean(abs(red[2:] - red[:-2])))
             if contrast > .16:
                 readings.append(monotonic() - start)
@@ -842,6 +882,8 @@ def interrupt_export(window, red, blue, folder, select):
 
 
 def navigate_during_film(window, area, region, red, blue, look, patches):
+    global trace_phase
+    trace_phase = 'waiting-scan'
     point = dict(x=region.x + region.width//2, y=region.y + region.height//2)
     window.event_simulate(type='MOUSEMOVE', value='NOTHING', **point)
     film = native_effects.effect_node(red.scene.compositor_effects[4])
@@ -867,6 +909,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
             return kill()
 
         patches.enter_context(patch.object(old_process, 'kill', record_kill))
+    trace_phase = 'zoom'
     start = monotonic()
     with bpy.context.temp_override(window=window, area=area, region=region):
         assert bpy.ops.blender_raw.actual_pixels() == {'FINISHED'}
@@ -915,15 +958,23 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
                         or abs(current[2]-WIDTH) >= 2 or max(abs(current[:2]-target) * (WIDTH, HEIGHT)) >= 3
                         or not ready(red, (WIDTH, HEIGHT))):
                     continue
+                if trace_passive:
+                    if current_token(red):
+                        paints.append(monotonic() - start)
+                        sources.append('viewer_ready')
+                    continue
                 col, row = np.rint(current[:2] * (WIDTH, HEIGHT)).astype(int)
                 pos = int(4 * (row * WIDTH + col - 24))
-                line = np.array(image.pixels[pos:pos + 192])[::4]
+                line = np.array(read_sample(image, pos, 192))[::4]
                 contrast = float(np.mean(abs(line[2:] - line[:-2])))
                 if contrast > .16:
                     paints.append(monotonic() - start)
                     sources.append('viewer_pixels')
                     print('1:1 native inspection contrast', contrast, flush=True)
-            print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={sources[0]}', flush=True)
+            if sources[0] == 'viewer_ready':
+                print('PERF_ZOOM_READY', f'ready_s={paints[0]:.5f}', flush=True)
+            else:
+                print('PERF_ZOOM', f'drawn_s={paints[0]:.5f}', f'source={sources[0]}', flush=True)
         finally:
             bpy.types.SpaceImageEditor.draw_handler_remove(probe, 'WINDOW')
         if force_region:
@@ -943,10 +994,28 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
                 if raw_dng:
                     check_raw(red, 'full')
                 frame_digests(red, area.spaces.active.image)
+    trace_phase = 'key'
+    if trace_gaps:
+        from bl_ext.user_default.raw_photo_editor import focus_cache
+        old_scan = film_preview._result_image(native_effects.effect_node(blue.scene.compositor_effects[4]))
+        print('PERF_RETURN', f'reader={bool(blue.image and blue.image.has_data)}',
+              f'film={bool(old_scan and old_scan.has_data)}', f'fit={blue.scene.session_uid in focus_cache._fits}',
+              flush=True)
+        del old_scan
     switched = monotonic()
     pending = not job.done.exists() and film_preview._job is job
     look.clear()
     look.update(label='switch', start=switched)
+    if trace_gaps:
+        from unittest.mock import patch
+        draw = focus_cache.draw_texture_2d
+        def record_draw(*a, **kw):
+            value = draw(*a, **kw)
+            if 'cache_draw' not in look:
+                assert bpy.context.scene == blue.scene and focus_cache._overlay.fit
+                look['cache_draw'] = monotonic() - switched
+            return value
+        patches.enter_context(patch.object(focus_cache, 'draw_texture_2d', record_draw))
     if region_switch:
         look['blue_key'] = blue_key
     for value in ('PRESS', 'RELEASE'):
@@ -961,6 +1030,23 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
           f'still_rendering_at_keypress={pending}', flush=True)
     yield from wait_frame(area, region, blue, 'switch in flight', switched, look=look, allow_native_fit=learn_scan)
     assert window.scene == blue.scene and look['fit'] > 0
+    if trace_passive:
+        global returned_frame
+        trace_phase = 'returned idle'
+        until = monotonic() + 1.15
+        while monotonic() < until:
+            yield
+        viewer = area.spaces.active.image
+        assert window.scene == blue.scene and not preview_guard.busy() and current_token(blue)
+        assert ready(blue, (WIDTH, HEIGHT)) and viewer.type == 'COMPOSITING'
+        returned_frame = blue, viewer
+    if trace_gaps:
+        print('PERF_RETURN_PAINT', look.get('cache_draw', 'none'), flush=True)
+        # These can overlap. Keep all calls, including the short ones that
+        # cannot appear in the list of long heartbeat intervals.
+        for path in ('open_photo', '_set_dimensions'):
+            calls = [b-a for a, b, name in trace_spans if a >= switched and name == path]
+            print('PERF_RETURN_COST', path, len(calls), f'{sum(calls)*1000:.3f}', flush=True)
     if zoom_in_flight:
         assert not viewport_tile.active(), 'Old detail survived navigation'
         if region_switch:
@@ -1281,6 +1367,8 @@ def check_automatic(window, area, region, red, blue, select):
         if auto_look:
             assert not bpy.context.window_manager.blender_raw_keep_focus
             look.update(label='first', start=monotonic())
+            if trace_gaps:
+                trace_preview(patches)
             trace_worker_pipelines(patches)
             for name, index in (('_start', 2), ('_finish', 1), ('_bind_result', 0)):
                 patches.enter_context(instrument(name, index))
@@ -1761,15 +1849,92 @@ def check(folder):
 beats = []
 
 
+# Opt-in diagnostics for the multi-photo sequence. No extra pixel reads.
+# Measure overlaps rather than subtracting probes from the overall maximum.
+returned_frame = None
+trace_phase = 'initial'
+trace_spans = []
+trace_states = []
+trace_draws = []
+
+
+def trace_call(name, callback):
+    def wrapped(*pos, **kw):
+        start = monotonic()
+        try:
+            return callback(*pos, **kw)
+        finally:
+            end = monotonic()
+            if name in ('open_photo', '_set_dimensions') or end - start >= .0001:
+                trace_spans.append((start, end, name))
+    return wrapped
+
+
+def trace_preview(patches):
+    from unittest.mock import patch
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview, focus_cache
+    for owner, names in (
+            (edited_preview, ('_read_small', '_signature')),
+            (focus_cache, ('_fit_pixels', 'remember', 'show_fit', 'confirm_fit', '_position')),
+            (catalog, ('_cached_image', 'apply_image')),
+            (compositor, ('open_photo', '_set_dimensions')),
+            (film_preview, ('_poll_job', '_bind_result')),
+            (levels_node, ('capture',)),
+            (jobs, ('open_preview', '_apply_reader')),
+            (adaptive_preview, ('tick',))):
+        for name in names:
+            patches.enter_context(patch.object(owner, name, trace_call(name, getattr(owner, name))))
+
+    def paint():
+        trace_draws.append(monotonic())
+    draw = bpy.types.SpaceImageEditor.draw_handler_add(paint, (), 'WINDOW', 'POST_PIXEL')
+    patches.callback(bpy.types.SpaceImageEditor.draw_handler_remove, draw, 'WINDOW')
+
+
+def trace_report():
+    stop = monotonic()
+    from bisect import bisect_left
+    from collections import Counter
+    import json
+    measured = []
+    for i, (a, b) in enumerate(zip(beats, beats[1:])):
+        duration = (b-a)*1000
+        if duration < 80:
+            continue
+        overlap = Counter()
+        for begin, end, name in trace_spans:
+            if end > a and begin < b:
+                overlap[name] += (min(end, b)-max(begin, a))*1000
+        phase, busy = trace_states[i]
+        result = dict(start=round(a-beats[0], 4), gap_ms=round(duration, 2),
+                      phase=phase, next=trace_states[i+1][0], busy=[busy, trace_states[i+1][1]],
+                      paints=bisect_left(trace_draws, b)-bisect_left(trace_draws, a),
+                      overlap_ms={name: round(ms, 2) for name, ms in overlap.items()})
+        measured.append(result)
+    measured.sort(key=lambda r: -r['gap_ms'])
+    for row in measured[:24]:
+        print('PERF_GAP', json.dumps(row), flush=True)
+    other = [row['gap_ms'] for row in measured if 'probe_read' not in row['overlap_ms']]
+    reads = [(b-a)*1000 for a,b,kind in trace_spans if kind == 'probe_read']
+    print('PERF_GAPS', json.dumps(dict(gaps_ge_80=len(measured), max_no_read_ms=max(other, default=0),
+                                       read_count=len(reads), max_read_ms=round(max(reads, default=0), 2),
+                                       tail_ms=round((stop-beats[-1])*1000, 2))), flush=True)
+
+
 def heartbeat():
     beats.append(monotonic())
+    if trace_gaps:
+        trace_states.append((trace_phase, bpy.app.is_job_running('COMPOSITE')))
     return .02
 
 
 def tick():
     passed = False
     try:
-        next(steps)
+        if trace_gaps:
+            trace_call('test', next)(steps)
+        else:
+            next(steps)
         return .08
     except StopIteration:
         passed = True
@@ -1779,9 +1944,14 @@ def tick():
         if bpy.app.timers.is_registered(heartbeat):
             bpy.app.timers.unregister(heartbeat)
             if len(beats) > 1:
+                if trace_gaps:
+                    trace_report()
                 gaps = np.diff(beats) * 1000
                 print('HEARTBEAT', args[1:], len(gaps), f'p95_ms={np.percentile(gaps, 95):.1f}',
                       f'max_ms={max(gaps):.1f}', f'over_500ms={sum(gaps > 500)}', flush=True)
+        if passed and trace_passive:
+            assert not any(kind == 'probe_read' for _, _, kind in trace_spans)
+            frame_digests(*returned_frame, event='PERF_PASSIVE_FRAME')
         film_preview._stop()
         jobs.stop_previews()
         scratch.cleanup()
