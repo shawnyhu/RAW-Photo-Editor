@@ -8,7 +8,11 @@ import re
 import struct
 import subprocess
 import sys
-from time import monotonic, sleep, thread_time
+import time
+from time import monotonic, sleep
+
+
+_thread_time = getattr(time, 'thread_time', None)
 
 
 # Only print fixed categories. Raw symbols, names, paths and addresses stay private.
@@ -70,7 +74,9 @@ def watch(folder, parent):
         while True:
             now = monotonic()
             beat, = _BEAT.unpack_from(clock)
-            if beat < 0 or now - (beat or started) > 60 or os.getppid() != parent:
+            if beat < 0 or now - (beat or started) > 60:
+                break
+            if sys.platform == 'darwin' and os.getppid() != parent:
                 break
             data['wakes'] += 1
             if now - last > .1:
@@ -109,7 +115,7 @@ class Monitor:
                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def pulse(self, beat):
-        self.cpu.append(thread_time())
+        self.cpu.append(_thread_time() if _thread_time else None)
         _BEAT.pack_into(self.clock, 0, beat)
 
     def finish(self, beats, states):
@@ -126,11 +132,15 @@ class Monitor:
         data = json.loads((self.folder / 'observer.json').read_text(encoding='utf-8'))
         print('PERF_STALL_OBSERVER', json.dumps(dict(wakes=data['wakes'], captures=len(data['captures']),
                                                       delayed_wakes=len(data['delays']))), flush=True)
-        for i in sorted(range(len(beats)-1), key=lambda i: beats[i]-beats[i+1])[:12]:
+        # Keep every capture even when it was shorter than the worst dozen.
+        captured = {sample['beat'] for sample in data['captures']}
+        for rank, i in enumerate(sorted(range(len(beats)-1), key=lambda i: beats[i]-beats[i+1])):
+            if rank >= 12 and beats[i] not in captured:
+                continue
             a, b = beats[i:i+2]
             delayed = [end-start for start, end in data['delays'] if start < b and end > a]
             row = dict(start=round(a-beats[0], 4), phase=states[i][0], gap_ms=round(1000*(b-a), 2),
-                       main_cpu_ms=round(1000*(self.cpu[i+1]-self.cpu[i]), 2),
+                       main_cpu_ms=round(1000*(self.cpu[i+1]-self.cpu[i]), 2) if _thread_time else None,
                        observer_delay_ms=round(1000*max(delayed, default=0.), 2))
             for sample in data['captures']:
                 if sample['beat'] == a:

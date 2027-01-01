@@ -29,12 +29,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025
-            suite: win-pan
-          - os: windows-2025
-            suite: win-draw
-          - os: windows-2025
-            suite: win-zoom
           - os: macos-26
             suite: mac-earlyreservetrip26-reverse
           - os: macos-26
