@@ -51,8 +51,9 @@ baseline, previous_sha = {
     '1.5.1-beta.37': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
     '1.5.1-beta.38': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
     '1.5.1-beta.39': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
+    '1.5.1-beta.40': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
 }[candidate]
-check_movement = candidate in ('1.5.1-beta.37', '1.5.1-beta.38', '1.5.1-beta.39')
+check_movement = candidate in ('1.5.1-beta.37', '1.5.1-beta.38', '1.5.1-beta.39', '1.5.1-beta.40')
 check_header = check_movement or candidate == '1.5.1-beta.36'
 check_overlay = check_header or candidate == '1.5.1-beta.35'
 check_scan = check_overlay or candidate == '1.5.1-beta.33'
@@ -890,8 +891,8 @@ def check_precision(platform):
             limits = json.loads(reference[key])
             assert len(limits) == count and all(v <= upper for v, upper in zip(samples, limits)), (
                 platform, key, samples, limits)
-        if candidate == '1.5.1-beta.39' and key == 'grain_error':
-            # Origin-aligned Eterna 250 grain must match every full-frame
+        if candidate == '1.5.1-beta.40' or (candidate == '1.5.1-beta.39' and key == 'grain_error'):
+            # Aligned Eterna grain and, since beta.40, grain-free detail must match every
             # sample exactly, including the previously nonzero Metal cases.
             assert all(v == 0 for v in samples), (platform, key, samples)
     print('PASS', platform, 'center, pan, region, native Film and GPU texture comparisons')

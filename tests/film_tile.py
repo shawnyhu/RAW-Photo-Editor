@@ -115,7 +115,9 @@ def policy():
                 assert l % 16 == (dims[1] - tt) % 16 == 0
                 assert rr == dims[0] or rr % 16 == 0
                 assert not b or (dims[1] - b) % 16 == 0
-                assert (rr-l) - (right-x) <= 30 and (tt-b) - (top-y) <= 30
+                extra = 0 if grain else 32  # two extra 16-pixel DIR margins
+                for delta in ((rr-l) - (right-x), (tt-b) - (top-y)):
+                    assert extra <= delta <= extra + 30
                 assert aligned['recipe']['_tile'] == (*dims, l, dims[1] - tt)
                 assert aligned['recipe']['effects'] == r['effects']
     with patch.object(film_tile, '_METAL', True):
@@ -308,10 +310,7 @@ def compare(folder, *, native):
             print('FILM_ROI', 'native' if native else 'mock', channels, center,
                   'full_s', round(seconds, 4), 'tile_s', round(elapsed, 4), 'padded', tile['padded'],
                   'max_error', float(np.abs(roi-expected).max()), flush=True)
-            if native:
-                np.testing.assert_allclose(roi, expected, atol=2e-4, rtol=8e-4)
-            else:
-                np.testing.assert_array_equal(roi, expected)
+            np.testing.assert_array_equal(roi, expected)
         if not native:
             overlay(folder, source, tile, ev, roi)
         with np.testing.assert_raises(ValueError):
@@ -377,7 +376,7 @@ def grain_parity(folder):
         patch = full[y:t, x:r]
         print('FILM_ROI grain', center, 'padded', tile['padded'],
               'max_error', float(abs(pixels - patch).max()), flush=True)
-        np.testing.assert_allclose(pixels, patch, atol=2e-4, rtol=8e-4)
+        np.testing.assert_array_equal(pixels, patch)
         if previous:
             px, py, pr, pt, prior = previous
             l, b = max(x, px), max(y, py)

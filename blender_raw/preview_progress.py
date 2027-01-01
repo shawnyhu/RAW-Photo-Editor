@@ -16,7 +16,7 @@ from . import (adaptive_preview, compositor, edited_preview, film_preview, galle
 _handle = _header_handle = _shader = None
 _sessions = {}
 _INTERVAL = 1. / 40.
-_INPUT_TURN = .008
+_MIN_WAKE = .008
 _HISTORY = ('load_pre', 'undo_pre', 'redo_pre')
 
 
@@ -44,8 +44,6 @@ class _Session:
         # event loop turn (GPU presentation can block there).
         if not self.requested:
             self.due = now + self.interval
-            if self.split:
-                self.sample = 0.
         self.requested = 0.
 
     def refresh_caption(self, region, now):
@@ -64,18 +62,12 @@ class _Session:
             self.requested = self.sample = now
             return True
         if self.split:
-            # Even an independent header can block the window at presentation.
-            # After a slow turn let input and ready tiles through once. Do not
-            # carry the WINDOW's long backoff into subsequent header frames.
-            # On a software display, 50–100 ms can be an ordinary frame.
-            # Deferring every such refresh compounds the presentation delay.
-            if self.sample and now - self.sample > 4 * _INTERVAL:
-                self.sample = 0.
-                self.due = now + _INPUT_TURN
-                return False
+            # A late presentation has already consumed its frame budget.
+            # Refresh the small header once, without queuing catch-up draws
+            # or delaying it a second time after the main loop resumes.
             if now < self.due:
                 return False
-            self.sample = self.requested = now
+            self.requested = now
             self.due = now + _INTERVAL  # another editor may wake the shared timer earlier
             return True
         if self.sample:
@@ -350,8 +342,8 @@ def _pulse():
                         (header or region).tag_redraw()
                     elif session.split and not session.requested:
                         # Wake at the remaining deadline after native paints
-                        # or an input turn, rather than skipping a full frame.
-                        delay = min(delay, max(_INPUT_TURN, session.due - now))
+                        # rather than skipping a full frame.
+                        delay = min(delay, max(_MIN_WAKE, session.due - now))
     for key in _sessions.keys() - visible:
         del _sessions[key]
     return delay if _sessions else None

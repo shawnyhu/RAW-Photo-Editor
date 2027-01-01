@@ -124,6 +124,10 @@ def plan(recipe, size, center, span):
         blur = max(0., settings.get('grainFinalBlurUm', 7.17))
         sigma = blur * (mm / 35.)**.62 * edge / (mm * 1000.)
         padding += _grain_radius(settings, mm * 1000. / edge) + min(64, ceil(3 * sigma) + 1)
+    elif active and _METAL:
+        # Without the grain filter's halo, the last DIR samples can reach
+        # the feather on Metal. Include one extra grid cell on each side.
+        padding += 16
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)
     # The native bridge limits DIR radii to 100 and 1000 µm. Expand one
     # dimension if necessary instead of clamping a compensated parameter.

@@ -267,11 +267,11 @@ def top_header():
         assert hud._pulse() == hud._INTERVAL and header.tag_redraw.call_count == 5
         with patch.object(context, 'region', header):
             hud._draw_header()
-        # A slow GPU presentation lets one input turn through. One stall
-        # must not throttle the animation for the rest of the render.
+        # A late presentation should show the current frame immediately,
+        # without repeating the missed animation or redrawing the photograph.
         clock.return_value += .15
-        assert hud._pulse() == hud._INPUT_TURN and header.tag_redraw.call_count == 5
-        clock.return_value += hud._INPUT_TURN
+        assert hud._pulse() == hud._INTERVAL and header.tag_redraw.call_count == 6
+        clock.return_value += .002
         assert hud._pulse() == hud._INTERVAL and header.tag_redraw.call_count == 6
         with patch.object(context, 'region', header):
             hud._draw_header()
