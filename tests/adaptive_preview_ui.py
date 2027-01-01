@@ -1659,7 +1659,17 @@ def check_automatic(window, area, region, red, blue, select):
             return
         if large_guard:
             deadline = monotonic() + 15.
+            observed = None
+            points = [.15, .45, 1., 2., 4., 7., 11.]
             while not launches and monotonic() < deadline:
+                if (not observed and monotonic() >= deadline - 13.5 and not preview_guard.busy()
+                        and not film_preview.busy() and not film_preview.interacting() and film_preview._session):
+                    observed = monotonic()
+                    print('PERF_RELEASE', 'before', memory.available(), film_preview._session.direct_only, flush=True)
+                    film_preview._session.close()
+                    film_preview._session = None
+                elif observed and points and monotonic()-observed >= points[0]:
+                    print('PERF_RELEASE', points.pop(0), memory.available(), flush=True)
                 yield
             print('PERF_LARGE_AUTOMATIC', int(bool(launches)), flush=True)
         if hold:
