@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.27**.
+This guide covers **RAW Photo Editor 1.5.1-beta.28**.
 
 ## Originals and adjustments
 
@@ -48,7 +48,9 @@ The full Viewer takes over automatically. If you change exposure or disable or r
 
 With Live Preview on, the editor can start the Film renderer while the Reader develops the photo. If the adjustments before Film require Blender to render the scene, the editor switches workers automatically. When the fitted image is on screen and the original is ready, the Viewer can start refining sooner. Continue browsing as usual.
 
-On a Mac, when a compatible six-card setup can share the Reader decode with Raw Developer, the editor can begin reading the original in the background during the fitted Film preview. This short head start is limited to photos of roughly 2 to 12 megapixels. You can zoom, switch photos or start an export as usual. Larger photos keep the existing scheduling to limit memory pressure.
+On a Mac, when a compatible six-card setup can share the Reader decode with Raw Developer, the editor can begin reading the original in the background during the fitted Film preview. This short head start is limited to photos of roughly 2 to 12 megapixels. You can zoom, switch photos or start an export as usual. Larger photos wait for the fitted preview to settle.
+
+If your Mac has too little memory for the full preview, the editor can release reloadable buffers from other photos one at a time and check memory again. For compatible JPEGs over 12 MP and up to about 33 MP, it can also prepare the original on disk while the fitted image stays in view. Press **Z** as usual. If the read is still running, the editor can use the same read. The full Film preview still needs time to render. RAW files keep their usual full-resolution decoding path.
 
 If an early read fails while you zoom in, the editor can try the regular read immediately. To limit disk use during fast browsing, it stops starting early reads when unrequested files reach eight items or the remaining allowance is too small for another photo. This separate 512 MiB allowance counts compressed and uncompressed files. A full-resolution preview request releases its entry. No extra controls are needed.
 

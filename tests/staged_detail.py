@@ -123,10 +123,17 @@ def raw_handoff(folder):
             with patch.dict(s.requests[1][1]['settings'], white_balance='DAYLIGHT'):
                 assert not tile.stage(s.photo, [s.view], s.requests)
             old = start(s)
-            assert tile.wait_for_paint(old.started + 3.) == (platform == 'win32')
-            assert not tile.wait_for_paint(old.started + 10.)
-            with patch.object(old, 'pending', None):
-                assert not tile.wait_for_paint(old.started + 3.)  # no draw or live request
+            # Real monotonic timestamps can round (t + 10) - t just below
+            # 10 when crossing a power of two. Exercise both sides and the
+            # exact deadline with a representable synthetic start instead.
+            deadline = 10. if platform == 'win32' else 2.5
+            with patch.object(old, 'started', 128.):
+                assert tile.wait_for_paint(old.started + deadline - 1. / 1024)
+                assert not tile.wait_for_paint(old.started + deadline)
+                assert not tile.wait_for_paint(old.started + deadline + 1. / 1024)
+                assert tile.wait_for_paint(old.started + 3.) == (platform == 'win32')
+                with patch.object(old, 'pending', None):
+                    assert not tile.wait_for_paint(old.started + 3.)  # no draw or live request
             bind(s)
             assert tile._detail is old and not s.inbox.exists()
     print('PASS shared full LibRaw decode on Mac and Windows, no proxy or separate WB')

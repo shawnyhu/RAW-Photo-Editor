@@ -132,6 +132,42 @@ def check(directory):
         developer.split = False
         print('PASS split calibration, RAW, packing, cooldown, unclaimed quota and unsupported stack')
 
+        # Keep reporting reclaimable space without a real increase from
+        # macOS. The fourth check must stop trimming and attempt only disk.
+        canvas.reset()
+        trim.reset_mock()
+        trim.return_value = 100 << 20
+        visit(0.)
+        for index, now in enumerate((.51, .91, 1.31), 1):
+            visit(now)
+            visit(now + .25)
+            assert trim.call_count == index and canvas.reclaims == index
+            launch.assert_not_called()
+        visit(1.71)
+        assert trim.call_count == 3 and canvas.disk_attempted
+        launch.assert_called_once()
+        trim.return_value = 0
+
+        # Switch away and immediately back while the disk worker still
+        # owns a complete-looking file. Its late zero exit must not publish.
+        work = engine._worker
+        staged = Path(launch.call_args.args[0]['output'])
+        staged.write_bytes(b'old')
+        with patch.object(engine, '_selection', 5), patch.object(viewport_tile, 'clear'):
+            engine.selecting(Item(uid='B', image=image))
+            engine.selecting(photo)
+            assert engine._selection == 7
+        assert work.cancelled and engine._worker is work and not engine._fresh
+        process.kill.assert_called_once()
+        visit(1.75)
+        launch.assert_called_once()
+        process.poll.return_value = 0
+        visit(1.8)
+        assert not engine._worker and not engine._fresh and not engine._unclaimed
+        assert not output.exists() and not staged.parent.exists()
+        launch.assert_called_once()
+        print('PASS three releases at most, A-B-A late exit discards private file and permits retry')
+
         for changed in (True, False):
             canvas.reset()
             launch.reset_mock()

@@ -644,6 +644,16 @@ python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.26.zip
 
 `tests/original_overlap.py` 注入一次预读失败、一次正常读取失败，验证调度器只重试一次。大图窗口测试将上节命令的 `--large-zoom` 改成 `--large-guard`，记录实际内存与磁盘决策。若适屏后 15 秒内无请求，则模拟用户主动放大。这是测试动作，产品内没有强制放大的定时器。用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.27.zip` 校验该补丁与 beta.26 的对照记录。
 
+#### Mac 大图适屏后的内存复查与 JPEG 预读（1.5.1-beta.28）
+
+`viewer_resolution.IdleCanvas` 只在适屏稳定且真正检查过资源后才允许 `adaptive_preview._recover_fit` 工作。自动升级仍要求 768 MiB 加每像素 112 字节的可用内存。仅对估计超过 1200 万且不超过 3300 万像素的照片考虑恢复。按含长宽取整余量的像素上限，内存至少为 1 GiB 加每像素 32 字节，磁盘至少为 2 GiB 加每像素 96 字节。压力状态下返回零，直接跳过。单窗口、单视口、当前场景、稳定画面和编辑签名必须仍匹配，调参、导出、前台任务或其他预读期间不操作。
+
+`catalog.release_inactive_buffer` 每次最多释放一张可从缓存 EXR 重载的浮点图像，最小估算容量 8 MiB。跳过显示中的场景及图像、未保存的更改、打包、链接、未加载或缺少文件的图像。最多三次，每次等待 350 ms 后按实测内存复查。估算容量不能直接加回可用量。
+
+若仍无法自动升级，兼容六节点 JPEG 在本轮空闲期最多提交一次低优先级的原尺寸 Reader。需要可共用的 Reader 和 Developer 键、已完成的 Film 及可直接生成图块的节点设置。沿用预读限额与文件签名。仅在工作进程内传递 `idle_jpeg_pixels`，`raster._decode` 在分配像素前复核 JPEG、8 位、三通道和尺寸。此时只写磁盘，不申请整图合成。用户放大可接管同一任务或使用已完成文件。切勿将磁盘就绪当作全图已绘制。
+
+安装同一个 ZIP 后，运行 `tests/memory_reclaim.py`、`tests/cache_buffers.py`、`tests/reader_exchange.py` 和 `tests/original_overlap.py`。大图沿用 beta.26 的窗口命令，将 `--large-zoom` 换成 `--large-guard`，可追加 `--large-reserve` 把可用量读数上限设为 3 GiB。该选项只存在于测试，不额外分配内存。追加 `--during-read` 可在预读提交后首次轮询时放大，旧版对照用 `--early-control` 在适屏约一秒时放大。核对原图只解码一次。`PERF_LARGE_DISK_READY` 记录文件可用，`PERF_LARGE_TILE` 记录当前视口首个图块绘制调用完成，`PERF_PASSIVE_DRAW native` 记录完整 Viewer 的绘制回调。按键前测试额外探测一次内存。反序复测的 `PERF_LARGE_LOAD` 增加了 `pixel_ms` 和 `metadata_ms`，记录单次载入内部的像素检查和元数据读取时间。两者已包含在载入时间内。用 `python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.28.zip` 重验归档记录。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

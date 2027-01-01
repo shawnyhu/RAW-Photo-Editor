@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–27 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–28 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -39,8 +39,10 @@ baseline, previous_sha = {
     '1.5.1-beta.25': ('1.5.1-beta.24', 'c117df2d5f307f95ace89db78eabce05490615b89a58bec5c6682fc863fd06af'),
     '1.5.1-beta.26': ('1.5.1-beta.25', '0ed8f252663650e721622648da1086c7d2e85eb27c983d0d7d2d744135065d73'),
     '1.5.1-beta.27': ('1.5.1-beta.26', '7f3a2b596f549d5795c437d26f12d16465363ec45f667705dad100229e0cd37b'),
+    '1.5.1-beta.28': ('1.5.1-beta.27', '5a6df6825b47aa7e3d32f35364e428ad2ef8bfc065324010ac3e54a4a30af5ac'),
 }[candidate]
-check_retry = candidate == '1.5.1-beta.27'
+check_memory = candidate == '1.5.1-beta.28'
+check_retry = check_memory or candidate == '1.5.1-beta.27'
 check_original = check_retry or candidate == '1.5.1-beta.26'
 check_direct = check_original or candidate == '1.5.1-beta.25'
 check_geometry = check_direct or candidate in ('1.5.1-beta.23', '1.5.1-beta.24')
@@ -673,12 +675,115 @@ def check_large_guard(platform):
     print('PASS', platform, '24.4 MP full precision with idle memory checks')
 
 
+def check_memory_pairs(platform):
+    """Separate the idle-worker diagnostic and both orders of the zoom comparison."""
+    def rows(suffix):
+        with (folder / f'{candidate}-{suffix}.csv').open(newline='', encoding='utf-8') as stream:
+            selected = [r for r in csv.DictReader(stream) if r['platform'].startswith(platform)]
+        assert len({(r['job'], r['run']) for r in selected}) == 1
+        for r in selected:
+            assert r['exit'] == r['python_context_warnings'] == '0' and r['blender'] == '5.3.1'
+            assert r['installer_sha256'] == hashes[r['version']]
+            assert int(r['job']) > 0 and int(r['run']) > 0
+        return selected
+
+    control, = rows('footprint')
+    assert control['version'] == baseline and int(control['before_bytes']) > 0
+    readings = json.loads(control['after_bytes'])
+    assert [t for t, _ in readings] == [.15, .45, 1., 2., 4., 7., 11.]
+    assert all(0 <= n < inf for _, n in readings) and control['automatic'] == '0'
+    jobs = {control['job']}
+    first = {}
+    for suffix in ('guard', 'reserve', 'during-read', 'reserve-reverse', 'during-read-reverse'):
+        pair = rows(suffix)
+        scenario = suffix.removesuffix('-reverse')
+        if scenario == suffix:
+            first[scenario] = pair[0]['version']
+        else:
+            assert first[scenario] != pair[0]['version']
+        assert pair[0]['job'] not in jobs
+        jobs.add(pair[0]['job'])
+        assert len(pair) == 2 and {r['version'] for r in pair} == {baseline, candidate}
+        for field in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', control[field])
+            assert all(r[field] == control[field] for r in pair)
+        for r in pair:
+            current = r['version'] == candidate
+            assert r['test'] == 'adaptive_preview_ui-guard-' + ('new' if current else 'old')
+            assert int(r['reserved']) == int(suffix != 'guard')
+            assert (r['width'], r['height']) == ('6048', '4032') and r['overlap_count'] == '0'
+            fit, read, full = (float(r[k]) for k in ('fit_s', 'reader_start_s', 'native_s'))
+            assert 0 < fit < full < float(r['process_s']) and 0 < read < full
+            assert int(r['decode_count']) == 1
+            if suffix.endswith('-reverse'):
+                for role, field in (('photo', 'reader_load_ms'), ('film', 'film_load_ms')):
+                    pixels = float(r[role + '_pixel_ms'])
+                    metadata = float(r[role + '_metadata_ms'])
+                    assert 0 <= pixels and 0 <= metadata and pixels + metadata <= float(r[field]) + .001
+                    assert not metadata or role == 'photo'
+            assert 0 < float(r['p95_ms']) <= float(r['max_ms']) and int(r['over_500ms']) >= 0
+            assert r['peak_phase'] and isinstance(json.loads(r['peak_calls']), dict)
+            assert 0 <= float(r['peak_start_s']) < float(r['process_s']) and int(r['peak_paints']) >= 0
+            busy = json.loads(r['peak_composite'])
+            assert len(busy) == 2 and all(type(value) is bool for value in busy)
+            submitted, finished = float(r['film_submit_s']), float(r['film_finished_s'])
+            assert read < submitted < finished < full
+            assert abs(full - finished - float(r['viewer_tail_s'])) < .00001
+            for name in ('native_renderer_s', 'native_write_s', 'native_input_s'):
+                assert 0 < float(r[name]) <= finished - submitted
+            for name in ('reader_load_ms', 'film_load_ms', 'native_metal_gpu_ms', 'native_metal_command_ms'):
+                assert 0 < float(r[name]) < 1000 * full
+            if r['reader_plain_bytes']:
+                assert 6048 * 4032 * 12 <= int(r['reader_plain_bytes']) <= int(r['reader_budget']) <= 400 << 20
+            gates = json.loads(r['gate_trace'])
+            assert len(gates) == int(r['gate_count']) > 0
+            for gate in gates:
+                assert gate['capped'] == r['reserved'] and gate['allowed'] in ('0', '1')
+                assert int(gate['available']) >= 0 and int(gate['free']) > 0
+                assert 0 < float(gate['elapsed']) < full
+                if suffix != 'guard':
+                    assert int(gate['available']) <= 3 << 30 and gate['allowed'] == '0'
+            if r['disk_s']:
+                assert current and abs(float(r['disk_s']) - read) <= .0001
+                assert 6048 * 4032 <= int(r['disk_limit']) <= 33_000_000
+                assert any(g['allowed'] == '0' and float(g['elapsed']) <= read + .001 for g in gates)
+                assert read < float(r['disk_ready_s']) < full
+            else:
+                assert not r['disk_ready_s'] and not r['disk_limit']
+            if r['automatic'] == '1':
+                assert not r['zoom_s'] and not r['tile_s'] and any(g['allowed'] == '1' for g in gates)
+            else:
+                zoom = float(r['zoom_s'])
+                assert r['automatic'] == '0' and fit < zoom < full
+                if scenario == 'during-read':
+                    assert zoom < fit + 15
+                    if current:
+                        assert float(r['disk_s']) < zoom < float(r['disk_ready_s'])
+                    else:
+                        assert zoom >= fit + 1
+                else:
+                    assert fit + 15 <= zoom
+                assert abs(full - zoom - float(r['from_zoom_full_s'])) < .00001
+                if r['tile_s']:
+                    assert zoom < float(r['tile_s']) < full
+                    assert abs(float(r['tile_s']) - zoom - float(r['from_zoom_tile_s'])) < .00001
+                if not r['disk_s']:
+                    assert zoom <= read + .001
+            if suffix != 'guard':
+                assert r['automatic'] == '0' and r['tile_s']
+            if scenario == 'reserve' and current:
+                assert float(r['disk_ready_s']) < float(r['zoom_s'])
+        print('PASS', platform, suffix, '24.4 MP Film and Viewer match')
+
+
 def check_retry_suite(platform, cases):
     # Focused follow-up. The full scheduling matrix is archived with beta.26.
     required = ('original_overlap', 'adaptive_preview', 'reader_exchange', 'viewer_resolution',
                 'staged_detail', 'focus_handoff', 'viewport_queue', 'preview_binding',
                 'film_parallel_preview', 'adaptive_preview_ui-burst')
-    assert len(cases) == 29
+    if check_memory:
+        required += ('cache_buffers', 'memory_reclaim')
+    assert len(cases) == (31 if check_memory else 29)
     assert all(cases[k]['version'] == candidate for k in required)
     check_idle_previews(cases)
     check_reused_exports(cases)
@@ -700,7 +805,10 @@ def check_retry_suite(platform, cases):
     switch = cases['adaptive_preview_ui-earlykey-new']
     assert switch['version'] == candidate and 0 < float(switch['scene_switch']) < float(switch['switch_fit_s'])
     if platform.startswith('macOS'):
-        check_large_guard(platform)
+        if check_memory:
+            check_memory_pairs(platform)
+        else:
+            check_large_guard(platform)
         assert any(r['overlap_count'] == '1' and r['reader_plain_bytes'] for r in samples
                    if r['version'] == candidate)
     else:
