@@ -1,6 +1,6 @@
 # Photo workspace guide
 
-This guide covers **RAW Photo Editor 1.5.1-beta.22**.
+This guide covers **RAW Photo Editor 1.5.1-beta.23**.
 
 ## Originals and adjustments
 
@@ -19,6 +19,8 @@ In Photo Gallery a highlighted filter icon means filters are active. Open **Filt
 Select a photo to fit it in the Viewer. With the sampling tool active and the pointer over the photo, press **↑** or **←** for the previous photo and **↓** or **→** for the next. The arrows follow the Gallery filters and stop at the first and last match. An existing Image Editor shortcut takes precedence.
 
 The first preview fits the editor. Pause on a photo and the Viewer automatically develops it at the original resolution, keeping your framing. Continue browsing or zoom and pan while **Refining** appears. Going to **1:1** can reuse the same full-size read, even if it is still running. At Fit the entire photo remains visible. Use **1:1** to see individual pixels.
+
+During zoom and preview changes, the editor checks the displayed image size without requesting a full copy of the pixels when both axes match the scene. If the view is still resizing or the dimensions differ, it checks the image directly. This is automatic and leaves the rendering settings unchanged.
 
 On supported photos between 2 and 12 megapixels, the fitted image stays visible while Film Simulation processes the full resolution. Zoom, pan or move to another photo at any time. The Viewer checks that the photo and settings still match before showing the full result. If you are dragging, it waits until you finish the gesture.
 

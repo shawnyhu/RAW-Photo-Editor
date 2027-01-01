@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """blender --factory-startup --enable-event-simulate --python tests/preview_view_ui.py
 For an installed copy omit --factory-startup and use -- /path/to/pass-marker.
+Add --resize-header after the marker on a fresh 1200x850 default layout to
+exercise a one-pixel area move in the middle of a Viewer resize.
 """
 
 from pathlib import Path
@@ -129,6 +131,40 @@ def test():
     yield
     assert abs(small.spaces.active.zoom_percentage - 112.5) < .01
     assert large.spaces.active.zoom_percentage == before_large
+
+    if '--resize-header' in sys.argv:
+        # Force the new window width and the new buffer width to cancel
+        # exactly if the header still sees the old mask. Do this last in
+        # its own run because splitting changes the number of Viewers.
+        with override(large):
+            assert bpy.ops.screen.area_split(direction='VERTICAL', factor=.55) == {'FINISHED'}
+        yield
+        region = next(r for r in large.regions if r.type == 'WINDOW')
+        w, h = region.width, region.height
+        assert min(w, h) > 256
+        scene.render.resolution_x, scene.render.resolution_y = w, h
+        viewer.scale(w + 1, h)
+        observations = []
+
+        def read_header(self, context):
+            if context.area == large and region.width == w + 1:
+                measured = preview_view.viewer_size(scene, large)
+                observations.append((measured, tuple(viewer.size)))
+
+        bpy.types.IMAGE_HT_header.append(read_header)
+        try:
+            with override(large):
+                assert bpy.ops.screen.area_move(x=large.x + large.width,
+                                                y=large.y + large.height // 2,
+                                                delta=1) == {'FINISHED'}
+            large.tag_redraw()
+            yield
+        finally:
+            bpy.types.IMAGE_HT_header.remove(read_header)
+        assert observations and observations[0][1] == (w + 1, h), observations
+        assert all(actual == expected for actual, expected in observations), observations
+        print('PASS Viewer size on first header redraw', w, '->', w + 1, observations, flush=True)
+        return
 
     # A change to the actual composition or a detached area is not a refinement.
     small.spaces.active.image = source.image

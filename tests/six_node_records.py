@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–22 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18 and beta.20–23 against the tested ZIP."""
 import argparse
 import csv
 from hashlib import sha256
 from itertools import chain
+from math import inf
 from pathlib import Path
 import re
 import tomllib
@@ -32,8 +33,10 @@ baseline, previous_sha = {
     '1.5.1-beta.20': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
     '1.5.1-beta.21': ('1.5.1-beta.18', '6ee00c0203875a50adc3f67724339780f741b5a7b01f19dee2002b656dcce871'),
     '1.5.1-beta.22': ('1.5.1-beta.21', '53c176cfadef55cc17f0260c2928364a1f6a8b4c1ad23f11a9a07917f79b15fd'),
+    '1.5.1-beta.23': ('1.5.1-beta.22', 'be294f0c542e5c9c2e52bab19f99692b4c235e0a278377557b4c95184cb81ce2'),
 }[candidate]
-check_deferred = candidate == '1.5.1-beta.22'
+check_geometry = candidate == '1.5.1-beta.23'
+check_deferred = check_geometry or candidate == '1.5.1-beta.22'
 check_adapter = check_deferred or candidate == '1.5.1-beta.21'
 check_overlap = check_adapter or candidate == '1.5.1-beta.20'
 check_gallery = check_overlap or candidate == '1.5.1-beta.18'
@@ -173,6 +176,93 @@ def check_preview_gaps(platform, *, passive=False):
     print('PASS', platform, mode, len(rows), 'heartbeat traces, Film and Viewer matched')
 
 
+def check_idle_previews(cases):
+    """Check actual POST_PIXEL draws and passive probes in both install orders."""
+    prefix = 'adaptive_preview_ui-idle-'
+    visits = [row for name, row in cases.items() if name.startswith(prefix)]
+    assert [row['test'].removeprefix(prefix) for row in visits] == ['old', 'new', 'new2', 'old2']
+    assert [row['version'] for row in visits] == [baseline, candidate, candidate, baseline]
+    controls = [cases[name] for name in ('preview_view_ui', 'viewer_keep_focus_ui')]
+    assert all(row['version'] == candidate for row in controls)
+    assert visits[0]['job'] and len({row['job'] for row in visits + controls}) == 1
+    for row in visits:
+        name = row['test']
+        assert (row['input'], row['width'], row['height']) == ('JPEG', '3600', '2400'), name
+        assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production', name
+        assert row['read_count'] == row['digest_count'] == '0', name
+        fit, full = float(row['fit_ready_s']), float(row['full_ready_s'])
+        assert 0 < fit < full < float(row['process_s']), name
+        # Readiness is logged at millisecond precision. A matching frame
+        # must have been drawn already when the timer observes that state.
+        assert 0 < float(row['fit_draw_s']) <= fit + .001, name
+        assert fit < float(row['full_draw_s']) <= full + .001, name
+        assert int(row['geo_calls']) > 0 and 0 <= float(row['geo_max_ms']) < inf, name
+        assert row['geo_fallback'] == ('NA' if row['version'] == baseline else '0'), name
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms']) < inf, name
+    for left, right in (visits[:2], visits[2:]):
+        for field in ('passive_film_sha256', 'passive_viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', left[field]) and left[field] == right[field], (left['test'], field)
+
+
+def check_reader_trial():
+    """Same installer in both arms. Only the idle timing probe primes the Reader."""
+    with (folder / f'{candidate}-idle.csv').open(newline='', encoding='utf-8') as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 8 and len({(r['run'], r['job']) for r in rows}) == 1
+    for row in rows:
+        assert row['platform'].startswith('macOS-26') and row['blender'] == '5.3.1'
+        assert row['version'] == candidate and row['installer_sha256'] == hashes[candidate]
+        assert row['exit'] == row['python_context_warnings'] == row['read_count'] == row['digest_count'] == '0'
+        assert (row['width'], row['height']) == ('3600', '2400')
+        assert .75 <= float(row['after_claim_s']) < float(row['native_draw_s'])
+        assert 0 < float(row['fit_draw_s']) < float(row['native_draw_s']) < inf
+        assert 0 < float(row['p95_ms']) <= float(row['max_ms']) < inf
+        assert 0 <= float(row['reader_preload_ms']) < inf
+        assert (float(row['reader_preload_ms']) > 0) == (row['mode'] == 'idle')
+        assert all(0 < float(row[k]) < inf for k in ('reader_commit_ms', 'film_commit_ms', 'renderer_s'))
+    for source in ('JPEG', 'DNG'):
+        group = [row for row in rows if row['input'] == source]
+        assert [int(r['order']) for r in group] == list(range(4))
+        assert [r['mode'] for r in group] == ['normal', 'idle', 'idle', 'normal']
+        for key in ('film_sha256', 'viewer_sha256'):
+            assert re.fullmatch('[0-9a-f]{64}', group[0][key]) and len({r[key] for r in group}) == 1
+    print('PASS macOS-26 Reader loading trial, 8 separate installed processes')
+
+
+def check_retest():
+    """Keep the repeat measurement separate from the original regression."""
+    with (folder / f'{candidate}-retest.csv').open(newline='', encoding='utf-8') as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 8 and len({(r['run'], r['job']) for r in rows}) == 1
+    for test in ('dng', 'return'):
+        group = [r for r in rows if r['test'] == test]
+        assert [int(r['order']) for r in group] == list(range(4))
+        assert [r['version'] for r in group] == [candidate, baseline, baseline, candidate]
+        for row in group:
+            assert row['platform'].startswith('macOS-26') and row['blender'] == '5.3.1'
+            assert row['installer_sha256'] == hashes[row['version']]
+            assert row['exit'] == row['python_context_warnings'] == '0'
+            assert (row['width'], row['height']) == ('3600', '2400')
+            assert 0 <= float(row['handoff_drift_px']) < 3
+            if test == 'dng':
+                assert row['draw_source'] == 'region'
+                assert 0 < float(row['drawn_s']) < float(row['zoom_viewer_s']) < inf
+                assert 0 < float(row['renderer_s']) < inf
+            else:
+                assert row['cached_reader'] == row['cached_film'] == row['cached_fit'] == 'True'
+                assert 0 < float(row['cache_draw_s']) < float(row['return_ready_s']) < inf
+        for a, b in (group[:2], group[2:]):
+            for key in ('film_sha256', 'viewer_sha256'):
+                assert re.fullmatch('[0-9a-f]{64}', a[key]) and a[key] == b[key]
+    print('PASS macOS-26 DNG zoom and cached returns, 4 additional pairs')
+
+
+def deferred_handoff(row, software):
+    # Metal uses deferred submission from beta.22 onward, including
+    # the baseline in the beta.23 archive. Windows here uses llvmpipe.
+    return check_deferred and not software and (check_geometry or row['version'] == candidate)
+
+
 def check_deferred_records(cases, software):
     for name, row in cases.items():
         # Reader binding can now occur after dispatch. Use the beginning of
@@ -185,7 +275,7 @@ def check_deferred_records(cases, software):
             assert not row['native_from_refine_ms'], name
         assert bool(row['defer_start']) == bool(row['defer_end']), name
         if row['defer_start']:
-            assert row['version'] == candidate and not software and not row['serial_reader'], name
+            assert deferred_handoff(row, software) and not row['serial_reader'], name
             assert not any(row[k] for k in ('refine_start', 'refine_end', 'refine_launched',
                                             'native_dispatch_gap_ms')), name
             assert 0 < float(start) <= float(row['native_request_s']) <= float(row['defer_end']), name
@@ -212,6 +302,7 @@ def check_native_overlap(cases):
     # These particular Windows runs report llvmpipe. Real hardware Vulkan
     # adapters have the same overlap policy as Metal.
     software = scope['platform'].startswith('Windows')
+    no_overlap = check_geometry or (check_adapter and software)
     if check_deferred:
         check_deferred_records(cases, software)
     assert scope['scope_hash_provider'] == 'system'
@@ -223,7 +314,7 @@ def check_native_overlap(cases):
             tag = name.removeprefix('adaptive_preview_ui-')
             serial = tag.startswith(('learn', 'trace-', 'light-', 'key-', 'region')) and 'ref' not in tag
             assert row['serial_reader'] == ('True' if serial else ''), name
-            if check_adapter and software:
+            if no_overlap:
                 assert row['refine_launched'] != 'True' and row['offer_busy'] != 'True', name
 
     for suffix in ('', '2'):
@@ -231,7 +322,7 @@ def check_native_overlap(cases):
         assert before['job'] == after['job'] and before['version'] == baseline and after['version'] == candidate
         for row in (before, after):
             # An early switch can retire a deferred scan before any Reader bind.
-            end = row['defer_end'] if check_deferred and not software and row is after else row['refine_end']
+            end = row['defer_end'] if deferred_handoff(row, software) else row['refine_end']
             assert float(row['trigger_elapsed']) >= float(end) - .0001
             assert 0 < float(row['scene_switch']) < float(row['switch_fit_s'])
             assert int(row['switch_created']) > 0
@@ -253,9 +344,8 @@ def check_native_overlap(cases):
         assert before['version'] == baseline and after['version'] == candidate and before['job'] == after['job']
         for field in ('native_film_sha256', 'native_viewer_sha256'):
             assert re.fullmatch('[0-9a-f]{64}', before[field]) and before[field] == after[field], (new_tag, field)
-        # In the .22 comparison only the .21 baseline overlaps Reader
-        # composition. In prior comparisons the candidate introduced overlap.
-        overlap = before if check_deferred else after
+        # Only the .21 baseline overlaps in .22. Neither version does in .23.
+        overlap = None if no_overlap else before if check_deferred else after
         for row in (before, after):
             assert row['input'] == ('DNG' if old_tag.endswith('-dng') else 'JPEG')
             assert row['film'] == 'fujifilm_eterna_250' and row['grain'] == 'Production'
@@ -263,7 +353,7 @@ def check_native_overlap(cases):
             bind, bound = float(row['reader_bind_start']), float(row['reader_bind_end'])
             request = float(row['native_request_s'])
             assert min(float(row[k]) for k in ('fit_scope_ms', 'native_scope_ms')) > 0
-            if check_deferred and not software and row is after:
+            if deferred_handoff(row, software):
                 end = float(row['defer_end'])
                 assert end < bind <= bound < float(row['native_ready_s']), new_tag
                 assert int(row['composite_samples']) > 0 and int(row['composite_busy']) == 0, new_tag
@@ -293,13 +383,13 @@ def check_native_overlap(cases):
                 assert all(row[k] in ('True', 'False') for k in ('trigger_busy', 'trigger_running'))
                 assert 0 < float(row['drawn_s']) < float(row['process_s'])
                 assert float(row['zoom_viewer_s']) > 0 and 0 <= float(row['handoff_drift_px']) < 3
-    if check_adapter and software:
+    if no_overlap:
         assert overlaps == 0
     elif check_deferred:
         assert overlaps == 6
     else:
         assert overlaps > 0
-    if check_adapter and not software:
+    if check_adapter and not no_overlap:
         version = 'old' if check_deferred else 'new'
         assert any(cases['adaptive_preview_ui-' + tag]['offer_busy'] == 'True'
                    for tag in (f'zoom-{version}', f'zoom-{version}2', f'inspect-{version}-dng'))
@@ -331,10 +421,16 @@ for platform in platforms:
         raise SystemExit(f'No installed-package measurements for {platform} in the archive')
     cases = {r['test']: r for r in rows}
     assert len(rows) == len(cases)
-    if check_deferred and platform in ('Windows', 'macOS-26'):
-        check_preview_gaps(platform)
-    if check_deferred and platform.startswith('macOS'):
-        check_preview_gaps(platform, passive=True)
+    if check_geometry:
+        check_idle_previews(cases)
+        if platform == 'macOS-26':
+            check_reader_trial()
+            check_retest()
+    elif check_deferred:
+        if platform in ('Windows', 'macOS-26'):
+            check_preview_gaps(platform)
+        if platform.startswith('macOS'):
+            check_preview_gaps(platform, passive=True)
     assert {'film_scope', 'retouch_prune', 'levels_reductions', 'auto_level', 'auto_level_black_floor',
             'film_bake_fast', 'film_parallel_preview', 'film_interactive', 'native_scene_pipeline',
             'interactive_workers', 'export_buffer_cleanup', 'staged_detail', 'focus_handoff',
@@ -366,6 +462,8 @@ for platform in platforms:
             check_gallery_visits(cases)
             if check_overlap:
                 expected += 8 if check_deferred else 7
+                if check_geometry:
+                    expected += 6
                 check_native_overlap(cases)
         else:
             check_transport(cases['reader_transport_benchmark'])

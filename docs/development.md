@@ -539,6 +539,37 @@ blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 
 - 第二条使用 `20a2d68` 的探针。只在两版 macOS 上按旧、新、新、旧测四次，对应 `passive` 行。计时中使用签名、尺寸、构图和稳定状态，不让测试主动读取浮点像素。停止计时后校验 Film 和 Viewer。两版均用同一个探针。确认 `read_count` 和 `digest_count` 都为零。
 - `PERF_GAP` 保留最长的 24 个至少 80 毫秒的定时器间隔，`PERF_GAPS` 汇总所有间隔。`max_no_probe_ms` 完全排除带有取样和摘要的区间。绑定与恢复列只列出跟踪中出现的对应间隔，缺失表示未观察到，不代表耗时为零。各回调可嵌套，勿把父子耗时相加。测试中单条长间隔也不等同于输入延迟。
 
+#### 检查 Viewer 尺寸时避免整图回读（1.5.1-beta.23）
+
+Blender 5.3.1 的 [Image.size](https://github.com/blender/blender/blob/v5.3.1/source/blender/makesrna/intern/rna_image.cc#L509-L528) 会[请求 CPU 缓冲](https://github.com/blender/blender/blob/v5.3.1/source/blender/blenkernel/intern/image.cc#L5043-L5074)。如果合成器刚改写了 GPU 纹理，取得尺寸也可能触发[等待和下载整帧](https://github.com/blender/blender/blob/v5.3.1/source/blender/imbuf/intern/allocimbuf.cc#L282-L307)。[编辑器的实际缩放比例](https://github.com/blender/blender/blob/v5.3.1/source/blender/editors/space_image/image_edit.cc#L244-L302) 可以使用 GPU 缓冲。升级 Blender 后要重新检查这两条路径。
+
+`preview_view.viewer_size` 用 [View2D 的窗口范围](https://github.com/blender/blender/blob/v5.3.1/source/blender/editors/space_image/space_image.cc#L681-L705) 和 `space.zoom` 反推当前缓冲的尺寸。横向为窗口宽度除以归一化视图跨度，再除以实际水平缩放比例。纵向同理。不要用刚设置的 `zoom_percentage` 替代。仅限已加载、处于查看模式的合成 Viewer，100% 渲染尺寸且短边超过 256 像素。两轴与场景尺寸的误差都必须小于 0.05 像素，否则仍读 `image.size`。同一场景与 Viewer 身份、照片解码键、调色签名和构图检查仍然独立执行。
+
+渲染窗口大小刚发生变化时，标题栏可以在主区域之前先重绘。此时缩放比例使用新窗口尺寸，坐标换算还有可能使用旧的 [View2D mask](https://github.com/blender/blender/blob/v5.3.1/source/blender/editors/interface/view2d/view2d.cc#L1640-L1655)。用 `_current_bounds` 检查右上角内侧半像素是否仍可见，右边和上边外侧半像素是否分别被裁掉。若 Blender 更改 `V2D_IS_CLIPPED` 哨兵，两项快速路径测试应该失败，插件仍会回退。可在全新默认布局中为下方第一条命令的标记文件参数之后追加 `--resize-header`，验证同步改变 Viewer 缓冲尺寸和分区宽度时，标题栏首次读取也与实际尺寸相同。
+
+沿用上一节的安装和六节点测试。三平台主对照两版都用 `e6f862d` 的测试脚本。另测 `--resize-header`、Reader 加载和被动 DNG 时，用本版源码包内增补后的脚本。用新的结果文件路径分别运行以下命令，最后一条在取得三平台记录后运行。
+
+```sh
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/preview_view_ui.py -- /path/to/views.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/viewer_keep_focus_ui.py -- /path/to/pinned.txt
+blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/adaptive_preview_ui.py -- /path/to/idle.txt --six-stages --trace-gaps --trace-passive
+python3 tests/six_node_records.py dist/raw_photo_editor-1.5.1-beta.23.zip
+```
+
+- 前两项用候选版验证两个编辑器、缓冲切换和跨照片焦点。第三项在同一台机器上按旧、新、新、旧分别启动 Blender。常规的 `--six-stages` 和 `--reader-zoom` 仍单独读取像素，计时不能与这组混用。
+- 被动探针在当前编辑器的 `POST_PIXEL` 记录最近一次绘制时间、Viewer 身份、构图和完成标记对象。定时器核对同一个对象、照片、解码键、Film 签名和适屏构图后才记录就绪。它不主动读取 Viewer 尺寸和像素。保持完整预览至少 2.6 秒，停止心跳计时后再验证中心像素及 Film、Viewer 全帧浮点摘要。绘制回调无法测量显示器实际发光时间。
+- `PERF_GEOMETRY` 只统计首次自动细化期间 `capture_views` 的次数、单次最长耗时和 `_read_size` 返回原尺寸的次数。旧版无这个入口，记作 `NA`。零回退不代表 GPU 与 CPU 之间没有其他传输。结合 `PERF_GAPS` 和 `PERF_GAP` 里的重叠回调区分视口查询、文件加载、交付和绘制的开销。
+
+**复测静止时的 Reader 加载实验。** 在 macOS 26 的一次性配置中，每轮使用全新标记路径和脚本生成的输入。为 JPEG 跑以下命令，为 DNG 另加 `--raw-dng`。每类输入使用 `normal`、`idle`、`idle`、`normal` 顺序。实验脚本只在本次 Blender 进程中改变加载时机，不修改安装包。不要把脚本放入正常工作区的启动项。
+
+```sh
+RPE_FIT_READER=normal blender --offline-mode --enable-event-simulate --window-geometry 30 30 1200 850 --python-exit-code 1 -P tests/fit_reader_probe.py -P tests/adaptive_preview_ui.py -- /path/to/reader.txt --six-stages --trace-gaps --trace-passive
+```
+
+检查 `PERF_IDLE_POINT` 在两种模式下都出现。只有 `idle` 应该出现一次 `PERF_LOAD idle photo idle`。同次加载与绑定的 Reader 图像 ID 应一致。按角色与阶段分别累加 `PERF_LOAD` 的最后一列毫秒值，另外记录心跳间隔和停止计时后的图像摘要。交付时加载变快还需结合扫描中途的停顿判断。
+
+**复测放大与缓存回看。** 在同一台 macOS 26 机器上分别安装 beta.22 和 beta.23，按新、旧、旧、新启动。每轮各执行一次 `--reader-zoom --raw-dng` 和 `--learn-scan --serial-reader --trace-gaps --trace-passive`，相邻轮次对调两项顺序。用 `PERF_ZOOM`、`1:1 Viewer` 分别获取前一项放大后的局部与整图用时，后一项记录 `PERF_RETURN_PAINT`、`PERF_READY_NATIVE switch`。保存 `PERF_FRAME` 或 `PERF_PASSIVE_FRAME` 两个摘要和窗口漂移。三个归档文件都由 `six_node_records.py` 读取。
+
 #### Windows 颗粒与分块接缝
 
 修改原生 Vulkan 分块或滤波时，先运行 `python tests/film_density_bound.py`。在干净的 Windows 安装中运行以下脚本，并在独立进程中给同一条命令设置环境变量 `SPEKTRAFILM_VULKAN_TILE_MODE=legacy` 再运行一次。只给这次诊断进程设置，普通渲染和计时应清除此变量。

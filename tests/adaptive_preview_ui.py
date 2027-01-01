@@ -100,7 +100,8 @@ if serial_reader:
 trace_passive = '--trace-passive' in args
 if trace_passive:
     args.remove('--trace-passive')
-    assert sorted(args[1:]) in (['--learn-scan', '--trace-gaps'], ['--six-stages', '--trace-gaps'])
+    assert sorted(args[1:]) in (['--learn-scan', '--trace-gaps'], ['--six-stages', '--trace-gaps'],
+                                ['--raw-dng', '--six-stages', '--trace-gaps'])
 trace_gaps = '--trace-gaps' in args
 if trace_gaps:
     args.remove('--trace-gaps')
