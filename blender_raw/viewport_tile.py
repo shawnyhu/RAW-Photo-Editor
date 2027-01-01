@@ -133,6 +133,8 @@ class _Detail:
     cold_area: int = 0
     region_folder: Path | None = None
     region_bound: bool = False
+    controls: tuple = ()
+    check_at: float = 0.
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
 
     def invalidated(self):
@@ -516,6 +518,31 @@ def wait_for_paint(now):
     return now - detail.pan_paint < .075
 
 
+def _controls(scene):
+    """A small draw-time guard for native edits without a node callback."""
+    effects = scene_pipeline.effects(scene)
+    if not 3 <= len(effects) <= 6:
+        return None
+    cards = []
+    for effect in effects:
+        node = native_effects.effect_node(effect)
+        if not node or node.mute:
+            return None
+        cards.append((effect.node_group.session_uid, node.as_pointer()))
+    render = scene.render
+    return (tuple(cards), native_effects.get_input_value(effects[1], 'Exposure'),
+            scene.frame_current_final, render.resolution_x, render.resolution_y,
+            render.resolution_percentage, render.pixel_aspect_x, render.pixel_aspect_y,
+            render.compositor_device, render.compositor_precision)
+
+
+def _matches_controls(scene, detail):
+    try:
+        return bool(detail.controls and detail.controls == _controls(scene))
+    except (AttributeError, IndexError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 def _request(scene, views, early=None):
     global _detail, _at_fit
     from . import film_preview
@@ -569,10 +596,13 @@ def _request(scene, views, early=None):
             bounds = levels_math.auto_points(measured.low, measured.high)
             inputs['levels'] = levels_math.even_points(*bounds) if bounds else None
     stamp = (signature, levels, last.session_uid)
+    controls = _controls(scene)
+    if not controls:
+        return
     if scale < .96:
         files = tuple(_file_id(Path(inputs[name])) for name in ('source', 'previous'))
         _at_fit = _Detail(key, view, stamp, size, recipe, inputs, time.monotonic(),
-                          preview_guard.detail_revision, late_files=files)
+                          preview_guard.detail_revision, late_files=files, controls=controls)
         return
     if staged():
         # Only the Reader identity is expected to change. Recheck the real
@@ -585,13 +615,14 @@ def _request(scene, views, early=None):
                 and old.staged[3] == _file_id(Path(path))):
             old.staged = ()
             old.signature = stamp
+            old.controls = controls
             old.focus_revision = preview_guard.focus_revision
             return
         clear()
     session = film_preview.warm_session()
     session.last = time.monotonic()
     detail = _Detail(key, view, stamp, size, recipe,
-                     inputs, session.last, preview_guard.detail_revision)
+                     inputs, session.last, preview_guard.detail_revision, controls=controls)
     if early:
         detail.staged = token
     detail.span = span
@@ -756,19 +787,33 @@ def poll(scene, views):
             if _at_fit:
                 _zoom_during_scan(scene, views, time.monotonic())
             return
+        now = time.monotonic()
         view = next((v for v in views if v.key == detail.view.key), None)
         if (detail.invalidated()
                 or not view or not view.detail_visible or view.size != detail.view.size
                 or view.zoom * max(view.size) < .95 * max(detail.size)
-                or time.monotonic() - detail.started > 300 or not _current(scene)):
+                or now - detail.started > 300):
             clear()
-        else:
-            load()
-            if _detail is detail:
-                if detail.region_folder:
-                    _update_region(detail, time.monotonic())
-                else:
-                    _pan(detail, time.monotonic())
+            return
+        # Check the mailbox more often than the upstream graph. A new
+        # publication always takes the full validation path before loading.
+        if (detail.region_folder and detail.pending and now < detail.check_at
+                and not detail.pending.path.is_file()):
+            if _matches_controls(scene, detail):
+                _update_region(detail, now)
+            else:
+                clear()
+            return
+        if not _current(scene):
+            clear()
+            return
+        detail.check_at = now + .15
+        load()
+        if _detail is detail:
+            if detail.region_folder:
+                _update_region(detail, time.monotonic())
+            else:
+                _pan(detail, time.monotonic())
     except Exception as exc:
         clear()
         print('Photo detail expired:', exc)
@@ -863,6 +908,11 @@ def _draw():
             or not preview_view.detail_visible(space) or tuple(image.size) != detail.view.size
             or (ctx.scene.session_uid, ctx.window.as_pointer(), ctx.screen.session_uid,
                 ctx.area.as_pointer(), ctx.region.as_pointer(), image.session_uid) != detail.view.key):
+        return
+    # Native card toggles, reordering and input sockets can change while
+    # COMPOSITE suppresses the ordinary signature poll. Do not show an old
+    # grade until the next idle tick. This guard never reads pixels.
+    if not _matches_controls(ctx.scene, detail):
         return
     bounds = viewer_background.image_bounds(ctx.region)
     if not bounds:

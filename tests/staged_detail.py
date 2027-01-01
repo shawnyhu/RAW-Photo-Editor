@@ -54,6 +54,7 @@ def fixture(folder):
     with (patch.object(tile, 'sys', Obj(platform='darwin')),
           patch.object(tile, '_stack', side_effect=lambda _: (film, photo.image, state.exposure, 'auto')),
           patch.object(tile, '_redraw'),
+          patch.object(tile, '_controls', return_value=('fixed',)),
           patch.object(catalog, 'request', return_value={'key': 'fit'}),
           patch.object(film_node, 'recipe', return_value={'grain': True, 'grain_model': 1}),
           patch.object(film_preview, '_result_image', return_value=last),

@@ -20,7 +20,9 @@ full scan is already rendering. It accepts a verified detail tile, a crop from
 the in-flight full scan or the native Viewer. Add --region-only to disallow
 a second renderer and require a visible full-scan crop and stable handoff
 before recording the same full-resolution hashes as --six-stages, or use
---region-switch to switch while that verified crop is still visible. These two
+--region-switch to switch while that verified crop is still visible.
+--region-controls disables the Levels card during live compositing and checks
+that no old region is drawn again. These three
 diagnostics change the cold-start budget. Keep them separate from normal timings.
 Use --learn-scan to run the same zoom after settling a different photo. It
 checks the new decision against the first worker's actual service time.
@@ -82,7 +84,7 @@ assert set(args[1:]) <= {'--skip-film', '--baseline', '--rapid-switch', '--detai
                          '--auto-full', '--auto-takeover', '--auto-switch', '--auto-look', '--default-stack',
                          '--reuse-export', '--reuse-edits', '--six-stages', '--omit-grain', '--omit-film', '--edit-look',
                          '--large-fit', '--zoom-in-flight', '--learn-scan', '--during-film', '--cancel-export',
-                         '--region-only', '--region-switch'}
+                         '--region-only', '--region-switch', '--region-controls'}
 early = '--early-zoom' in args
 assert not early or set(args[1:]) == {'--detail', '--early-zoom'}
 pan_grain = '--pan-grain' in args
@@ -98,9 +100,11 @@ assert not (omit_grain or omit_film) or (six_stages and not (omit_grain and omit
 edit_look = '--edit-look' in args
 learn_scan = '--learn-scan' in args
 region_switch = '--region-switch' in args
-force_region = '--region-only' in args or region_switch
+region_controls = '--region-controls' in args
+force_region = '--region-only' in args or region_switch or region_controls
 if force_region:
-    assert set(args[1:]) - {'--raw-dng'} == {'--zoom-in-flight', '--region-switch' if region_switch else '--region-only'}
+    assert '--zoom-in-flight' in args
+    assert len(set(args[1:]) - {'--raw-dng'}) == 2
 zoom_in_flight = '--zoom-in-flight' in args or learn_scan
 during_film = '--during-film' in args or zoom_in_flight
 cancel_export = '--cancel-export' in args
@@ -111,7 +115,7 @@ default_stack = '--default-stack' in args
 assert not default_stack or (automatic and not auto_look)
 if automatic:
     assert len(set(args[1:]) - {'--raw-dng', '--default-stack', '--omit-film', '--omit-grain',
-                                '--region-only', '--region-switch'}) == 1
+                                '--region-only', '--region-switch', '--region-controls'}) == 1
 elif raw_dng:
     assert pan_grain and set(args[1:]) <= {'--pan-grain', '--raw-dng', '--trace-pan', '--charts'}
     assert not ('--charts' in args and '--trace-pan' in args)
@@ -1062,6 +1066,7 @@ def check_automatic(window, area, region, red, blue, select):
 
     services, decisions = [], []
     cold_starts, region_draws = [], []
+    changes, stale_draws = [], []
 
     def trace_worker_pipelines(patches):
         import json
@@ -1096,10 +1101,37 @@ def check_automatic(window, area, region, red, blue, select):
                     remaining, budget = window_estimate(scan, now, pixels)
                     return remaining, max(remaining + 1., budget)
 
+                if region_controls:
+                    def change_controls():
+                        current = viewport_tile._detail
+                        if changes:
+                            if not current or monotonic() - changes[0] > 1.5:
+                                return None
+                            area.tag_redraw()
+                            return .032
+                        if not (current and current.region_bound and current.drawn and preview_guard.busy()):
+                            return .016
+                        assert window.scene == red.scene
+                        levels = red.scene.compositor_effects[-1]
+                        assert levels.enable_for_preview
+                        levels.enable_for_preview = False
+                        changes.append(monotonic())
+                        area.tag_redraw()
+                        return .032
+
+                    def remove_monitor():
+                        if bpy.app.timers.is_registered(change_controls):
+                            bpy.app.timers.unregister(change_controls)
+
+                    bpy.app.timers.register(change_controls, first_interval=.1)
+                    patches.callback(remove_monitor)
+
                 def trace_draw(*args, **kwargs):
                     # A draw callback exception is not propagated to this test's timer.
                     current = viewport_tile._detail
                     if current and current.region_folder:
+                        if changes:
+                            stale_draws.append(monotonic() - changes[0])
                         region_draws.append((current.view.key[0], bpy.context.scene.session_uid))
                     return draw_texture(*args, **kwargs)
 
@@ -1202,6 +1234,10 @@ def check_automatic(window, area, region, red, blue, select):
         if during_film:
             yield from navigate_during_film(window, area, region, red, blue, look)
             if force_region:
+                if region_controls:
+                    assert changes and not red.scene.compositor_effects[-1].enable_for_preview, 'No live edit'
+                    assert not stale_draws, stale_draws
+                    print('PERF_CONTROL', f'live_edits={len(changes)}', f'stale_draws={len(stale_draws)}', flush=True)
                 assert not cold_starts, cold_starts
                 assert set(region_draws) == {(red.scene.session_uid, red.scene.session_uid)}, region_draws
                 print('PASS native scan crop without a second renderer', len(region_draws), 'draws', flush=True)

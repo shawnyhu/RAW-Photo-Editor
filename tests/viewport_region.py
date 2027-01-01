@@ -127,3 +127,25 @@ for test in ('early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'sou
     with TemporaryDirectory() as tmp:
         run(Path(tmp), test)
 print('PASS visible scan region, latest pan, scope, publication races, handoff and invalidation')
+
+
+cards = [Obj(node_group=Obj(session_uid=i), enable_for_preview=True,
+             node=Obj(mute=False, as_pointer=lambda i=i: i + 50)) for i in range(6)]
+live = Obj(compositor_effects=cards, frame_current_final=1.,
+           render=Obj(resolution_x=3600, resolution_y=2400, resolution_percentage=100,
+                      pixel_aspect_x=1., pixel_aspect_y=1., compositor_device='GPU',
+                      compositor_precision='FULL'))
+ev = Obj(value=0.)
+with patch.object(q.native_effects, 'effect_node', lambda effect: effect.node), \
+        patch.object(q.native_effects, 'get_input_value', lambda effect, name: ev.value):
+    shown = Obj(controls=q._controls(live))
+    for obj, name, value in [(cards[-1], 'enable_for_preview', False),
+                             (cards[1].node, 'mute', True), (cards[1], 'node', None),
+                             (live, 'compositor_effects', cards[::-1]),
+                             (live, 'frame_current_final', 2.), (ev, 'value', .3333),
+                             (live.render, 'resolution_percentage', 50)]:
+        with patch.object(obj, name, value):
+            assert not q._matches_controls(live, shown), name
+        assert q._matches_controls(live, shown), name
+    assert not q._matches_controls(Obj(), shown)
+print('PASS native edits, card ordering, missing nodes, exposure and render dimensions')

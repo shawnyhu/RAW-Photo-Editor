@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.14 — 2027-01-01
+
+- Hide temporary 1:1 detail as soon as a native preview card is disabled, muted or reordered, or the exposure changes during compositing. This fixes a brief flash of the previous grade.
+- While waiting for the visible part of the full scan, check for new pixels frequently and spend less time inspecting unchanged nodes.
+
 ## 1.5.1-beta.13 — 2027-01-01
 
 - When zooming to 1:1 during a full Film scan, the Viewer can show the area under inspection as soon as Film finishes. This uses the full scan’s grain, spatial effects and automatic black and white points while Blender composites the whole photo. No extra renderer is needed for this path.
