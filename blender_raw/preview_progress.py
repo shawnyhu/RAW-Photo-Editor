@@ -67,7 +67,9 @@ class _Session:
             # Even an independent header can block the window at presentation.
             # After a slow turn let input and ready tiles through once. Do not
             # carry the WINDOW's long backoff into subsequent header frames.
-            if self.sample and now - self.sample > 2 * _INTERVAL:
+            # On a software display, 50–100 ms can be an ordinary frame.
+            # Deferring every such refresh compounds the presentation delay.
+            if self.sample and now - self.sample > 4 * _INTERVAL:
                 self.sample = 0.
                 self.due = now + _INPUT_TURN
                 return False

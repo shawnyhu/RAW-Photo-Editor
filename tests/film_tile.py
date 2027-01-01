@@ -49,6 +49,10 @@ def policy():
             radius = 3 * 2.7684 * 200 * max(size) / 35000
             assert a == 0 or lo-a >= radius
             assert z == d or z-hi >= radius
+        if film_tile._METAL:
+            assert tile['recipe']['_tile'] == (*size, l, size[1] - t)
+            assert tile['recipe']['effects'] == recipe['effects']
+            continue
         for key in ('dirCouplersDiffusionUm', 'dirCouplersDiffusionTailUm'):
             np.testing.assert_allclose(tile['recipe']['effects'][key] * max(shape), recipe['effects'][key] * max(size))
     for bad in ({'grain': True}, {'halation': True}, {'engine': 'other'},
@@ -60,7 +64,7 @@ def policy():
         assert film_tile.plan(recipe, size, center, field) is None
     limited = dict(effects=dict(dirCouplersDiffusionUm=50., dirCouplersDiffusionTailWeight=0.))
     adjusted = film_tile.plan(limited, size, (.5, .5), span)
-    assert adjusted['recipe']['effects']['dirCouplersDiffusionUm'] == 100.
+    assert adjusted['recipe']['effects']['dirCouplersDiffusionUm'] == (50. if film_tile._METAL else 100.)
     radius = film_tile._grain_radius
     stock = dict(grainParticleAreaUm2=.32, grainParticleScale=(1., 1.3, .5),
                  grainParticleScaleLayers=(1., .4, .25))
@@ -83,9 +87,9 @@ def policy():
         for center in ((.5, .5), (.01, .98), (.99, .02)):
             for grain in (False, True):
                 r = dict(recipe, grain=grain, grain_model=1)
-                with patch.object(film_tile, '_VULKAN', False):
+                with patch.object(film_tile, '_VULKAN', False), patch.object(film_tile, '_METAL', False):
                     base = film_tile.plan(r, dims, center, span)
-                with patch.object(film_tile, '_VULKAN', True):
+                with patch.object(film_tile, '_VULKAN', True), patch.object(film_tile, '_METAL', False):
                     bounded = film_tile.plan(r, dims, center, span)
                 assert bounded['box'] == base['box']
                 if not grain:
@@ -96,6 +100,28 @@ def policy():
                 assert (rr-l-right+x, tt-b-top+y) == (2*saved, 2*saved)
                 assert bounded['recipe']['_tile'] == (*dims, x, dims[1] - top)
                 assert bounded['recipe']['effects'] == r['effects']
+    for dims in ((3600, 2400), (4115, 2743), (2743, 4115)):
+        for center in ((0., 0.), (.13, .24), (.5, .5), (.51, .49), (1., 1.)):
+            for grain in (False, True):
+                r = dict(recipe, grain=grain, grain_model=1)
+                with patch.object(film_tile, '_VULKAN', False), patch.object(film_tile, '_METAL', False):
+                    base = film_tile.plan(r, dims, center, span)
+                with patch.object(film_tile, '_VULKAN', False), patch.object(film_tile, '_METAL', True):
+                    aligned = film_tile.plan(r, dims, center, span)
+                x, y, right, top = base['padded']
+                l, b, rr, tt = aligned['padded']
+                assert aligned['box'] == base['box']
+                assert 0 <= l <= x < right <= rr <= dims[0] and 0 <= b <= y < top <= tt <= dims[1]
+                assert l % 16 == (dims[1] - tt) % 16 == 0
+                assert rr == dims[0] or rr % 16 == 0
+                assert not b or (dims[1] - b) % 16 == 0
+                assert (rr-l) - (right-x) <= 30 and (tt-b) - (top-y) <= 30
+                assert aligned['recipe']['_tile'] == (*dims, l, dims[1] - tt)
+                assert aligned['recipe']['effects'] == r['effects']
+    with patch.object(film_tile, '_METAL', True):
+        # 767 squared fits the old 60% limit. Its expanded support does not.
+        flat = dict(effects=dict(dirCouplersAmount=0.))
+        assert film_tile.plan(flat, (1000, 1000), (.5, .5), (670, 670)) is None
     print('PASS ROI guards, feather, pan reuse, DIR support and compensation', flush=True)
 
 
@@ -293,14 +319,48 @@ def compare(folder, *, native):
         np.testing.assert_array_equal(np.load(dest, allow_pickle=False), roi)
 
 
+def grain_recipe():
+    recipe = dict(RECIPE, film='fujifilm_eterna_250', grain=True, grain_model=1)
+    params = engine.stock_defaults(recipe['film'])['parameters']
+    recipe['parameters'] = dict(recipe['parameters'], **{k: v for k, v in params.items() if k.startswith('grain')})
+    return recipe
+
+
+def alignment_probe(folder):
+    """Vary only the padded input origin and extent against the same native scan."""
+    source, dest = folder / 'phase.exr', folder / 'roi.npy'
+    for size in ((1280, 768), (1537, 1057)):
+        width, height = size
+        chart(source, size, 3)
+        recipe = grain_recipe()
+        reference = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
+        for step in (1, 2, 4, 8, 16, 32, 64, 128):
+            errors = []
+            for center in ((.57, .41), (.62, .425), (.28, .52)):
+                with patch.object(film_tile, '_METAL', False):
+                    plan = film_tile.plan(recipe, size, center, (185, 151))
+                x, y, right, top = plan['box']
+                # Tile boxes start at the bottom. The native grain origin is top-left.
+                l, b, r, t = plan['padded']
+                u, v = l // step * step, (height - t) // step * step
+                end_x = min(width, (r + step - 1) // step * step)
+                end_y = min(height, (height - b + step - 1) // step * step)
+                plan['padded'] = u, height - end_y, end_x, height - v
+                plan['recipe']['_tile'] = (*size, u, v)
+                film_tile.render(plan, source, .375, dest)
+                result = np.load(dest, allow_pickle=False)
+                expected = reference[y:top, x:right]
+                np.testing.assert_allclose(result, expected, atol=2e-4, rtol=8e-4)
+                errors.append(float(np.max(np.abs(result - expected))))
+            print('PERF_ALIGNMENT', size, step, errors, flush=True)
+
+
 def grain_parity(folder):
     """Check both origins and the shifted overlap before applying preview levels."""
     size, span = (1280, 768), (185, 151)
     source, dest = folder / 'grain.exr', folder / 'grain.npy'
     chart(source, size, 3)
-    recipe = dict(RECIPE, film='fujifilm_eterna_250', grain=True, grain_model=1)
-    params = engine.stock_defaults(recipe['film'])['parameters']
-    recipe['parameters'] = dict(recipe['parameters'], **{k: v for k, v in params.items() if k.startswith('grain')})
+    recipe = grain_recipe()
     assert film_tile._grain_radius(recipe['parameters'], 35000 / size[0]) == 16
     full = film_backend._render_pixels(source, recipe, raw_exposure=.375)[0][::-1]
     clean = film_backend._render_pixels(source, dict(recipe, grain=False), raw_exposure=.375)[0][::-1]
@@ -342,7 +402,8 @@ def mock_render(pixels, **recipe):
     np.testing.assert_array_equal(pixels[..., 3], 1.)
     # Sample the furthest tail in both axes to catch insufficient padding,
     # incorrect physical pitch, edge clamping and top/bottom reversal.
-    distance = round(3 * 2.7684 * recipe['effects']['dirCouplersDiffusionTailUm'] * max(width, height) / 35000)
+    edge = max(recipe.get('_tile', (width, height))[:2])
+    distance = round(3 * 2.7684 * recipe['effects']['dirCouplersDiffusionTailUm'] * edge / 35000)
     result = pixels.copy()
     result[..., 0] += pixels[:, np.maximum(np.arange(width)-distance, 0), 1] * .5
     result[..., 1] += pixels[np.minimum(np.arange(height)+distance, height-1), :, 2] * .5
@@ -363,6 +424,9 @@ with TemporaryDirectory() as scratch:
             assert session.created == 1 and session.reused == 2
             grain_parity(Path(scratch))
             assert session.created == 1 and session.reused == 8
+        if '--check-alignment' in sys.argv:
+            with engine.preview_session():
+                alignment_probe(Path(scratch))
         with engine.export_session(), np.testing.assert_raises(ValueError):
             engine.render_rgba(np.ones((16, 16, 4), np.float32), grain=True, grain_model=1,
                                _draft=True, _tile=(128, 128, 0, 0))

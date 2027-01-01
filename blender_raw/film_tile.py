@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 
 
 _VULKAN = sys.platform == "win32"
+_METAL = sys.platform == "darwin"
 FEATHER = 48
 # Long edge in millimetres, in the order of SpektraParameters.h FilmFormat.
 _FORMATS_MM = (4.8, 5.79, 10.26, 12.52, 35., 24.89, 52.48, 70.41)
@@ -19,6 +20,17 @@ def _start(length, count, center):
     # Move a fixed-size rectangle at the edges so a pan can reuse the same
     # native renderer and the real photo boundary keeps its edge behaviour.
     return max(0, min(length - count, round(center - count / 2)))
+
+
+def _metal_axis(start, count, extent):
+    """Cover the filter support on the same 16-pixel grid as the full scan."""
+    # Keep a stable input size across interior pans so the native worker
+    # can reuse its buffers. Only the real image boundary may truncate it.
+    step = 16
+    length = min(extent, ((count + 2 * (step - 1)) // step) * step)
+    last = ((extent - length + step - 1) // step) * step
+    origin = min((start // step) * step, last)
+    return origin, min(length, extent - origin)
 
 
 def _grain_radius(settings, pitch):
@@ -115,25 +127,31 @@ def plan(recipe, size, center, span):
     pw, ph = min(width, w + 2 * padding), min(height, h + 2 * padding)
     # The native bridge limits DIR radii to 100 and 1000 µm. Expand one
     # dimension if necessary instead of clamping a compensated parameter.
-    if active and not grain:
+    if active and not grain and not _METAL:
         minimum = ceil(edge * max(core / 100, tail / 1000))
         if max(pw, ph) < minimum:
             if width >= minimum and (pw >= ph or height < minimum):
                 pw = minimum
             else:
                 ph = minimum
+    left, bottom = _start(width, pw, x + w / 2), _start(height, ph, y + h / 2)
+    if _METAL:
+        # The Metal filter grid starts at the top of the EXR. Align only
+        # the padded input, never the user's visible box or the output.
+        left, pw = _metal_axis(left, pw, width)
+        origin_y, ph = _metal_axis(height - bottom - ph, ph, height)
+        bottom = height - origin_y - ph
     if pw * ph > min(8_000_000, width * height * .6):
         return None
-    left, bottom = _start(width, pw, x + w / 2), _start(height, ph, y + h / 2)
 
     # Native pixel pitch is the physical film width divided by the input
     # long edge. Compensate the two spatial controls, leaving geometry,
     # full-photo metering and the original export recipe untouched.
     local = deepcopy(recipe)
     local['_draft'] = True  # Transient display only, no 640px slider resize.
-    if grain:
-        # The native grain pass uses global pixel centers and pitch for
-        # every spatial pass. EXR scanlines start at the top of the photo.
+    if grain or _METAL:
+        # Keep full-frame pixel pitch for every Metal spatial pass, even
+        # when grain is off. The Vulkan grain pass also uses global centers.
         local['_tile'] = (width, height, left, height - (bottom + ph))
     elif active:
         ratio = edge / max(pw, ph)

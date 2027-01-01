@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 and beta.35–38 against the tested ZIP."""
+"""Check the six-card measurements for beta.9–12, beta.15–18, beta.20–33 and beta.35–39 against the tested ZIP."""
 import argparse
 import csv
 import json
@@ -50,8 +50,9 @@ baseline, previous_sha = {
     '1.5.1-beta.36': ('1.5.1-beta.33', '20d77055a77a7080607f6f4064bec012ba5744ce0ce45345f83bdd34fd305cd2'),
     '1.5.1-beta.37': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
     '1.5.1-beta.38': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
+    '1.5.1-beta.39': ('1.5.1-beta.36', '046d9ba2063cf0ffb5123dad1a01875d67b92f047ddc13256f032a68dfc5f73e'),
 }[candidate]
-check_movement = candidate in ('1.5.1-beta.37', '1.5.1-beta.38')
+check_movement = candidate in ('1.5.1-beta.37', '1.5.1-beta.38', '1.5.1-beta.39')
 check_header = check_movement or candidate == '1.5.1-beta.36'
 check_overlay = check_header or candidate == '1.5.1-beta.35'
 check_scan = check_overlay or candidate == '1.5.1-beta.33'
@@ -89,10 +90,15 @@ folder = Path(__file__).resolve().parents[1] / 'docs' / 'benchmarks'
 with (folder / f'{candidate}-pipeline.csv').open(newline='', encoding='utf-8') as data:
     tests = list(csv.DictReader(data))
 
-for row in tests:
+
+def check_installed_process(row):
     assert row['installer_sha256'] == hashes[row['version']]
     assert row['exit'] == row['python_context_warnings'] == '0'
-    assert row['blender'] == '5.3.1' and float(row['process_s']) > 0
+    assert row['blender'] == '5.3.1' and 0 < float(row['process_s']) < inf
+
+
+for row in tests:
+    check_installed_process(row)
 
 
 def check_switch_output(cases):
@@ -870,10 +876,24 @@ def check_precision(platform):
     if check_movement:
         assert len({(r['run'], r['job']) for r in rows}) == 1
         assert all(delta == 0 for delta in deltas), (platform, deltas)
+        # Relative tolerances alone could hide a loss of precision on these
+        # fixed charts. Do not accept a larger error at any tested position.
+        with (folder / f'{baseline}-precision.csv').open(newline='', encoding='utf-8') as f:
+            reference, = (r for r in csv.DictReader(f) if r['platform'].startswith(platform)
+                          and r['test'] == 'film_tile')
+        assert reference['installer_sha256'] == hashes[baseline] and reference['version'] == baseline
     for key, count in [('film_error', 2), ('grain_error', 3)]:
         samples = json.loads(cases['film_tile'][key])
         # The native test also checks every pixel with mixed absolute/relative tolerances.
         assert len(samples) == count and all(0 <= v <= 2e-4 for v in samples)
+        if check_movement:
+            limits = json.loads(reference[key])
+            assert len(limits) == count and all(v <= upper for v, upper in zip(samples, limits)), (
+                platform, key, samples, limits)
+        if candidate == '1.5.1-beta.39' and key == 'grain_error':
+            # Origin-aligned Eterna 250 grain must match every full-frame
+            # sample exactly, including the previously nonzero Metal cases.
+            assert all(v == 0 for v in samples), (platform, key, samples)
     print('PASS', platform, 'center, pan, region, native Film and GPU texture comparisons')
 
 
@@ -1119,6 +1139,36 @@ def check_zoom_return(platform):
     print('PASS', platform, '24.4 MP zoom round trip, held tile, one native submission and float parity')
 
 
+def check_fit_recheck(cases):
+    """Validate each additional Windows job independently of the primary sample."""
+    path = folder / f'{candidate}-fit-recheck.csv'
+    if not path.is_file():
+        return
+    with path.open(newline='', encoding='utf-8') as stream:
+        extra = list(csv.DictReader(stream))
+    assert len(extra) == 8
+    primary_jobs = {row['job'] for row in tests}
+    jobs = {}
+    for row in extra:
+        check_installed_process(row)
+        assert row['suite'] == 'win-draw' and row['test'].startswith('adaptive_preview_ui-idle-')
+        assert row['platform'] == cases[row['test']]['platform']
+        assert row['run'].isdigit() and row['job'].isdigit() and row['job'] not in primary_jobs
+        jobs.setdefault(row['job'], []).append(row)
+    assert len(jobs) == 2
+    for group in jobs.values():
+        assert len(group) == 4 and len({row['run'] for row in group}) == 1
+        check_idle_previews({row['test']: row for row in group})
+        for row in group:
+            check_session(row)
+            check_activity(row)
+            # Match the primary Film and Viewer buffers as well as the
+            # old/new pair. A consistent change in both arms is still a failure.
+            for key in ('passive_film_sha256', 'passive_viewer_sha256'):
+                assert row[key] == cases[row['test']][key], (row['job'], row['test'], key)
+    print('PASS Windows Fit recheck, two separate jobs with four installed processes each')
+
+
 def check_retry_suite(platform, cases):
     # Focused follow-up. The full scheduling matrix is archived with beta.26.
     required = ('original_overlap', 'adaptive_preview', 'reader_exchange', 'viewer_resolution',
@@ -1200,6 +1250,8 @@ for platform in platforms:
         check_focus_history(platform)
     if check_retry:
         check_retry_suite(platform, cases)
+        if candidate == '1.5.1-beta.38' and platform == 'Windows':
+            check_fit_recheck(cases)
         continue
     if check_direct and not check_original:
         check_fit_retests(platform, cases)

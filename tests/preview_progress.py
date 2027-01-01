@@ -48,6 +48,8 @@ def cadence():
     header.painted(130.001)
     assert not header.needs_redraw(130.008)  # early wake for another editor
     assert header.needs_redraw(130.026)
+    header.painted(130.027)
+    assert header.needs_redraw(130.106)  # 80 ms display should not skip every other turn
 
 
 class ID(dict):

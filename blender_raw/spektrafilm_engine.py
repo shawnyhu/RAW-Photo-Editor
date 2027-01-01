@@ -434,8 +434,9 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
         raise ValueError("Expected a contiguous float32 RGBA buffer")
     batch = _batch.get()
     if _tile is not None:
-        if not (_draft and batch and batch.preview and grain and grain_model == 1):
-            raise ValueError("Film crops are restricted to Production grain in the preview worker")
+        supported = grain_model == 1 if grain else sys.platform == 'darwin'
+        if not (_draft and batch and batch.preview and supported):
+            raise ValueError("Unsupported local Film preview or session")
         if len(_tile) != 4 or not all(type(n) is int for n in _tile):
             raise ValueError("Expected full frame dimensions and a top-left crop origin")
         full_width, full_height, left, top = _tile
@@ -491,7 +492,7 @@ def render_rgba(rgba, *, film="", paper="", exposure=0.0, print_exposure=0.0,
             if _tile is not None:
                 fn = getattr(_library(), "photo_film_render_detail", None)
                 if fn is None:
-                    raise RuntimeError("Restart Blender to enable grain in local previews")
+                    raise RuntimeError("Restart Blender to enable local Film previews")
                 args = (*args, (ct.c_int32 * 4)(*_tile))
         else:
             fn = _library().photo_film_render_batch
