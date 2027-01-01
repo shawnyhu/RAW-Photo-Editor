@@ -206,6 +206,7 @@ class _NativeFit:
     controls: tuple
     revision: int
     focus: int
+    painted: bool
 
     def deselected(self):
         return self.selection != _selection
@@ -219,7 +220,8 @@ class _NativeFit:
 
     def invalidated(self):
         return (self.deselected() or self.revision != preview_guard.detail_revision
-                or self.focus != preview_guard.focus_revision)
+                or self.focus != preview_guard.focus_revision
+                or (self.painted and not viewport_tile.holds_painted(self.token)))
 
 
 def native_snapshot(scene, detail, token):
@@ -232,7 +234,7 @@ def native_snapshot(scene, detail, token):
     return _NativeFit(photo.uid, _selection, photo.decode_key, detail.view.key, token,
                       Path(detail.inputs['source']), detail.size, detail.inputs['exposure'],
                       tuple(detail.recipe.items()), detail.signature[2], detail.late_files, detail.controls,
-                      detail.revision, detail.focus_revision)
+                      detail.revision, detail.focus_revision, bool(detail.staged))
 
 
 def publish_native(job, scene, film):
@@ -249,7 +251,9 @@ def publish_native(job, scene, film):
         return None
     views = preview_view.capture_views(scene)
     if (len(views) != 1 or views[0].key != pending.view_key or not views[0].detail_visible
-            or viewport_tile._controls(scene) != pending.controls):
+            or viewport_tile._controls(scene) != pending.controls
+            or (pending.painted and (views[0].size != tuple(photo.image.size)
+                                     or views[0].zoom * max(views[0].size) < .95 * max(pending.size)))):
         return None
     stack = viewport_tile._stack(scene)
     previous = film_preview._result_image(film)
@@ -357,6 +361,10 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
     fresh, _fresh = _fresh, None
     if (not limit and detail_views and fresh == (_intent, Path(requests[0][1]['output']))
             and viewport_tile.stage(photo, detail_views, requests)):
+        return True
+    # On the next tick the visible tile can cover a direct native scan.
+    # Consume the staged state only after the warm worker accepts it.
+    if not limit and viewport_tile.staged() and viewport_tile.defer_painted(photo, detail_views, requests):
         return True
     # Never retain RNA objects while a worker is running. Reconstruct requests
     # from the current source file, WB, profiles and LUT at commit time.

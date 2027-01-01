@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.29 — 2027-01-01
+
+- On Macs, zooming into a compatible JPEG over 24 MP and up to 33 MP can keep the first detailed area in view while Film finishes in the background. The full Reader and Film result then update together, avoiding an intermediate full-size composite.
+
 ## 1.5.1-beta.28 — 2027-01-01
 
 - When a large Mac preview cannot fit in memory, the editor can release inactive photo buffers one at a time and recheck available memory. The current view and other open windows stay protected.

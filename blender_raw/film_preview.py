@@ -447,13 +447,22 @@ def resolution_changed(scene):
         bpy.app.timers.register(_tick, first_interval=0., persistent=True)
 
 
-def _warm_fit(scene, views, size):
+def _warm_fit(scene, views, size, *, painted=False):
     """Check the renderer, full-frame budget and viewport before early submission."""
     from . import viewport_tile
     if (bpy.app.background or busy() or interacting() or jobs.export_running() or preview_guard.busy()
             or not _session or not _session.rendered or len(views) != 1
-            or not views[0].detail_visible or views[0].zoom >= .96
-            or viewport_tile.active() or viewport_tile.staged()):
+            or not views[0].detail_visible):
+        return False
+    pixels = size[0] * size[1]
+    if painted:
+        # A deliberate zoom already owns this warm renderer. These photos
+        # cannot launch a second pan worker. Never widen the passive Fit gate.
+        if (sys.platform != 'darwin' or not 24_000_000 < pixels <= 33_000_000
+                or not viewport_tile.staged() or views[0].zoom * max(views[0].size) < .96 * max(size)):
+            return False
+    elif (not 2_000_000 <= pixels <= _PARALLEL_PIXELS or views[0].zoom >= .96
+          or viewport_tile.active() or viewport_tile.staged()):
         return False
     # A first-interval timer can run after Blender has started evaluating the
     # new Reader. Only move submission forward for the bounded direct path.
@@ -461,7 +470,6 @@ def _warm_fit(scene, views, size):
     try:
         windows = bpy.context.window_manager.windows
         if (len(windows) != 1 or windows[0].scene != scene or len(scene.compositor_effects) != 6
-                or not 2_000_000 <= size[0] * size[1] <= _PARALLEL_PIXELS
                 or _session.process.poll() is not None or time.monotonic() - _session.last > _idle_limit(_session)
                 or not _session_headroom(scene, size)):
             return False
@@ -477,11 +485,11 @@ def _warm_fit(scene, views, size):
     return True
 
 
-def defer_native_fit(scene, film, detail, token):
+def defer_native_fit(scene, film, detail, token, *, painted=False):
     """Scan an immutable full decode without dirtying the visible Fit graph."""
     global _job
     from . import adaptive_preview
-    if not _warm_fit(scene, (detail.view,), detail.size):
+    if not _warm_fit(scene, (detail.view,), detail.size, painted=painted):
         return False
     key = detail.key
     if _seen.get(key) != detail.signature[0]:
@@ -913,7 +921,8 @@ def _interactive(key, scene, node, scratch, direct, token, draft, *, deferred=No
         size = deferred.size if deferred else (scene.render.resolution_x, scene.render.resolution_y)
         scan = film_timing.Scan.begin(device, recipe, size, time.monotonic())
     film_session.publish(_session.folder / 'next.json', request)
-    if not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS:
+    if (not direct or scene.render.resolution_x * scene.render.resolution_y > _PARALLEL_PIXELS
+            or (deferred and deferred.size[0] * deferred.size[1] > _PARALLEL_PIXELS)):
         _session.heavy = True
     _session.last = time.monotonic()
     job = PreviewJob(key, _session.process, _session.scratch, scratch, _seen[key],

@@ -513,6 +513,46 @@ def staged():
     return bool(_detail and _detail.staged)
 
 
+def holds_painted(token):
+    return bool(_detail and _detail.prebind is token and _detail.first_paint and _detail.tiles)
+
+
+def defer_painted(photo, views, requests):
+    '''Keep the zoomed Fit and its painted tile while Film scans the same EXR.'''
+    from . import film_preview, raster
+    detail = _detail
+    if (sys.platform != 'darwin' or not detail or not detail.staged or not detail.first_paint
+            or not detail.drawn or not detail.tiles or detail.pending or detail.worker or detail.region_folder
+            or detail.invalidated() or photo.packed or len(views) != 1 or not views[0].detail_visible
+            or views[0].key != detail.view.key or views[0].size != detail.view.size
+            or views[0].zoom * max(views[0].size) < .96 * max(detail.size)
+            or len(requests) != 2 or detail.staged[1].suffix.lower() not in raster.JPEG_EXTENSIONS):
+        return False
+    scene = photo.scene
+    token = detail.staged
+    try:
+        if (requests[0][1]['settings'].get('camera_input') != 'IMAGE'
+                or not _matches_controls(scene, detail) or not _current(scene, detail)
+                or full_source(photo, views, requests) != (detail.inputs['source'], detail.size, token)):
+            return False
+        film = _stack(scene)[0]
+        previous = film_preview._result_image(film)
+        if (previous.is_dirty or previous.packed_file or film.status != 'Ready'
+                or dict(film_node.recipe(film), frame=scene.frame_current_final) != detail.recipe):
+            return False
+        detail.late_files = (token[3], _file_id(Path(detail.inputs['previous'])))
+        if not film_preview.defer_native_fit(scene, film, detail, token, painted=True):
+            detail.late_files = ()
+            return False
+    except (AttributeError, IndexError, KeyError, OSError, ReferenceError, RuntimeError, TypeError, ValueError):
+        # A vanished source, stale graph, or closed worker leaves the ordinary
+        # bind and scheduler in charge. The fresh decode was already consumed.
+        detail.late_files = ()
+        return False
+    detail.prebind, detail.staged = token, ()
+    return True
+
+
 def wait_for_paint(now):
     """Bound the delay even when the Viewer is hidden or the child stops."""
     detail = _detail
@@ -745,9 +785,14 @@ def commit_deferred(job, scene, signature):
         return
     if (detail.prebind is not pending.token or detail.key != job.key
             or detail.signature[0] != job.signature or detail.size != pending.size
-            or detail.region_folder != job.done.parent or detail.revision != preview_guard.detail_revision):
+            or detail.revision != preview_guard.detail_revision
+            or (not pending.painted and detail.region_folder != job.done.parent)):
         clear()
         return
+    if pending.painted:
+        # Only now move the already painted crop to the verified-result
+        # handoff. Until this point it can still use the serial pan slot.
+        detail.region_folder = job.done.parent
     detail.prebind = ()
     detail.signature = (signature, *detail.signature[1:])
     detail.controls = _controls(scene)

@@ -49,6 +49,9 @@ The cap can only reduce measured headroom. No real memory is allocated.
 With --large-reserve add --during-read to zoom on the first tick after
 the idle JPEG read starts, or --early-control to zoom after one second
 at Fit on builds without disk preparation.
+PERF_LARGE_HANDOFF reports explicit large zooms in seconds from selection.
+Busy counts sample COMPOSITE between the first tile and the host observing
+the Film result. The scan subset starts no earlier than Film submission.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -486,6 +489,8 @@ def observe_look(look, region, photo, viewer, size):
             prefix = 'PERF_READY_' if trace_passive else 'LOOK_'
             print(prefix + stage.upper(), look['label'], photo.name, f'{elapsed:.3f}s', size, rgba, flush=True)
             if passive_six:
+                if native_large and stage == 'native':
+                    look['native_draw'] = passive_draw[0]
                 print('PERF_PASSIVE_DRAW', stage, f'elapsed={passive_draw[0]-look["start"]:.6f}', flush=True)
     return rgba
 
@@ -1345,6 +1350,33 @@ def compare_film_scope(scene):
           'payload_bytes', actual.rgb.nbytes, flush=True)
 
 
+def report_large_handoff(start, first_tile, binds, scans, viewer):
+    """Use only existing callbacks. Missing timestamps are -1, never a fake zero."""
+    from bisect import bisect_left
+
+    def elapsed(t):
+        return f'{t-start:.6f}' if t is not None else '-1'
+
+    # A retry must be visible in the counts. Pair the final request with
+    # its own completion, even when an earlier deferred scan was discarded.
+    scan = scans[-1] if scans else {}
+    tile = first_tile[0] if first_tile else None
+    binding, bound = binds[0] if binds else (None, None)
+    submitted, ready = scan.get('submitted'), scan.get('ready')
+    first = bisect_left(beats, tile) if tile is not None else len(beats)
+    last = bisect_left(beats, ready) if ready is not None else first
+    active = max(first, bisect_left(beats, submitted)) if submitted is not None else last
+    samples = trace_states[first:last]
+    during_scan = trace_states[active:last]
+    print('PERF_LARGE_HANDOFF', f'binds={len(binds)}', f'submits={len(scans)}',
+          f'deferred={scan.get("deferred", -1)}', f'tile_s={elapsed(tile)}',
+          f'reader_bind_s={elapsed(binding)}', f'reader_bound_s={elapsed(bound)}',
+          f'film_submit_s={elapsed(scan.get("submit"))}', f'film_submitted_s={elapsed(submitted)}',
+          f'film_ready_s={elapsed(ready)}', f'film_finished_s={elapsed(scan.get("finished"))}',
+          f'viewer_s={elapsed(viewer)}', f'samples={len(samples)}', f'busy={sum(b for _, b in samples)}',
+          f'scan_samples={len(during_scan)}', f'scan_busy={sum(b for _, b in during_scan)}', flush=True)
+
+
 def check_automatic(window, area, region, red, blue, select):
     """Check the native Viewer and every full Reader launch, including revisits."""
     from unittest.mock import patch
@@ -1364,6 +1396,7 @@ def check_automatic(window, area, region, red, blue, select):
     services, decisions = [], []
     cold_starts, region_draws, finished_scans = [], [], []
     changes, stale_draws = [], []
+    large_binds, large_scans = [], []
 
     def trace_worker_pipelines(patches):
         # Distinguish the time spent binding a Reader from the time until
@@ -1376,6 +1409,8 @@ def check_automatic(window, area, region, red, blue, select):
             result = apply(photo, req, **kw)
             end = monotonic()
             if photo.uid in native and req['key'] == native[photo.uid]:
+                if native_large and photo.uid == red.uid:
+                    large_binds.append((start, end))
                 print('PERF_BIND', look['label'], f'start={start-look["start"]:.6f}',
                       f'end={end-look["start"]:.6f}', flush=True)
             return result
@@ -1425,6 +1460,10 @@ def check_automatic(window, area, region, red, blue, select):
 
         def result(job, active):
             if job.interactive and not job.cancelled and job.done.is_file():
+                if large_scans and large_scans[-1]['job'] == id(job):
+                    # Host observation of done.json, before validation and
+                    # any deferred Reader bind. This is not GPU end time.
+                    large_scans[-1]['ready'] = monotonic()
                 record = json.loads(job.done.read_text(encoding='utf-8'))
                 if learn_scan and job.scan and look['label'] == 'seed':
                     services.append(record['scan_seconds'])
@@ -1518,6 +1557,19 @@ def check_automatic(window, area, region, red, blue, select):
                 print('PERF_INTERMEDIATE', f'samples={len(samples)}', f'busy={sum(samples)}', flush=True)
             if args[node_index].bl_idname == film_node.FILM_TYPE:
                 label = look['label']
+                if native_large and name == '_start' and result and not result.draft:
+                    # A deferred request leaves the scene at Fit resolution
+                    # until publication. Use the actual request dimensions.
+                    pending = kwargs.get('deferred') or getattr(result, 'deferred', None)
+                    size = pending.size if pending else getattr(getattr(result, 'scan', None), 'size', None)
+                    if size is None:
+                        render = args[1].render
+                        size = render.resolution_x, render.resolution_y
+                    if tuple(size) == (WIDTH, HEIGHT):
+                        large_scans.append(dict(job=id(result), submit=started, submitted=finished,
+                                                deferred=int(pending is not None)))
+                elif name == '_finish' and large_scans and large_scans[-1]['job'] == id(args[0]):
+                    large_scans[-1]['finished'] = finished
                 if 'blue_key' in look:
                     # The superseded scan can finish after the keypress.
                     if film_preview._key(args[node_index]) != look['blue_key']:
@@ -1746,6 +1798,7 @@ def check_automatic(window, area, region, red, blue, select):
                 assert launches == [native[red.uid]], launches
             if first_tile:
                 print('PERF_LARGE_TILE', f'elapsed={first_tile[0]-start:.6f}', flush=True)
+            report_large_handoff(start, first_tile, large_binds, large_scans, look.get('native_draw'))
             assert abs(after[2] - WIDTH) < 2 and max(abs(after[:2]-initial[:2])*after[2:]) < 3., (initial, after)
             assert 0 < look['fit'] < look['native'] and red.decode_key == native[red.uid]
         else:

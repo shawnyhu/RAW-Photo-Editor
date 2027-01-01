@@ -385,13 +385,73 @@ def replace_file(path):
     other.replace(path)
 
 
-def publish_native(folder):
+def painted_handoff(s, case, job, warm, submit, bind_reader):
+    """Complete one visible tile, then let the real Reader scheduler choose the bind order."""
+    detail = start(s)
+    token, first = detail.staged, detail.pending
+    assert not tile.defer_painted(s.photo, (s.view,), s.requests)
+    submit.assert_not_called()
+    first.texture = object()
+    detail.tiles.append(first)
+    detail.pending = None
+    detail.drawn = True
+    detail.first_paint = detail.started + .1
+    detail.slot.rmdir()  # The serial worker has closed its early pan slot.
+    if case in ('stale_source', 'stale_full', 'invalidated'):
+        if case == 'invalidated':
+            preview_guard.invalidate_focus()
+        else:
+            replace_file(getattr(s, case.removeprefix('stale_')))
+        assert not tile.defer_painted(s.photo, (s.view,), s.requests)
+        submit.assert_not_called()
+        bind_reader.assert_not_called()
+        return None
+
+    warm.return_value = case != 'cold'
+    reader = Mock(bl_idname=adaptive.compositor.READER_TYPE, photo_uid=s.photo.uid)
+    branch = [(None, reader, ()), (None, s.requests[1][0], ())]
+    with (patch.object(adaptive.scene_pipeline, 'upstream', return_value=branch),
+          patch.object(adaptive.compositor, 'uses_camera_adjustments', return_value=True),
+          patch.object(adaptive.compositor, 'developer_source', return_value=s.photo),
+          patch.object(adaptive, '_fresh', None), patch.object(adaptive, '_draw_wait', None),
+          patch.object(film_preview, '_tick'), patch.object(jobs, 'redraw')):
+        assert adaptive._refine(s.photo, 0, (s.view,), detail.started + 1.)
+        if case == 'cold':
+            warm.assert_called_once()
+            submit.assert_not_called()
+            bind_reader.assert_called_once()
+            assert s.photo.decode_key == 'full' and not tile.staged()
+            return None
+        submit.assert_called_once()
+        bind_reader.assert_not_called()
+        assert film_preview._job is job and job.deferred.painted
+        assert job.deferred.token is detail.prebind is token and not detail.staged
+        assert detail.late_files == (tile._file_id(s.full), tile._file_id(Path(detail.inputs['previous'])))
+        assert s.photo.decode_key == 'fit' and tile._detail is detail and detail.tiles[0] is first
+        if case == 'cancel':
+            tile.discard_deferred(job.deferred)
+            film_preview._job = None
+            assert not tile.active()
+            # The consumed fresh decode must not restart speculative work.
+            assert adaptive._refine(s.photo, 0, (s.view,), detail.started + 2.)
+            submit.assert_called_once()
+            bind_reader.assert_called_once()
+            assert s.photo.decode_key == 'full'
+            return None
+    return detail
+
+
+def publish_native(folder, *, painted=False):
     """A completed scan belongs to one selection, decode and set of Film inputs."""
-    for case in ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged'):
+    cases = ('return', 'source', 'full', 'exposure', 'recipe', 'during_bind', 'unchanged')
+    if painted:
+        cases += ('stale_source', 'stale_full', 'invalidated', 'cold', 'cancel', 'zoom_out')
+    for case in cases:
         with fixture(folder) as s:
             photo, scene = s.photo, s.photo.scene
             scene.compositor_effects = [object() for _ in range(6)]
-            developer = Mock(auto_exposure='AS_SHOT', photo_uid=photo.uid, error='')
+            developer = Mock(bl_idname=adaptive.compositor.DEVELOPER_TYPE, auto_exposure='AS_SHOT',
+                             photo_uid=photo.uid, error='')
             developer.get.return_value = None
             s.requests[1] = developer, s.requests[1][1]
             previous = film_preview._result_image(s.film)
@@ -402,7 +462,7 @@ def publish_native(folder):
             fit = replace(s.view, zoom=.25)
             intent = (scene.session_uid, photo.uid, photo.decode_key, 0)
             key = film_preview._key(s.film)
-            job = Obj(owner_scene=scene.session_uid, key=key, signature=('fit', True))
+            job = Obj(owner_scene=scene.session_uid, key=key, signature=('fit', True), done=folder / 'ready.json')
             ui = Obj(context=Obj(window_manager=Obj(windows=[Obj(scene=scene)])),
                      app=Obj(background=True), path=adaptive.bpy.path)
 
@@ -434,10 +494,16 @@ def publish_native(folder):
                   patch.object(catalog, 'load_developer_image', return_value=native),
                   patch.object(catalog, 'apply_image', side_effect=apply) as bind_reader,
                   patch.multiple(film_preview, _seen={key: job.signature}, _job=None, _mask_job=None, _pending={}),
-                  patch.object(film_preview, '_warm_fit', return_value=True),
-                  patch.object(film_preview, '_start', side_effect=launch),
+                  patch.object(film_preview, '_warm_fit', return_value=True) as warm,
+                  patch.object(film_preview, '_start', side_effect=launch) as submit,
                   patch.object(film_preview, 'resolution_changed')):
-                assert tile.stage(photo, (fit,), s.requests) and film_preview._job is job
+                if painted:
+                    views.return_value = (s.view,)
+                    detail = painted_handoff(s, case, job, warm, submit, bind_reader)
+                    if not detail:
+                        continue
+                else:
+                    assert tile.stage(photo, (fit,), s.requests) and film_preview._job is job
                 bind_reader.assert_not_called()
                 if case == 'return':
                     adaptive.selecting(Obj(uid='other'))
@@ -448,12 +514,15 @@ def publish_native(folder):
                     s.exposure += 1.
                 elif case == 'recipe':
                     film_node.recipe.return_value = {'grain': False, 'grain_model': 1}
-                views.return_value = (replace(s.view, center=(.65, .35)),)
+                views.return_value = (fit,) if case == 'zoom_out' else (replace(s.view, center=(.65, .35)),)
                 result = adaptive.publish_native(job, scene, s.film)
                 if case == 'unchanged':
                     bind_reader.assert_called_once()
                     assert result == ('full', True) and photo.image is native
                     assert adaptive._swap == (scene.session_uid, 'full', views.return_value)
+                    if painted:
+                        assert tile._detail is detail and not detail.prebind and not detail.invalidated()
+                        assert detail.tiles[0].texture is not None and not s.inbox.exists()
                 else:
                     assert result is None, case
                     if case == 'during_bind':
@@ -462,7 +531,10 @@ def publish_native(folder):
                     else:
                         bind_reader.assert_not_called()
                         assert photo.decode_key == 'fit' and adaptive._swap is None
-    print('PASS deferred native Fit, A-B-A, file replacement, exposure, Film recipe and live framing')
+    if painted:
+        print('PASS painted deferred zoom, rejection, Fit return, cancellation, fallback and texture transfer')
+    else:
+        print('PASS deferred native Fit, A-B-A, file replacement, exposure, Film recipe and live framing')
 
 
 def invalidation(folder):
@@ -511,4 +583,5 @@ with TemporaryDirectory() as root:
     display_modes()
     invalidation(folder)
     publish_native(folder)
+    publish_native(folder, painted=True)
 print('STAGED_DETAIL_PASS')

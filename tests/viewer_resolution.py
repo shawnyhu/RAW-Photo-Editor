@@ -242,7 +242,7 @@ def native_fit_submission():
                 assert not accepted()
                 with patch.object(film, '_warm_fit', wraps=film._warm_fit) as gate:
                     assert film.defer_native_fit(scene, object(), detail, object()) is False
-                    gate.assert_called_once_with(scene, (view,), detail.size)
+                    gate.assert_called_once_with(scene, (view,), detail.size, painted=False)
 
             assert accepted() and accepted((2000, 1000)) and accepted((4000, 3000))
             assert not accepted((1999, 1000)) and not accepted((4001, 3000))
@@ -261,6 +261,30 @@ def native_fit_submission():
             memory.return_value = 8 << 30
             assert accepted()
             tick.assert_not_called()
+        with (patch.object(film.sys, 'platform', 'darwin'),
+              patch.object(tile, 'active', return_value=True),
+              patch.object(tile, 'staged', return_value=True)):
+            zoomed = Obj(zoom=6., size=(1024, 683), detail_visible=True)
+            def painted(size=(6048, 4032)):
+                return film._warm_fit(scene, (zoomed,), size, painted=True)
+
+            assert painted() and painted((6000, 5500))
+            assert not painted((6000, 4000)) and not painted((6000, 5501))
+            assert not film._warm_fit(scene, (zoomed,), (6048, 4032))
+            for owner, name, value in (
+                    (film.sys, 'platform', 'win32'), (zoomed, 'zoom', .7),
+                    (tile, 'staged', lambda: False), (film, '_job', Obj(draft=False)),
+                    (manager, 'windows', [window, window]), (film.jobs, 'export_running', lambda: True),
+                    (film.preview_guard, 'busy', lambda: True), (film, '_pending', {'film': 1.}),
+                    (session, 'rendered', False), (session, 'last', 0.)):
+                with patch.object(owner, name, value):
+                    assert not painted(), name
+            memory.return_value = (768 << 20) + 6048 * 4032 * 72 - 1
+            assert not painted()
+            memory.return_value += 1
+            assert painted()
+            memory.return_value = 8 << 30
+            print('PASS only large painted zoom retains Fit during a warm Mac scan')
         print('PASS deferred Fit uses native dimensions, available memory and warm hardware only')
         assert film._resized == {scene.session_uid}
         assert film._session is session
