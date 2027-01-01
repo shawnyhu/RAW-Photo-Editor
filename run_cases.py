@@ -37,7 +37,9 @@ def run(case,profile=new,tag='',ui=False,limit=700):
         stages.update({'-inspect-old-dng':['--reader-zoom','--raw-dng'], '-inspect-new-dng':['--reader-zoom','--raw-dng'], '-native-new-dng':['--six-stages','--raw-dng']})
         if tag.startswith('-idle-'):
             stages[tag]=['--six-stages','--trace-gaps','--trace-passive']
-        if tag.startswith('-control-'):
+        if tag.startswith('-trial-'):
+            cmd[cmd.index('-P'):cmd.index('-P')]=['-P','tests/film_decode_trial.py']
+        if tag.startswith(('-control-', '-trial-')):
             stages[tag]=['--reader-zoom','--raw-dng','--trace-gaps']
         if tag.startswith('-earlykey-'):
             stages[tag]=['--reader-switch']
@@ -88,13 +90,15 @@ subprocess.run([blender,'-b','--factory-startup','--offline-mode','--command','e
 
 
 
+
 pairs={}
-for i, profile in enumerate([previous,new,new,previous,new,previous,previous,new]):
-    tag=f'-control-{i}-dng'
-    data=run('adaptive_preview_ui',profile,tag,ui=True,limit=500)
+for i, overlap in enumerate([0,1,1,0,1,0,0,1]):
+    tag=f'-{"trial" if overlap else "control"}-{i}-dng'
+    data=run('adaptive_preview_ui',new,tag,ui=True,limit=500)
     if failures:sys.exit('Failed tests '+str(failures))
     frames=[line.split()[-1] for line in data.splitlines() if line.startswith('PERF_FRAME ')]
     assert len(frames)==2 and all(len(x)==64 for x in frames)
     assert pairs.setdefault(i//2,frames)==frames
+    assert ('PERF_TRIAL concurrent decode' in data)==bool(overlap)
     assert 'PERF_ZOOM ' in data and 'PERF_HANDOFF ' in data
 print('ACCEPTANCE PASS',suite,os.environ['INSTALLER_SHA256'])
