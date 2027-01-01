@@ -108,6 +108,9 @@ def check(folder):
         for option in ('preview', 'preview_limit', 'preview_percent', 'temporary_output', 'prefetch'):
             assert not exchange.offer(dict(req, settings=dict(settings, **{option: True})))
         platform.platform = 'win32'
+        assert exchange.offer(req) == budget
+        assert exchange.offer(dict(req, settings=dict(settings, camera_input='AUTO'))) == budget
+        platform.platform = 'linux'
         assert not exchange.offer(req)
         platform.platform = 'darwin'
         library.pack_cache_images = True

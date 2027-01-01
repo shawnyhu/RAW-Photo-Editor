@@ -77,7 +77,7 @@ class IdleCanvas:
             self.retain = focus_memory.available() >= 512 * _MIB
         return self.retain
 
-    def choose(self, photo, views, native, requested, now, busy, interacting):
+    def choose(self, photo, views, native, requested, now, busy, interacting, *, decoded=False):
         """Return a target tier and whether it came from automatic refinement."""
         self.space_blocked = False
         size = catalog.preview_size(photo.image)
@@ -115,7 +115,10 @@ class IdleCanvas:
         joined = prepared and not busy and self.prepared_view == views
         if not self.frame or token is not self.frame[0] or views != self.frame[1]:
             self.frame = token, views
-            self.after = now if joined else now + (.12 if busy else _DWELL)
+            # A completed original still needs a stable view, but not the
+            # extra half-second for deciding whether to start a disk read.
+            # Keep all signature, source and pressure checks below.
+            self.after = now if joined else now + (.12 if busy or decoded else _DWELL)
         if now < self.after or (busy and prepared):
             return requested, False
         if not _enough_space(size, native):

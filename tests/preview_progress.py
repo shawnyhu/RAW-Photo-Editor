@@ -43,6 +43,11 @@ def cadence():
     assert s.interval == hud._INTERVAL
     assert s.needs_redraw(120.) and not s.needs_redraw(120.9)
     assert s.needs_redraw(121.1) and s.started == 100.
+    header = hud._Session((4, 5), 130., split=True)
+    assert header.needs_redraw(130.)
+    header.painted(130.001)
+    assert not header.needs_redraw(130.008)  # early wake for another editor
+    assert header.needs_redraw(130.026)
 
 
 class ID(dict):
@@ -248,7 +253,35 @@ def top_header():
         region.tag_redraw.assert_not_called()
         caption.assert_called_once()
 
+        # Navigation can repaint the header between pulses. Reuse that frame
+        # and wake at its deadline without requesting another immediate draw.
+        clock.return_value += .02
+        with patch.object(context, 'region', header):
+            hud._draw_header()
+        clock.return_value += .01
+        delay = hud._pulse()
+        assert abs(delay - .015) < 1e-6 and header.tag_redraw.call_count == 4
+        clock.return_value += delay + .0001
+        assert hud._pulse() == hud._INTERVAL and header.tag_redraw.call_count == 5
+        with patch.object(context, 'region', header):
+            hud._draw_header()
+        # A slow GPU presentation lets one input turn through. One stall
+        # must not throttle the animation for the rest of the render.
+        clock.return_value += .15
+        assert hud._pulse() == hud._INPUT_TURN and header.tag_redraw.call_count == 5
+        clock.return_value += hud._INPUT_TURN
+        assert hud._pulse() == hud._INTERVAL and header.tag_redraw.call_count == 6
+        with patch.object(context, 'region', header):
+            hud._draw_header()
+        assert paint.call_args.args[1:] == ('Raw Reader', clock.return_value - 20., None)
+        region.tag_redraw.assert_not_called()
+
         # A node transition updates the caption once without resetting time.
+        stage.return_value = 'Film Simulation', (0, 5)
+        clock.return_value += .03
+        hud._pulse()
+        with patch.object(context, 'region', header):
+            hud._draw_header()
         stage.return_value = 'Film Simulation', (1, 5)
         clock.return_value += .03
         hud._pulse()

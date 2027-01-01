@@ -131,6 +131,16 @@ def exercise(folder, pixels):
         flat = np.broadcast_to(pixels[0, 0], (height, width, 4))
         request(folder, size=(width, height), box=box, levels=None)
         assert not film_session._publish_region(hint, flat, None)
+    # A large, already-painted scan may copy an exact small region.
+    # Broadcast so even a 33 MP boundary test cannot allocate a full frame.
+    for width, height, box, accept in ((6048, 4032, BOX, True), (6000, 5501, BOX, False),
+                                       (6048, 4032, (0, 0, 1501, 1000), False)):
+        flat = np.broadcast_to(pixels[0, 0], (height, width, 4))
+        output = request(folder, size=(width, height), box=box, levels=None, painted_large=True)
+        assert bool(film_session._publish_region(hint, flat, None)) == accept
+        if accept:
+            assert np.array_equal(np.load(output)[60, 60], flat[0, 0])
+            output.unlink()
     assert not list(folder.glob('*.npy'))
     assert not (folder.parent / 'outside.npy').exists()
     assert {p.name for p in folder.iterdir()} == {'region.json', 'result.exr', 'result.rgb'}

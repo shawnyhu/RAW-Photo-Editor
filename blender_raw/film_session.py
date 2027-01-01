@@ -242,7 +242,7 @@ def _publish_region(request, pixels, bounds):
     name = req['name']
     height, width, _ = pixels.shape
     if (not re.fullmatch(r'region-[0-9a-f]{32}', name) or req['size'] != [width, height]
-            or width * height > 24_000_000 or pixels.dtype != np.float32):
+            or width * height > 33_000_000 or pixels.dtype != np.float32):
         return
     x, y, right, top = req['box']
     if (not all(type(v) is int for v in req['box'])
@@ -250,6 +250,8 @@ def _publish_region(request, pixels, bounds):
             or (right - x) * (top - y) > 3_000_000):
         return
     area = (right - x) * (top - y)
+    if width * height > 24_000_000 and (req.get('painted_large') is not True or area > 1_500_000):
+        return
     # Leave space for the complete float EXR and compression overhead.
     if area >= width * height or disk_usage(request.parent).free < pixels.nbytes + area * 16 + (64 << 20):
         return

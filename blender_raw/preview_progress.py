@@ -16,6 +16,7 @@ from . import (adaptive_preview, compositor, edited_preview, film_preview, galle
 _handle = _header_handle = _shader = None
 _sessions = {}
 _INTERVAL = 1. / 40.
+_INPUT_TURN = .008
 _HISTORY = ('load_pre', 'undo_pre', 'redo_pre')
 
 
@@ -30,6 +31,7 @@ class _Session:
     interval: float = _INTERVAL
     split: bool = False
     caption: tuple = ()
+    caption_requested: float = 0.
     track: tuple = ()
     total: int = 0
     fill: float = 0.
@@ -42,7 +44,16 @@ class _Session:
         # event loop turn (GPU presentation can block there).
         if not self.requested:
             self.due = now + self.interval
+            if self.split:
+                self.sample = 0.
         self.requested = 0.
+
+    def refresh_caption(self, region, now):
+        # One pending WINDOW draw will already read the latest job, tile count
+        # and elapsed time. Do not queue more while the image is being drawn.
+        if not self.caption_requested or now - self.caption_requested >= 1.:
+            self.caption_requested = now
+            region.tag_redraw()
 
     def needs_redraw(self, now):
         if self.requested:
@@ -53,10 +64,17 @@ class _Session:
             self.requested = self.sample = now
             return True
         if self.split:
-            # The small header is a separate draw region. A slow image
-            # handoff should not slow its animation for the next seconds.
-            self.requested = now
-            self.sample = 0.
+            # Even an independent header can block the window at presentation.
+            # After a slow turn let input and ready tiles through once. Do not
+            # carry the WINDOW's long backoff into subsequent header frames.
+            if self.sample and now - self.sample > 2 * _INTERVAL:
+                self.sample = 0.
+                self.due = now + _INPUT_TURN
+                return False
+            if now < self.due:
+                return False
+            self.sample = self.requested = now
+            self.due = now + _INTERVAL  # another editor may wake the shared timer earlier
             return True
         if self.sample:
             turn = now - self.sample
@@ -265,12 +283,12 @@ def _draw_header():
     if (not viewer_background.is_viewer(context)
             or session.identity != (context.scene.session_uid, adaptive_preview._selection)
             or _top(context.area, region) != context.region):
-        region.tag_redraw()
+        session.refresh_caption(region, now)
         return
     stage = _stage(context, region)
     elapsed = now - session.started
     if not stage or session.caption != (stage, int(elapsed)):
-        region.tag_redraw()
+        session.refresh_caption(region, now)
     if stage:
         _paint(context, stage[0], elapsed, stage[1])
 
@@ -295,7 +313,11 @@ def _draw():
         if not bpy.app.timers.is_registered(_pulse):
             bpy.app.timers.register(_pulse, first_interval=_INTERVAL)
     elapsed = now - session.started
-    session.split = header is not None
+    if session.split != (header is not None):
+        session.split = header is not None
+        session.requested = session.sample = session.due = 0.
+        session.interval = _INTERVAL
+    session.caption_requested = 0.
     session.caption = stage, int(elapsed)
     _caption(context, stage[0], elapsed, stage[1])
     if not session.split:
@@ -308,6 +330,7 @@ def _pulse():
     if not _sessions:
         return None
     now = monotonic()
+    delay = _INTERVAL
     visible = set()
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
@@ -323,9 +346,13 @@ def _pulse():
                     if session.needs_redraw(now):
                         header = _top(area, region) if session.split else None
                         (header or region).tag_redraw()
+                    elif session.split and not session.requested:
+                        # Wake at the remaining deadline after native paints
+                        # or an input turn, rather than skipping a full frame.
+                        delay = min(delay, max(_INPUT_TURN, session.due - now))
     for key in _sessions.keys() - visible:
         del _sessions[key]
-    return _INTERVAL if _sessions else None
+    return delay if _sessions else None
 
 
 @persistent

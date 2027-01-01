@@ -318,7 +318,10 @@ def publish_native(job, scene, film):
     # Changing the Reader invalidates focus. Capture the latest framing,
     # then transfer only the region belonging to this exact native result.
     slots = ()
-    if pending.painted and not bpy.app.background and sys.platform == 'darwin':
+    # An unzoomed deferred scan has the same verified EXR and single
+    # Reader binding as a painted zoom. Don't synchronously open it just
+    # to replace it with the full Film result in this same timer tick.
+    if not bpy.app.background and sys.platform == 'darwin':
         slots = _reader_slots(photo, developer)
     if slots:
         # The worker consumed this exact EXR and returned a full-size
@@ -725,8 +728,12 @@ def _update(now, can_start):
     zoom = max(view.zoom for view in views)
     image_edge = max(catalog.preview_size(photo.image))
     native = source_edge(photo)
+    # A completed speculative decode can precede both the first Fit draw
+    # and the ordinary prepare_only tick. Join it only for this selection.
+    prepared = bool(_fresh and _fresh[0] == (scene.session_uid, photo.uid, photo.decode_key, 0))
     limit, automatic = _idle_canvas.choose(photo, views, native, target_limit(image_edge, native, zoom),
-                                          now, film_preview.busy(), film_preview.interacting())
+                                          now, film_preview.busy(), film_preview.interacting(),
+                                          decoded=prepared)
     if limit is None or limit == bound_limit(photo):
         if can_start and not _worker and not film_preview.busy():
             if _idle_canvas.space_blocked:

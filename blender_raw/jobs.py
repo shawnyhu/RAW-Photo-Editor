@@ -121,7 +121,7 @@ def _start(req, blender=False, *, stage_preview=False):
             args = [sys.executable, _worker, str(request_file)]
         with (folder / "worker.log").open("wb") as output:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if req['mode'] in {'export', 'import_thumbnails', 'thumb'}:
+            if req['mode'] in {'export', 'import_thumbnails', 'thumb'} or req.get('idle_original'):
                 flags |= getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
             process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
                                        creationflags=flags, env=_worker_env())

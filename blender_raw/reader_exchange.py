@@ -15,7 +15,7 @@ _MARKER = 'reader-uncompressed'
 
 def offer(req):
     """Host only. Restrict this to adaptive, original-size JPEG and AUTO RAW."""
-    if sys.platform != 'darwin' or req.get('mode') != 'preview':
+    if sys.platform not in {'darwin', 'win32'} or req.get('mode') != 'preview':
         return 0
     settings = req.get('settings', {})
     if (settings.get('preview') or 'preview_limit' in settings or 'preview_percent' in settings
@@ -32,7 +32,7 @@ def offer(req):
 
 def use_plain(path, width, height, budget):
     """Decoder only. Check real dimensions, free space and private staging."""
-    if sys.platform != 'darwin' or not 0 < budget <= _LIMIT:
+    if sys.platform not in {'darwin', 'win32'} or not 0 < budget <= _LIMIT:
         return False
     if __package__:
         from . import film_backend

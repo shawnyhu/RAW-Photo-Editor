@@ -933,7 +933,7 @@ def _interactive(key, scene, node, scratch, direct, token, draft, *, deferred=No
                      interactive=True, draft=draft, input_token=token,
                      timeout=_render_timeout(scene, draft, deferred.size if deferred else None),
                      owner_scene=scene.session_uid if scan else 0, scan=scan, deferred=deferred)
-    if (sys.platform == 'darwin' and direct and not draft and not deferred
+    if (sys.platform in {'darwin', 'win32'} and direct and not draft and not deferred
             and not scan and photo and not bpy.app.background):
         # The Film job is already published. An optional disk read must
         # never unwind its scratch folder or affect the current scan.
@@ -1105,7 +1105,7 @@ def _complete(job, active):
             signature = adaptive_preview.publish_native(job, scene, node)
             if not signature:
                 return
-            if job.deferred.painted and sys.platform == 'darwin':
+            if sys.platform == 'darwin':
                 photo = adaptive_preview._visible()
                 if photo and photo.scene == scene:
                     scan_reader = photo.image

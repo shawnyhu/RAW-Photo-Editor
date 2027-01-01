@@ -112,6 +112,32 @@ def check_gpu(pixels):
                 error = float(np.max(np.abs(actual - expected)))
                 print('GPU', gpu.platform.renderer_get(), 'scale', scale, 'max_error', error, flush=True)
                 assert error < .0003
+            if '--source' not in sys.argv:
+                # Compare the original two-layer blend with the culling
+                # decision at the opaque boundary and inside a feather.
+                from bl_ext.user_default.raw_photo_editor import film_session, viewport_tile as tiles
+                size = (2400, 1800)
+                foreground = pixels.copy()
+                foreground[..., 3] = 1.
+                assert film_session._display_pixels(foreground, dict(box=BOX, size=size), None)
+                texture = textures._texture(WIDTH, HEIGHT, foreground)
+                layers = (tiles._Tile(BOX, None, texture=reference), tiles._Tile(BOX, None, texture=texture))
+                scale = 1.875
+                for offset, count in ((48., 1), (18.125, 2)):
+                    args = (-offset*scale, -offset*scale), WIDTH*scale, HEIGHT*scale
+                    left, bottom = BOX[0] + offset, BOX[1] + offset
+                    visible = (left, bottom, left + width/scale, bottom + height/scale)
+                    selected = tiles._draw_tiles(layers, size, visible)
+                    assert len(selected) == count
+
+                    def draw(stack):
+                        for layer in stack:
+                            draw_texture_2d(layer.texture, *args, True)
+
+                    expected = render(lambda: draw(layers))
+                    actual = render(lambda: draw(selected))
+                    np.testing.assert_array_equal(actual, expected)
+                print('PASS GPU opaque pan culling and feather fallback match the complete stack')
     finally:
         gpu.state.blend_set(blend)
         gpu.state.depth_test_set(depth)

@@ -123,6 +123,49 @@ def pan_deadlines(folder):
     print('PASS coalesced continuous pan, latest location at deadline and normal idle cadence')
 
 
+def reverse_pan(folder):
+    size = (3600, 2400)
+    origin = ((.5, .5), (800., 600.))
+    box = queue.film_tile.visible_box(size, *origin)
+    cached = queue._Tile(box, folder / 'cached.npy', texture=object())
+    stale = queue._Tile(queue.film_tile.visible_box(size, (.58, .5), origin[1]), folder / 'late.npy')
+    x, y, r, t = stale.box
+    np.save(stale.path, np.ones((t-y, r-x, 4), dtype=np.float32))
+    detail = queue._Detail((), None, (), size, {}, {}, 1., preview_guard.detail_revision,
+                           pending=stale, tiles=[cached], demand=origin, due=2.)
+    visible = (1400., 900., 2200., 1500.)
+    with (patch.object(queue, '_detail', detail),
+          patch.object(queue.film_tile, 'plan', side_effect=AssertionError('replanned a cached pan'))):
+        queue.load()
+        assert not detail.pending and detail.tiles[-1] is cached and detail.demand == origin
+        assert queue._draw_tiles(detail.tiles, size, visible) == (cached,)
+        assert stale.texture is None and stale.pixels is not None
+        queue._pan(detail, 2.1)
+        assert not detail.demand and not detail.pending
+
+    # Preserve the exact blend order for an unfinished upload, fractional
+    # pans into any feather region and the opposite side of a photo edge.
+    tiles = detail.tiles
+    cached.texture = Mock(complete=False)
+    assert queue._draw_tiles(tiles, size, visible) is tiles
+    cached.texture = None
+    assert queue._draw_tiles(tiles, size, visible) is tiles
+    cached.texture = Mock(complete=True)
+    margin = queue.film_tile.FEATHER
+    x, y, r, t = box
+    inner = (x + margin, y + margin, r - margin, t - margin)
+    assert queue._draw_tiles(tiles, size, inner) == (cached,)
+    for i in range(4):
+        moved = list(inner)
+        moved[i] += -.125 if i < 2 else .125
+        assert queue._draw_tiles(tiles, size, moved) is tiles
+    cached.box = (0, 0, 600, 500)
+    assert queue._draw_tiles(tiles, size, (-18., -42., 500., 400.)) == (cached,)
+    assert queue._draw_tiles(tiles, size, (-18., -42., 590., 400.)) is tiles
+    assert detail.tiles == [stale, cached]
+    print('PASS reverse pan before debounce, opaque occlusion, unfinished mosaic and feather fallback')
+
+
 def large_pan(folder):
     # A single serial handoff costs one bounded region, not a second
     # concurrent full-resolution renderer. Try both a live and a closed slot.
@@ -486,6 +529,7 @@ with TemporaryDirectory() as root, patch.object(queue, '_redraw'):
     preparation(Path(root))
     staged_timeout(Path(root))
     pan_deadlines(Path(root))
+    reverse_pan(Path(root))
     large_pan(Path(root))
     acknowledge(Path(root))
     handoff(Path(root))

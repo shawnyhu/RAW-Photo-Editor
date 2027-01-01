@@ -99,6 +99,33 @@ def run(folder, mode):
         replace(jobs, '_start', Mock(side_effect=AssertionError('Unexpected renderer')))
         export = replace(jobs, 'export_running', Mock(return_value=False))
         free = replace(focus_memory, 'available', Mock(return_value=2 << 30))
+        if mode == 'follow':
+            replace(q, '_detail', detail)
+            replace(q, '_at_fit', None)
+            detail.first_paint = 11.
+            detail.geometry = (view.center, (view.width, view.height))
+            detail.tiles.append(q._Tile(box, folder / 'pilot.npy'))
+            job.scan.window = Mock(return_value=(10., 2.))
+            q._follow_scan(detail, 12.)
+            assert not detail.pending
+            job.scan.window.return_value = (.1, 2.)
+            for name, value in (('staged', (1,)), ('worker', object()), ('demand', detail.geometry),
+                                ('revision', -1), ('uploading', True), ('cold_due', 15.)):
+                with patch.object(detail, name, value):
+                    q._follow_scan(detail, 12.)
+                    assert not detail.pending, name
+            q._follow_scan(detail, 12.)
+            hint = json.loads((folder / 'region.json').read_bytes())
+            assert hint['levels'] == 'auto' and not hint['painted_large']
+            x, y, r, t = detail.pending.box
+            data = np.arange((t-y)*(r-x)*4, dtype='f').reshape(t-y, r-x, 4)
+            np.save(detail.pending.path, data)
+            q.load()
+            assert len(detail.tiles) == 1 and not detail.pending
+            np.testing.assert_array_equal(detail.tiles[0].pixels, data.ravel())
+            assert not detail.pilot
+            q.clear()
+            return
         if mode in ('early-fit', 'early-edit'):
             return fit_region(detail, job, mode == 'early-edit')
         assert not q._offer_region(detail, job, (0, 0, 2000, 1501))
@@ -192,7 +219,7 @@ def run(folder, mode):
         process.kill.assert_not_called()
 
 
-for test in ('early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
+for test in ('follow', 'early-fit', 'early-edit', 'early', 'late', 'spatial', 'lost', 'data', 'levels', 'scene', 'source',
              'focus', 'edit', 'export', 'cancel', 'fit', 'pending-export', 'pending-edit',
              'pending-focus', 'unreadable'):
     with TemporaryDirectory() as tmp:

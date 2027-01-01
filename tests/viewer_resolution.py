@@ -113,6 +113,17 @@ def policy():
           patch.object(resolution.catalog, 'request', return_value={'key': 'proxy'}) as req,
           patch.object(resolution.edited_preview, '_settled', token),
           patch.object(resolution.edited_preview, '_signature', return_value=token) as current):
+        def decoded(t):
+            return canvas.choose(photo, views, 6000, None, t, False, False, decoded=True)
+
+        assert decoded(0.) == (None, False)
+        assert decoded(.09) == (None, False)
+        assert decoded(.13) == (0, True)
+        canvas.reset()
+        assert decoded(0.) == (None, False)
+        with patch.object(resolution.catalog, 'request', return_value={'key': 'changed'}):
+            assert decoded(.13) == (None, False)
+        canvas.reset()
         assert choose(0.) == (None, False)
         assert choose(.4) == (None, False)
         assert choose(.6, interacting=True) == (None, False)

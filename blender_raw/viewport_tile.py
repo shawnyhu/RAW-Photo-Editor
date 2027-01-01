@@ -404,20 +404,25 @@ def _covers(box, target):
     return x <= l + margin and y <= b + margin and right >= r - margin and top >= t - margin
 
 
-def _lookup_pan(detail):
+def _lookup_pan(detail, *, cache_only=False):
     """Promote a covering tile or return the missing plan, without consuming demand."""
     center, span = detail.demand
     # The native renderer rebuilds on size changes. At the same zoom the
     # measured span can drift by fractions of a pixel between draw calls.
     if detail.span and all(abs(a - b) < 1 for a, b in zip(detail.span, span)):
         span = detail.span
-    plan = film_tile.plan(detail.recipe, detail.size, center, span)
-    if plan:
+    # A cache hit only needs the output box. Avoid rebuilding the padded
+    # Film recipe (including a deep copy) for an already rendered pan.
+    if detail.tiles:
+        box = film_tile.visible_box(detail.size, center, span)
+        if not box:
+            return None, span
         for index in range(len(detail.tiles) - 1, -1, -1):
-            if _covers(detail.tiles[index].box, plan['box']):
-                detail.tiles.append(detail.tiles.pop(index))
+            if _covers(detail.tiles[index].box, box):
+                if index != len(detail.tiles) - 1:
+                    detail.tiles.append(detail.tiles.pop(index))
                 return None, span
-    return plan, span
+    return (None if cache_only else film_tile.plan(detail.recipe, detail.size, center, span)), span
 
 
 def _pan(detail, now, *, warm_only=False):
@@ -851,16 +856,50 @@ def _offer_region(detail, job, box):
         return False
     name = 'region-' + uuid4().hex
     tile = _new_tile(detail, box, folder / (name + '.npy'), job.process)
-    if (tile.area > 3_000_000 or tile.area >= job.scan.area or job.scan.area > 24_000_000
+    # A painted large image already owns the sole scan. Allow only a
+    # bounded copy from that scan, never another renderer or a full read.
+    large = job.scan.area > 24_000_000
+    if (tile.area > 3_000_000 or tile.area >= job.scan.area
+            or (large and (job.scan.area > 33_000_000 or tile.area > 1_500_000
+                           or not detail.first_paint or not detail.prebind))
             or focus_memory.available() < (512 << 20) + tile.area * 64):
         return False
     # The provisional tile's levels can be derived from the small Fit.
     # Preserve 'auto' here so the worker uses the new full-frame scope.
     film_session.publish(folder / 'region.json',
-                         dict(name=name, size=detail.size, box=box, levels=detail.signature[1]))
+                         dict(name=name, size=detail.size, box=box, levels=detail.signature[1], painted_large=large))
     detail.region_folder = folder
     detail.pending = tile
     return True
+
+
+def _follow_scan(detail, now):
+    """Replace a provisional crop using the final scan before EXR publication."""
+    if (not detail.first_paint or not detail.tiles or not detail.geometry or detail.staged
+            or detail.pending or detail.demand or detail.region_folder or detail.uploading
+            or detail.worker or now < detail.cold_due or detail.invalidated()):
+        return
+    from . import film_preview
+    job = film_preview._job
+    if (not job or not job.scan or job.key != detail.key or job.signature != detail.signature[0]
+            or not job.interactive or job.switch_requested or film_preview._pending
+            or (detail.slot and detail.slot.is_dir())):
+        return
+    box = film_tile.visible_box(detail.size, *detail.geometry)
+    if not box:
+        return
+    if job.scan.area <= 24_000_000:
+        # A cold pan can still win earlier in a scan. Don't take its slot
+        # until a new renderer would take longer than completing this one.
+        x, y, r, t = box
+        remaining, budget = job.scan.window(now, (r-x)*(t-y))
+        if remaining > budget:
+            return
+    # poll() has just validated controls, source and Film identity. Keep
+    # those exact file identities for the post-bind check in finish_region.
+    files = detail.late_files or tuple(_file_id(Path(detail.inputs[k])) for k in ('source', 'previous'))
+    if _offer_region(detail, job, box):
+        detail.late_files = files
 
 
 def _update_region(detail, now):
@@ -1087,6 +1126,7 @@ def poll(scene, views):
                 _update_region(detail, time.monotonic())
             else:
                 _pan(detail, time.monotonic())
+                _follow_scan(detail, time.monotonic())
     except Exception as exc:
         clear()
         print('Photo detail expired:', exc)
@@ -1188,14 +1228,21 @@ def load():
         if pixels.shape != (top-y, right-x, 4) or pixels.dtype != np.float32:
             raise ValueError('Invalid preview texture')
         tile.pixels = pixels.ravel()
+        if detail.region_folder:
+            # Auto Levels on the first crop used Fit's full field of view.
+            # Drop every provisional texture together. Neither its endpoints
+            # nor its feather may blend back over the authoritative scan.
+            detail.tiles.clear()
+            detail.pilot = detail.expand = ()
         detail.tiles.append(tile)
         detail.pending = None
         detail.warm_pan = False
         excess = sum(t.area for t in detail.tiles) - _MAX_PIXELS
-        if detail.demand and (len(detail.tiles) > _MAX_TILES or excess > 0):
-            # A reverse pan may have exposed the oldest texture while this
-            # tile was in flight. Protect it before evicting off-screen work.
-            _lookup_pan(detail)
+        if detail.demand and len(detail.tiles) > 1:
+            # A reverse pan may have exposed a cached tile while this one
+            # was in flight. Restore draw priority before the next upload
+            # even if the cache has room and the pan timer is not due yet.
+            _lookup_pan(detail, cache_only=True)
         while len(detail.tiles) > _MAX_TILES or excess > 0:
             excess -= detail.tiles.pop(0).area
         _redraw(detail)
@@ -1210,6 +1257,24 @@ def draw_texture_2d(texture, position, width, height, **kwargs):
     else:
         kwargs.pop('focus', None)
         _draw_texture(texture, position, width, height, **kwargs)
+
+
+def _draw_tiles(tiles, size, visible):
+    """Skip hidden uploads and draws only behind a fully opaque foreground."""
+    tile = tiles[-1]
+    if len(tiles) > 1 and tile.texture is not None and getattr(tile.texture, 'complete', True):
+        # film_session._display_pixels rejects transparency and feathers
+        # only internal edges. Keep the whole ramp out of the sample area,
+        # including the interpolation footprint at fractional zoom. The
+        # looser _covers test for reusing a nearby pan would be unsafe here.
+        x, y, r, t = tile.box
+        left, bottom, right, top = visible
+        margin = film_tile.FEATHER
+        if ((not x or left >= x + margin) and (not y or bottom >= y + margin)
+                and (r == size[0] or right <= r - margin)
+                and (t == size[1] or top <= t - margin)):
+            return (tile,)
+    return tiles
 
 
 def _draw():
@@ -1262,12 +1327,14 @@ def _draw():
         gpu.state.blend_set('ALPHA')
         gpu.state.depth_test_set('NONE')
         detail.uploading = False
-        for index, tile in enumerate(detail.tiles):
+        visible = (-u/sx, -v/sy, (ctx.region.width-u)/sx, (ctx.region.height-v)/sy)
+        tiles = _draw_tiles(detail.tiles, detail.size, visible)
+        for index, tile in enumerate(tiles):
             x, y, x1, y1 = tile.box
             if tile.box == detail.pilot and any(
                     (other.parts and other.parts[0] == tile.box)
                     or (_covers(other.box, tile.box) and other.texture is not None
-                        and getattr(other.texture, 'complete', True)) for other in detail.tiles[index+1:]):
+                        and getattr(other.texture, 'complete', True)) for other in tiles[index+1:]):
                 continue  # Never double-blend the two feather margins.
             if (u + x1*sx <= 0 or v + y1*sy <= 0 or
                     u + x*sx >= ctx.region.width or v + y*sy >= ctx.region.height):
