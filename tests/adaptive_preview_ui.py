@@ -454,6 +454,20 @@ def frame_digests(photo, viewer, *, size=None, event='PERF_FRAME'):
                 assert matches(photo, center), center
         print(event, label, sha256(pixels).hexdigest(), flush=True)
         del pixels
+    if large_guard and event == 'PERF_PASSIVE_FRAME':
+        # Do not perturb the latency measurements. After both full-frame
+        # checks, exercise a real pixel consumer of the shared Reader ID.
+        original = photo.image
+        reader, developer = [native_effects.effect_node(photo.scene.compositor_effects[i]) for i in (0, 1)]
+        assert reader.node_tree.nodes['Decoded Image'].image == original
+        assert developer.node_tree.nodes['As Shot RAW'].image == original
+        assert developer.node_tree.nodes['Developed RAW'].image == original
+        assert catalog.ensure_cache_pixels(original) and tuple(original.size) == size
+        pixels = np.empty(size[0] * size[1] * 4, np.float32)
+        original.pixels.foreach_get(pixels)
+        assert np.isfinite(pixels).all() and np.ptp(pixels[::4]) > .001
+        print('PERF_LARGE_ORIGINAL', sha256(pixels).hexdigest(), flush=True)
+        del pixels
     if trace_gaps:
         trace_spans.append((begin, monotonic(), 'probe_digest'))
 
@@ -1475,6 +1489,15 @@ def report_large_handoff(start, first_tile, binds, scans, viewer):
     active = max(first, bisect_left(beats, submitted)) if submitted is not None else last
     samples = trace_states[first:last]
     during_scan = trace_states[active:last]
+    if large_pan and ready is not None:
+        # Compare publication time with the first opportunity to run a
+        # timer and the next viewport paint, including native Blender work.
+        def delay(stamps):
+            i = bisect_left(stamps, ready)
+            return (stamps[i] - ready) * 1000. if i < len(stamps) else -1.
+
+        print('PERF_LARGE_RESUME', f'timer_ms={delay(beats):.3f}',
+              f'paint_ms={delay(scan.get("paints", ())):.3f}', flush=True)
     print('PERF_LARGE_HANDOFF', f'binds={len(binds)}', f'submits={len(scans)}',
           f'deferred={scan.get("deferred", -1)}', f'tile_s={elapsed(tile)}',
           f'reader_bind_s={elapsed(binding)}', f'reader_bound_s={elapsed(bound)}',
@@ -1911,6 +1934,13 @@ def check_automatic(window, area, region, red, blue, select):
             if large_roundtrip:
                 trip = yield from toggle_during_large_scan(window, area, region, red, start, first_tile, large_scans)
             if large_pan:
+                def track_area_paint():
+                    if (large_scans and bpy.context.window == window and bpy.context.area == area
+                            and bpy.context.region == region and bpy.context.scene == red.scene):
+                        large_scans[-1].setdefault('paints', []).append(monotonic())
+
+                handle = bpy.types.SpaceImageEditor.draw_handler_add(track_area_paint, (), 'WINDOW', 'POST_PIXEL')
+                patches.callback(bpy.types.SpaceImageEditor.draw_handler_remove, handle, 'WINDOW')
                 yield from pan_during_large_scan(window, area, region, red, start, first_tile, large_scans)
             after = yield from wait_frame(area, region, red, 'large actual pixels', start, full=True, look=look)
             if early_control or during_read:
@@ -2066,7 +2096,11 @@ def check(folder):
         assert max(reader_size(red.image)) < WIDTH
         print('PASS diagnostic Fit held until explicit zoom', flush=True)
     else:
-        initial = yield from wait_frame(area, region, red, 'first fit', select(red))
+        # A fitted native frame can supersede the proxy inside the
+        # stability interval. The history test needs a verified Fit at
+        # either resolution before it starts the first zoom.
+        initial = yield from wait_frame(area, region, red, 'first fit', select(red),
+                                        allow_native_fit=pinned_paint)
     check_fit(initial, region)
     if raw_dng:
         check_raw(red, 'fit')
