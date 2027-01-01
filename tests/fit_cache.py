@@ -142,6 +142,7 @@ def check_gallery_handoff():
         stamp.return_value = (token[2],)
         edited._finished = token
         assert edited._commit() is None and not cache._fits[11].native_keys
+        assert cache._fits[11].thumbnail == 'fit.png'
         read.assert_not_called()
 
         def fallback():
@@ -171,6 +172,118 @@ def check_gallery_handoff():
         assert edited._commit() is None
         read.assert_not_called()
     print('PASS delayed Film handoff, saved gallery reuse, stale and pinned fallback, hard cutoff')
+
+
+def check_revisit_handoff():
+    """Only the completed frame for this draw can skip the thumbnail read."""
+    class Photo(dict):
+        uid = 'red'
+        decode_key = 'native'
+        status = 'Ready'
+        error = ''
+
+    photo = Photo(edited_thumbnail_path='fit.png', edited_thumbnail_bytes=b'gallery')
+    scene = Mock(session_uid=11, compositor_effects=[None]*6)
+    scene.get.return_value = photo.uid
+    scene.as_pointer.return_value = 7
+    scene.render.resolution_x, scene.render.resolution_y = 3600, 2400
+    view = Obj(key=(11, 1, 20, 10, 12, 13), size=(3600, 2400))
+    viewer = Obj(size=view.size, type='COMPOSITING', has_data=True, session_uid=13)
+    area = Obj(spaces=Obj(active=Obj(image=viewer)))
+    window = Obj(scene=scene, screen=Obj(session_uid=20), as_pointer=lambda: 1,
+                 workspace={'blender_raw_workspace': True})
+    manager = Obj(windows=[window], blender_raw_keep_focus=False)
+    api = Obj(context=Obj(window_manager=manager), data=Obj(scenes=[scene], images=[viewer]),
+              app=Obj(background=False, is_job_running=Mock(return_value=False), timers=Mock()))
+    token = (7, photo.uid, (1, 2, *view.size), photo.decode_key)
+    stamp = (token[2], photo.uid, 2, photo.decode_key, 'source')
+    crop = cache._Crop(view, stamp, (0, 0), np.ones((1, 1, 4)), thumbnail='fit.png')
+    requests = {}
+    with (patch.object(edited, 'bpy', api), patch.object(cache, 'bpy', api),
+          patch.object(edited, '_fit_requests', requests), patch.object(edited, '_returned', None),
+          patch.object(edited, '_finished', None), patch.object(edited, '_settled', None),
+          patch.object(edited, '_signature', return_value=token),
+          patch.object(edited.catalog, 'lookup_photo', return_value=photo),
+          patch.object(cache, '_overlay', None), patch.object(cache, '_fits', {11: crop}),
+          patch.object(cache.preview_view, '_viewers', return_value=[(window, area, None)]),
+          patch.object(cache.preview_view, '_snapshot', return_value=view) as snapshot,
+          patch.object(cache.preview_guard, 'focus_revision', 31),
+          patch.object(cache, '_display', return_value=True),
+          patch.object(cache.focus_stamp, 'stamp', return_value=stamp) as validate,
+          patch.object(adaptive, 'bound_limit', return_value=0),
+          patch.object(addon.jobs, 'export_running', return_value=False),
+          patch.object(edited.compositor, 'check_viewer_pixels') as check,
+          patch.object(edited, '_read_small', return_value=((1, 1), np.zeros(4))) as read):
+        def complete(**kwargs):
+            request = edited._FitRequest(20, 11, photo.uid, cached_fit=True, **kwargs)
+            requests[1] = request
+            edited._post(scene)
+            requests.clear()  # Fit timer consumes this request before the thumbnail timer.
+            return request
+
+        def commit(expected_reads, *, ticket=None):
+            if ticket is not None:
+                edited._finished = token
+                edited._returned = ticket
+            edited._commit()
+            assert edited._returned is None and edited._finished is None
+            assert read.call_count == expected_reads
+            if expected_reads:
+                check.assert_called_once_with(scene, viewer, empty=True)
+            read.reset_mock()
+            check.reset_mock()
+
+        painted = (crop, 31)
+        complete(painted=painted)
+        assert edited._returned[0] is token and edited._returned[1] is painted
+        commit(0)
+        assert edited._settled is token
+        validate.assert_called_once()
+        complete()  # A successful offer without a draw still has to read.
+        commit(1)
+        complete(painted=painted, verify_pixels=True)
+        commit(1)
+        complete(painted=painted, decode_key=photo.decode_key)
+        commit(1)
+        complete(painted=painted, interrupted=True)
+        assert edited._returned is None and edited._finished is None
+        request = complete(painted=painted)
+        requests[1] = request
+        edited._cancel()
+        assert request.verify_pixels and edited._returned is None
+        requests.clear()
+
+        # An identical graph can be reached again by A -> B -> A.
+        same_value = tuple(list(token))
+        assert same_value == token and same_value is not token
+        commit(1, ticket=(same_value, painted))
+        commit(1, ticket=(token, (crop, 30)))
+        ticket = (token, painted)
+        with patch.dict(cache._fits, {11: cache._Crop(view, stamp, (0, 0), crop.pixels, thumbnail='fit.png')}):
+            commit(1, ticket=ticket)
+        with patch.object(manager, 'blender_raw_keep_focus', True):
+            commit(1, ticket=ticket)
+        with patch.object(addon.jobs, 'export_running', return_value=True):
+            commit(1, ticket=ticket)
+        with patch.object(cache, '_overlay', object()):
+            commit(1, ticket=ticket)
+        with patch.dict(requests, {1: request}):
+            commit(1, ticket=ticket)
+        with patch.dict(photo, edited_thumbnail_path='different.png'):
+            commit(1, ticket=ticket)
+        del photo['edited_thumbnail_bytes']
+        commit(1, ticket=ticket)
+        photo['edited_thumbnail_bytes'] = b'gallery'
+        with patch.object(snapshot, 'return_value', Obj(key=(*view.key[:-1], 14), size=view.size)):
+            commit(1, ticket=ticket)
+        with patch.object(validate, 'return_value', (*stamp[:-1], 'changed')):
+            commit(1, ticket=ticket)
+        api.app.is_job_running.side_effect = lambda name: name == 'COMPOSITE'
+        commit(0, ticket=ticket)
+        api.app.is_job_running.side_effect = None
+        edited._finished = token
+        commit(1)  # Even the busy path must consume the authorization.
+    print('PASS one-use Fit thumbnail, stale draws, cancellation, busy compositor and empty-frame checks')
 
 
 def check_return():
@@ -243,6 +356,16 @@ def check_return():
                 refresh.assert_called_once_with(scene, requests[1])
         state = offer()
         assert state and state.fit and requests[1].cached_fit
+        area.as_pointer.return_value = view.key[3]
+        with patch.object(cache, 'gpu', Mock()), patch.object(cache, 'draw_texture_2d') as draw:
+            assert requests[1].painted is None
+            cache._draw()
+            draw.assert_called_once()
+            assert requests[1].painted[0] is state.crop and requests[1].painted[1] == 40
+            offer()
+            requests[1].verify_pixels = True
+            cache._draw()
+            assert draw.call_count == 2 and requests[1].painted is None
         view_all.assert_not_called()
         context.space_data.zoom_percentage = 200.
         with patch.object(cache.preview_guard, 'busy', return_value=True) as busy:
@@ -295,4 +418,5 @@ def check_return():
 check_pixels()
 check_refinement()
 check_gallery_handoff()
+check_revisit_handoff()
 check_return()

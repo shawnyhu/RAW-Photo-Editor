@@ -1044,7 +1044,7 @@ def navigate_during_film(window, area, region, red, blue, look, patches):
         print('PERF_RETURN_PAINT', look.get('cache_draw', 'none'), flush=True)
         # These can overlap. Keep all calls, including the short ones that
         # cannot appear in the list of long heartbeat intervals.
-        for path in ('open_photo', '_set_dimensions'):
+        for path in ('open_photo', '_set_dimensions', '_read_small', 'reuse_thumbnail'):
             calls = [b-a for a, b, name in trace_spans if a >= switched and name == path]
             print('PERF_RETURN_COST', path, len(calls), f'{sum(calls)*1000:.3f}', flush=True)
     if zoom_in_flight:
@@ -1887,6 +1887,15 @@ def trace_preview(patches):
 
     def paint():
         trace_draws.append(monotonic())
+    if hasattr(focus_cache, 'reuse_thumbnail'):
+        reuse = focus_cache.reuse_thumbnail
+
+        def record_reuse(*a, **kw):
+            allowed = reuse(*a, **kw)
+            print('PERF_GALLERY_REUSE', allowed, flush=True)
+            return allowed
+
+        patches.enter_context(patch.object(focus_cache, 'reuse_thumbnail', trace_call('reuse_thumbnail', record_reuse)))
     draw = bpy.types.SpaceImageEditor.draw_handler_add(paint, (), 'WINDOW', 'POST_PIXEL')
     patches.callback(bpy.types.SpaceImageEditor.draw_handler_remove, draw, 'WINDOW')
 

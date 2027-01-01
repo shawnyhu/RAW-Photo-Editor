@@ -253,9 +253,9 @@ def _remember_fit(scene, photo, stack, source, viewer):
 
 
 def remember_thumbnail(scene, stack, path):
-    """Mark only an actually saved gallery thumbnail from this proxy."""
+    """Record a successfully saved thumbnail for this specific completed frame."""
     item = _fits.get(scene.session_uid)
-    if item and item.native_keys and item.stamp[0] == stack:
+    if item and item.stamp[0] == stack:
         item.thumbnail = str(path)
 
 
@@ -293,11 +293,37 @@ def confirm_fit(scene, photo, stack, viewer):
             return
         # Future visits require the full stamp, including the original-size
         # scan, decode key and file identities, just like an ordinary Fit.
-        _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), item.pixels)
+        _fits[scene.session_uid] = _Crop(view, stamp, (0, 0), item.pixels,
+                                          thumbnail=item.thumbnail if saved else '')
         return saved
     except (AttributeError, IndexError, KeyError, MemoryError, OSError, ReferenceError, RuntimeError,
             TypeError, ValueError):
         return
+
+
+def reuse_thumbnail(scene, photo, token, viewer, painted):
+    """Skip only the gallery readback after an uninterrupted, unchanged Fit."""
+    from . import adaptive_preview, edited_preview, jobs
+    item, revision = painted
+    try:
+        manager = bpy.context.window_manager
+        if (revision != preview_guard.focus_revision or _fits.get(scene.session_uid) is not item
+                or item.native_keys or not item.thumbnail or not photo
+                or photo.get('edited_thumbnail_path') != item.thumbnail or 'edited_thumbnail_bytes' not in photo
+                or _overlay or edited_preview.fitting(scene) or manager.blender_raw_keep_focus
+                or len(manager.windows) != 1 or adaptive_preview.bound_limit(photo)
+                or bpy.app.is_job_running('RENDER') or jobs.export_running()):
+            return False
+        (window, area, region), = preview_view._viewers(scene)
+        if area.spaces.active.image != viewer or not _display(scene, area.spaces.active):
+            return False
+        view = preview_view._snapshot(window, area, region)
+        return (view.key == item.view.key and view.size == item.view.size == tuple(viewer.size)
+                and view.size == (scene.render.resolution_x, scene.render.resolution_y)
+                and item.stamp == focus_stamp.stamp(scene, photo, stack=token[2]))
+    except (AttributeError, IndexError, KeyError, MemoryError, OSError, ReferenceError, RuntimeError,
+            TypeError, ValueError):
+        return False
 
 
 def remember(scene, photo, stack, source, viewer):
@@ -588,6 +614,8 @@ def _draw():
                 _, _, right, top = viewer_background.image_bounds(bpy.context.region)
                 w, h = right-pos[0], top-pos[1]
             draw_texture_2d(state.texture, pos, w, h, is_scene_linear_with_rec709_srgb_target=True)
+            if state.fit and not state.request.verify_pixels:
+                state.request.painted = state.crop, state.revision
         finally:
             gpu.state.depth_test_set(depth)
             gpu.state.blend_set(blend)

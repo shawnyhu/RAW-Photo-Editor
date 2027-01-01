@@ -17,6 +17,7 @@ from . import catalog, compositor, focus_cache, jobs, preview_view
 
 _finished = None
 _settled = None
+_returned = None
 _fit_requests = {}
 _deferred = {}
 
@@ -32,6 +33,9 @@ class _FitRequest:
     interrupted: bool = False
     refresh_large: bool = False
     cached_fit: bool = False
+    # Unlike interrupted, this stays set after the recovery composite.
+    verify_pixels: bool = False
+    painted: tuple | None = None
 
     def matches(self, window):
         return (window and window.screen.session_uid == self.screen_id
@@ -39,7 +43,7 @@ class _FitRequest:
                 and window.scene.get(compositor.PHOTO_TAG) == self.uid)
 
 
-def fit_on_switch(context, scene, uid, deferred=()):
+def fit_on_switch(context, scene, uid, deferred=(), *, verify_pixels=False):
     if bpy.app.background:
         return
     _cancel()
@@ -56,7 +60,8 @@ def fit_on_switch(context, scene, uid, deferred=()):
             key = window.as_pointer()
             previous = _fit_requests.get(key)
             _fit_requests[key] = _FitRequest(window.screen.session_uid, scene.session_uid, uid,
-                                             interrupted=bool(previous))
+                                             interrupted=bool(previous),
+                                             verify_pixels=bool(previous or deferred or verify_pixels))
     _schedule_fit()
 
 
@@ -181,6 +186,7 @@ def _fit_views():
             if jobs.developing(uid) or bpy.app.is_job_running('RENDER'):
                 retry = True
                 continue
+            request.verify_pixels = True
             request.interrupted = False
             if scene.compositor_effects.active and not preview_view.debug_viewer(scene):
                 request.fallback = time.monotonic() + 2.
@@ -208,6 +214,7 @@ def _fit_views():
                 retry = True
                 continue
             if not request.fallback:
+                request.verify_pixels = True
                 # A new switch can cancel the previous job and swallow the
                 # next Viewer update. Ask once after the Reader settles.
                 # Only a matching composite_post may restore the pin.
@@ -254,17 +261,19 @@ def _signature(scene):
 
 @persistent
 def _cancel(*_):
-    global _finished, _settled
-    _finished = _settled = None
+    global _finished, _settled, _returned
+    _finished = _settled = _returned = None
+    for request in tuple(_fit_requests.values()):
+        request.verify_pixels = True
 
 
 @persistent
 def _post(scene, *_):
-    global _finished, _settled
+    global _finished, _settled, _returned
     # Blender 5.3 can run composite_pre on the compositor thread. Traversing
     # the stack there invokes Python property callbacks concurrently with the
     # UI. Observe only completed frames and revalidate on the main timer.
-    _finished = _settled = None
+    _finished = _settled = _returned = None
     if bpy.app.background:
         return
     uid = scene.get(compositor.PHOTO_TAG)
@@ -299,6 +308,9 @@ def _post(scene, *_):
             if request.scene_id == scene.session_uid and request.uid == uid:
                 matched = True
                 if token:
+                    if (len(_fit_requests) == 1 and request.cached_fit and request.painted
+                            and not request.verify_pixels and not request.interrupted and not request.decode_key):
+                        _returned = token, request.painted
                     request.decode_key = token[-1]
                     if not request.fallback:
                         request.fallback = time.monotonic() + .75
@@ -332,7 +344,8 @@ def _read_small(viewer, width, height, scene, photo, stack):
 
 
 def _commit():
-    global _finished, _settled
+    global _finished, _settled, _returned
+    returned, _returned = _returned, None
     token, _finished = _finished, None
     if not token or bpy.app.is_job_running("COMPOSITE"):
         return
@@ -353,6 +366,11 @@ def _commit():
     if width * height > focus_cache._THUMBNAIL_PIXELS:
         # A full frame can complete before the Viewer restores zoom/pan.
         # Only the idle scheduler may read it, after a matching redraw.
+        return
+    # Trust only the exact completion that followed the validated Fit draw.
+    # A repeat composite with an equal signature must make its own decision.
+    if (returned and returned[0] is token and width * height > focus_cache._FIT_REUSE_PIXELS
+            and focus_cache.reuse_thumbnail(scene, photo, token, viewer, returned[1])):
         return
     size, pixels = _read_small(viewer, width, height, scene, photo, token[2])
     # An empty Viewer can complete during a photo switch. Keep the last visible

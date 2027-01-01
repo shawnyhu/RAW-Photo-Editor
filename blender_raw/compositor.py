@@ -1198,6 +1198,8 @@ def open_photo(context, photo, *, await_reader=False):
     if window:
         from . import gallery, edited_preview
         switched = window.scene != scene
+        # Capture an outstanding *old* composite before assigning the new scene.
+        verify_pixels = switched and not bpy.app.background and preview_guard.busy()
         # A visible Viewer starts a Blender compositor job immediately, even
         # with an empty Reader. Its custom-node polls can overlap construction
         # of the remaining stack on Blender versions predating 9d682848.
@@ -1237,7 +1239,7 @@ def open_photo(context, photo, *, await_reader=False):
             active = scene.compositor_effects.active
             if active and not deferred:
                 scene.compositor_effects.active = active
-            edited_preview.fit_on_switch(context, scene, photo.uid, deferred)
+            edited_preview.fit_on_switch(context, scene, photo.uid, deferred, verify_pixels=verify_pixels)
             _viewer_retries[scene.session_uid] = (photo.uid, 0)
             if not bpy.app.background:
                 _schedule_viewer_check(scene.session_uid, photo.uid)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.18 — 2027-01-01
+
+- Returning to a completed photo at Fit can keep its gallery thumbnail. This avoids copying a full-resolution frame back to the CPU when the same edit was already shown. Interrupted switches and changed edits keep the usual checks.
+
 ## 1.5.1-beta.17 — 2027-01-01
 
 - Switching back to a photo can reuse more of its decoded image data. Removed previews and scans that no longer fit in memory no longer take up slots in the recent image cache. Memory limits and rendered pixels are unchanged.
