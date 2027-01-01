@@ -85,21 +85,22 @@ def reuse_dir_scratch(body):
     # Only the protected synchronous path has completed the previous GPU
     # command at these boundaries. These objects were made by gpuScratch*
     # and are discarded by releaseTransientResources at the end of the call.
+    # Protected previews can retire the same buffers as protected portraits.
     # Never discard source, destination, borrowed textures or base density
     # still needed by grain amount/saturation controls.
     produce = sequence[2] + '\n        ' + sequence[3]
-    change(produce, '''if (portrait && reuseDir && useSplitPassTiming && !encodeFailed && dirTailMpsPath) {
+    change(produce, '''if ((portrait || photo_film::fullPreview) && reuseDir && useSplitPassTiming && !encodeFailed && dirTailMpsPath) {
           [dirTailSourceTexture setPurgeableState:MTLPurgeableStateEmpty];
           [dirTailBlurTexture setPurgeableState:MTLPurgeableStateEmpty];
         }
         ''' + produce + '''
-        if (portrait && reuseDir && useSplitPassTiming && !encodeFailed && !grainControlsPath)
+        if ((portrait || photo_film::fullPreview) && reuseDir && useSplitPassTiming && !encodeFailed && !grainControlsPath)
           [dirDensityBufferA setPurgeableState:MTLPurgeableStateEmpty];''')
     change('dispatch3D(impl_->grainLayerBlurYPipeline);', '''dispatch3D(impl_->grainLayerBlurYPipeline);
-        if (portrait && reuseDir && useSplitPassTiming && !encodeFailed)
+        if ((portrait || photo_film::fullPreview) && reuseDir && useSplitPassTiming && !encodeFailed)
           [grainLayerBufferB setPurgeableState:MTLPurgeableStateEmpty];''')
     change(sequence[6], sequence[6] + '''
-      if (portrait && reuseDir && useSplitPassTiming && !encodeFailed)
+      if ((portrait || photo_film::fullPreview) && reuseDir && useSplitPassTiming && !encodeFailed)
         [grainLayerBufferA setPurgeableState:MTLPurgeableStateEmpty];''')
     return body
 
