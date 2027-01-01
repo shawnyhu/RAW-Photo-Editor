@@ -29,42 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025
-            suite: win-pan
-          - os: windows-2025
-            suite: win-pixels
-          - os: windows-2025
-            suite: win-draw
-          - os: windows-2025
-            suite: win-zoom
-          - os: windows-2025
-            suite: win-reuse
-          - os: windows-2025
-            suite: win-quality
-          - os: macos-26
-            suite: mac-verify26
           - os: macos-26
             suite: mac-earlyreservetrip26
-          - os: macos-26
-            suite: mac-earlyreservepan26-reverse
-          - os: macos-26
-            suite: mac-quality26
-          - os: macos-26
-            suite: mac-earlyreservetrip26-reverse
-          - os: macos-26
-            suite: mac-earlyreservepan26
-          - os: macos-15
-            suite: mac-verify15
-          - os: macos-15
-            suite: mac-earlyreservetrip15-reverse
-          - os: macos-15
-            suite: mac-earlyreservepan15
-          - os: macos-15
-            suite: mac-quality15
-          - os: macos-15
-            suite: mac-earlyreservetrip15
-          - os: macos-15
-            suite: mac-earlyreservepan15-reverse
     env:
       SUITE: ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}

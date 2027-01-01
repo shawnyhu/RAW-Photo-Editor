@@ -1443,6 +1443,13 @@ def toggle_during_large_scan(window, area, region, photo, start, tiles, scans):
         yield
     check_fit(view(region), region)
     assert photo.scene == window.scene and not job.done.exists()
+    # Separate coverage run. Wait for the viewport poll to acknowledge
+    # Fit before returning, without modifying the installed extension.
+    while not original.unconfirmed:
+        assert viewport_tile._detail is original and not job.done.exists()
+        assert monotonic() - away < 3.5
+        yield
+    check_fit(view(region), region)
     held = viewport_tile._detail is original and original.unconfirmed
     returned = monotonic()
     toggle()
