@@ -76,6 +76,70 @@ def scheduler():
     print('PASS direct scan cancellation, submitted fallback, timeout, published result and A-B-A')
 
 
+def deferred_scheduler():
+    """Only a valid result for the current selection may replace the fitted frame."""
+    from bl_ext.user_default.raw_photo_editor import adaptive_preview as adaptive
+    key, fit = (3, 'film'), ('fit', True)
+    for mode in ('gesture', 'export', 'roundtrip', 'edit', 'bad_size', 'invalid_file', 'crash'):
+        process = Mock()
+        process.poll.return_value = None
+        process.returncode = None
+        pending = Obj(size=(3600, 2400), deselected=lambda: mode == 'roundtrip',
+                      invalidated=lambda: mode in ('roundtrip', 'edit'))
+        worker = Obj(process=process, last=1., rendered=True)
+        scene, node = Obj(session_uid=1), Obj(status='Ready')
+        active = {key: (scene, node, ())}
+        with (TemporaryDirectory() as folder,
+              patch.multiple(preview, _session=worker, _seen={key: fit}, _pending={}),
+              patch.object(preview.jobs, 'export_running', return_value=mode == 'export'),
+              patch.object(adaptive, '_modal', return_value=mode == 'gesture') as gesture,
+              patch.object(adaptive, 'publish_native', return_value=None) as publish,
+              patch.object(preview, '_verified_result') as verify,
+              patch.object(preview, '_finish') as finish):
+            scratch = Obj(name=folder, cleanup=Mock())
+            job = preview.PreviewJob(key, process, None, scratch, fit, interactive=True,
+                                     owner_scene=1, deferred=pending)
+            if mode == 'edit':
+                preview._seen[key] = ('new', True)
+                preview._pending[key] = 4.
+                assert preview._poll_job(job, active, 2.) is job
+                assert not session.claim_native(Path(folder))
+            if mode == 'export':
+                assert preview._poll_job(job, active, 2.) is job
+                process.kill.assert_called_once()
+                process.poll.return_value = 1
+            elif mode == 'crash':
+                process.poll.return_value = 1
+                with patch.object(preview.jobs, '_worker_error', return_value='failed'):
+                    assert preview._poll_job(job, active, 3.) is None
+                assert not preview._pending and node.status == 'Ready'
+                scratch.cleanup.assert_called_once()
+                continue
+            else:
+                session.publish(job.done, dict(size=(1, 1) if mode == 'bad_size' else pending.size))
+            if mode == 'gesture':
+                assert preview._poll_job(job, active, 2.) is job
+                scratch.cleanup.assert_not_called()
+                publish.assert_not_called()
+                gesture.return_value = False
+            if mode == 'invalid_file':
+                verify.side_effect = ValueError('result replaced')
+            assert preview._poll_job(job, active, 3.) is None
+            scratch.cleanup.assert_called_once()
+            if mode != 'export':
+                process.kill.assert_not_called()
+            if mode == 'gesture':
+                publish.assert_called_once_with(job, scene, node)
+            else:
+                publish.assert_not_called()
+            if mode == 'invalid_file':
+                verify.assert_called_once_with(job)
+            finish.assert_not_called()
+            assert node.status == 'Ready'
+            assert preview._pending == ({key: 4.} if mode == 'edit' else {})
+    print('PASS deferred Fit gesture, export, roundtrip, edit, size, file and worker failure')
+
+
 def output_scheduler():
     """The device can return just before the key event or just before the kill."""
     old, new = Obj(session_uid=1), Obj(session_uid=2)
@@ -248,6 +312,7 @@ def real_worker(folder, image):
 
 
 scheduler()
+deferred_scheduler()
 output_scheduler()
 with TemporaryDirectory() as tmp:
     root = Path(tmp)

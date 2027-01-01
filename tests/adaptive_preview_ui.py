@@ -15,8 +15,8 @@ Add --trace-pan to --pan-grain to diagnose worker scheduling separately from tim
 Add --raw-dng to --pan-grain to import a 3600×2400 Bayer DNG and exercise
 LibRaw at both resolutions. This also works with --trace-pan or --charts.
 Use --detail --early-zoom to zoom as soon as Fit is navigable during a Film scan.
-Use --reader-zoom for 1:1 at the first timer after full Reader binding,
-even if Film has already finished or Blender is busy. --reader-switch
+Use --reader-zoom for 1:1 at the first timer after native refinement starts
+(deferred full scan or full Reader binding). --reader-switch
 zooms at that same instant, then switches on the next tick. --serial-reader
 keeps a deliberate post-composite race window for the separate region
 and learned-budget regressions. Do not use it to time first previews.
@@ -36,6 +36,8 @@ Use --learn-scan to run the same zoom after settling a different photo. It
 checks the new decision against the first worker's actual service time.
 Add --trace-gaps to --learn-scan, --reader-zoom or --six-stages to record
 timer intervals, viewport operations, test pixel reads and full-frame checks.
+With --six-stages or --learn-scan, add --trace-passive to delay pixel checks
+until after the timer stops. This measures readiness, not visible pixels.
 Use --auto-full to wait at Fit for native pixels and navigate with Down and Up.
 Use --auto-look instead to time the first composited six-effect Fit and the
 native result separately, including another warm Down/Up pair.
@@ -97,7 +99,7 @@ if serial_reader:
 trace_passive = '--trace-passive' in args
 if trace_passive:
     args.remove('--trace-passive')
-    assert sorted(args[1:]) == ['--learn-scan', '--trace-gaps']
+    assert sorted(args[1:]) in (['--learn-scan', '--trace-gaps'], ['--six-stages', '--trace-gaps'])
 trace_gaps = '--trace-gaps' in args
 if trace_gaps:
     args.remove('--trace-gaps')
@@ -1528,6 +1530,13 @@ def check_automatic(window, area, region, red, blue, select):
             yield from settled_fit(red, start, 'first automatic', initial)
         assert launches == [native[red.uid]], launches
         if six_stages:
+            if trace_passive:
+                global returned_frame
+                assert current_token(red) and ready(red, (WIDTH, HEIGHT))
+                assert space.image.type == 'COMPOSITING' and tuple(space.image.size) == (WIDTH, HEIGHT)
+                returned_frame = red, space.image
+                print('PASS six-card Fit to native readiness without pixel readback', flush=True)
+                return
             if not omit_film and hasattr(film_preview, 'film_scope'):
                 compare_film_scope(red.scene)
             if reuse_export:
@@ -1975,7 +1984,8 @@ def trace_preview(patches):
             (film_preview, ('_poll_job', '_bind_result')),
             (levels_node, ('capture',)),
             (jobs, ('open_preview', '_apply_reader')),
-            (adaptive_preview, ('tick',))):
+            (adaptive_preview, ('tick',)),
+            (adaptive_preview.preview_view, ('capture_views', 'restore_views'))):
         for name in names:
             patches.enter_context(patch.object(owner, name, trace_call(name, getattr(owner, name))))
 
@@ -2064,7 +2074,7 @@ def tick():
                 print('HEARTBEAT', args[1:], len(gaps), f'p95_ms={np.percentile(gaps, 95):.1f}',
                       f'max_ms={max(gaps):.1f}', f'over_500ms={sum(gaps > 500)}', flush=True)
         if passed and trace_passive:
-            assert not any(kind == 'probe_read' for _, _, kind in trace_spans)
+            assert not any(kind in {'probe_read', 'probe_digest'} for _, _, kind in trace_spans)
             frame_digests(*returned_frame, event='PERF_PASSIVE_FRAME')
         film_preview._stop()
         jobs.stop_previews()
