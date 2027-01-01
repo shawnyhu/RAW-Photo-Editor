@@ -2518,7 +2518,65 @@ def trace_call(name, callback):
     return wrapped
 
 
+def trace_overlay(patches, region, photo):
+    """Measure real draw intervals independently of the overlay's requested cadence."""
+    from unittest.mock import patch
+    from bl_ext.user_default import raw_photo_editor as editor
+    import json
+    hud = getattr(editor, 'preview_progress', None)
+    if not hud:
+        return
+    paint = hud._paint
+    history = []
+    stages = []
+    renders = []
+    uploads = []
+
+    def observe(ctx, label, elapsed, counts):
+        start = monotonic()
+        result = paint(ctx, label, elapsed, counts)
+        if ctx.region == region and ctx.scene == photo.scene:
+            history.append((start, elapsed, monotonic() - start))
+            record = label, counts
+            if not stages or stages[-1] != record:
+                stages.append(record)
+        return result
+
+    tiles = hud.viewport_tile
+    prioritize = tiles._priority_plan
+    mosaic = tiles.viewport_texture.Mosaic
+    draw = mosaic.draw
+
+    def schedule(detail, plan, center):
+        first = prioritize(detail, plan, center)
+        renders.append((first['box'], plan['box']))
+        return first
+
+    def upload(self, *args, **kwargs):
+        ready = self.ready
+        result = draw(self, *args, **kwargs)
+        if ready != self.ready:
+            uploads.append((ready, self.ready, self.total))
+        return result
+
+    def report():
+        # Restrict interval samples to consecutive draws of the same HUD session.
+        gaps = [(b[0] - a[0])*1000 for a, b in zip(history, history[1:]) if b[1] > a[1]]
+        print('PERF_OVERLAY', json.dumps(dict(
+            draws=len(history), frames=len(gaps), stages=stages[:64], plans=renders[:16], uploads=uploads[:64],
+            interval_ms=round(float(np.median(gaps)), 3) if gaps else None,
+            p95_ms=round(float(np.percentile(gaps, 95)), 3) if gaps else None,
+            paint_ms=round(float(np.median([s[2] for s in history]))*1000, 4) if history else None,
+        )), flush=True)
+
+    patches.enter_context(patch.object(hud, '_paint', observe))
+    patches.enter_context(patch.object(tiles, '_priority_plan', schedule))
+    patches.enter_context(patch.object(mosaic, 'draw', upload))
+    patches.callback(report)
+
+
 def trace_preview(patches, area, region, photo, reader_key, reader_states):
+    trace_overlay(patches, region, photo)
     from unittest.mock import patch
     from bl_ext.user_default.raw_photo_editor import adaptive_preview, focus_cache
     for owner, names in (

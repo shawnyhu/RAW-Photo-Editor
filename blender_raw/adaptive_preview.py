@@ -105,6 +105,7 @@ class _Decode:
     original: tuple | None = None
     reader_budget: int = 0
     speculative: bool = False
+    developer: bool = False
 
     def cancel(self):
         # Keep the slot until poll confirms exit. In particular, an A-B-A
@@ -395,6 +396,7 @@ def _refine(photo, limit, views, now, *, prepare_only=False):
     for node, req in requests:
         if not Path(req['output']).is_file() and not catalog.packed_decode(photo, req, node):
             _worker = _start_decode(photo.uid, req, now)
+            _worker.developer = node is not None
             if not limit and node is None and views:
                 viewport_tile.prepare(scene, views, source_edge(photo))
             jobs.redraw()
@@ -923,6 +925,7 @@ def _draw_header(self, context):
             wm = context.window_manager
             row.prop(wm, 'blender_raw_keep_focus', text='', toggle=True,
                      icon='PINNED' if wm.blender_raw_keep_focus else 'UNPINNED')
+            return  # The photo workspace has its own in-canvas progress indicator.
         from . import film_preview
         status = film_preview.viewer_status(scene)
         if status or (viewport_tile.staged() or (_worker and _worker.uid == scene.get(compositor.PHOTO_TAG))

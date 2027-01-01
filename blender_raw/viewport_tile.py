@@ -9,12 +9,12 @@ from uuid import uuid4
 
 import bpy
 import gpu
-from gpu_extras.presets import draw_texture_2d
+from gpu_extras.presets import draw_texture_2d as _draw_texture
 import numpy as np
 
 from . import (catalog, compositor, crop_node, film_bake, film_display, film_node, film_session,
                film_timing, film_tile, levels_node, native_effects, native_preview, preview_guard, preview_view,
-               retouch_node, scene_pipeline, viewer_background)
+               retouch_node, scene_pipeline, viewer_background, viewport_coverage, viewport_texture)
 
 
 def _linked(socket, source):
@@ -94,6 +94,7 @@ class _Tile:
     pixels: object = None
     texture: object = None
     process: object = None
+    parts: tuple = ()
 
     @property
     def area(self):
@@ -137,6 +138,10 @@ class _Detail:
     unconfirmed: bool = False
     fit_until: float = 0.
     controls: tuple = ()
+    # Coordinates only. A new view or grade never inherits another GPU object.
+    expand: tuple = ()
+    pilot: tuple = ()
+    uploading: bool = False
     check_at: float = 0.
     focus_revision: int = field(default_factory=lambda: preview_guard.focus_revision)
 
@@ -166,6 +171,24 @@ def active():
     return _detail is not None
 
 
+def progress(scene, region):
+    """Count visible work in the matching editor, without touching the GPU or disk."""
+    detail = _detail
+    if (not detail or detail.invalidated() or detail.fit_until or detail.unconfirmed
+            or detail.view.key[0] != scene.session_uid or detail.view.key[4] != region.as_pointer()):
+        return
+    if detail.expand:
+        return int(detail.drawn), 2
+    tile = detail.pending or (detail.tiles[-1] if detail.tiles else None)
+    if tile:
+        if detail.pilot and len(detail.tiles) == 1 and detail.pending and detail.tiles[0].box == detail.pilot:
+            return int(detail.drawn), 2
+        if tile.texture is None:
+            return 0, max(1, len(tile.parts))
+        if isinstance(tile.texture, viewport_texture.Mosaic) and not tile.texture.complete:
+            return tile.texture.ready, tile.texture.total
+
+
 def fit_ready(view):
     """The immediately preceding request validated a direct native Film input."""
     return bool(_at_fit and _at_fit.view is view and not _at_fit.invalidated())
@@ -178,6 +201,8 @@ def next_poll(normal):
         if _at_fit and _at_fit.due:
             return min(normal, .024)
         return normal
+    if detail.uploading:
+        return min(normal, .016)
     now = time.monotonic()
     if detail.pending:
         # Only accelerate the initial pair. A slow full scan or secondary
@@ -319,13 +344,52 @@ def _start_cold(detail, plan, job, now, *, initial=False):
     return True
 
 
+def _priority_plan(detail, plan, center):
+    """Shrink the first physical render only when a bounded follow-up is possible."""
+    if not _can_pan(plan, shared=True):
+        return plan
+    parts = viewport_coverage.plan(plan['box'], center, detail.size)
+    if len(parts) < 2:
+        return plan
+    x, y, r, t = parts[0]
+    # Preserve filter support, original grain coordinates, and physical pitch.
+    # visible_box includes two feather margins and a rounding pixel.
+    margin = 2 * film_tile.FEATHER + 1
+    span = r-x-margin, t-y-margin
+    if min(span) <= 0:
+        return plan
+    focus = (x+r) / (2*detail.size[0]), (y+t) / (2*detail.size[1])
+    first = film_tile.plan(detail.recipe, detail.size, focus, span)
+    if not first or first['box'] != parts[0]:
+        return plan
+
+    def cost(p):
+        l, b, u, v = p['padded']
+        return (u-l) * (v-b)
+
+    # Reconfiguring a renderer for a near-identical padded input loses time.
+    if cost(first) > .65 * cost(plan):
+        return plan
+    detail.expand, detail.pilot = tuple(plan['box']), tuple(first['box'])
+    detail.geometry = ()  # The next draw supplies the live expansion request.
+    return first
+
+
+def _new_tile(detail, box, path, process):
+    # A late zoom can still carry the Fit snapshot. The exact location of
+    # the requested rectangle takes precedence over that old center.
+    center = detail.geometry[0] if detail.geometry else (
+        (box[0]+box[2]) / (2*detail.size[0]), (box[1]+box[3]) / (2*detail.size[1]))
+    return _Tile(tuple(box), path, process=process, parts=viewport_coverage.plan(box, center, detail.size))
+
+
 def _send(detail, plan, folder, process, *, first=False):
     name = "detail-" + uuid4().hex
     if first and _can_pan(plan, shared=True):
         detail.slot = folder / (name + '.slot')
         detail.slot.mkdir()
     film_session.publish(folder / 'detail.json', dict(detail.inputs, plan=plan, name=name))
-    detail.pending = _Tile(tuple(plan['box']), folder / (name + '.npy'), process=process)
+    detail.pending = _new_tile(detail, plan['box'], folder / (name + '.npy'), process)
 
 
 def _covers(box, target):
@@ -360,6 +424,17 @@ def _pan(detail, now, *, warm_only=False):
     from . import jobs
     if jobs.export_running():
         return
+    # A steady view expands after its central crop actually paints. A pan
+    # supersedes the planned surround and uses the latest visible rectangle.
+    expand = detail.expand
+    if expand:
+        target = film_tile.visible_box(detail.size, *detail.demand)
+        if target and _covers(expand, target):
+            if not detail.drawn or (detail.staged and sys.platform == 'darwin'):
+                return  # Keep the Mac deferred Reader handoff eligible.
+        else:
+            expand = ()
+        detail.expand = ()
     plan, detail.span = _lookup_pan(detail)
     demand, detail.demand = detail.demand, ()
     if not plan or not _can_pan(plan, shared=True):
@@ -370,9 +445,18 @@ def _pan(detail, now, *, warm_only=False):
         request = dict(detail.inputs, plan=plan, name=name)
         if film_session.offer_pan(slot, request):
             # The one-shot slot belongs to the child that wrote the first tile.
-            detail.pending = _Tile(tuple(plan['box']), slot.parent / (name + '.npy'),
-                                   process=detail.tiles[0].process)
+            detail.pending = _new_tile(detail, plan['box'], slot.parent / (name + '.npy'),
+                                       detail.tiles[0].process)
             detail.warm_pan = True
+            return
+    if expand:
+        # A stationary view may reuse a running worker, never launch another
+        # renderer for the surround or race the last part of a full scan.
+        if not detail.worker or detail.worker[0].poll() is not None:
+            return
+        from . import film_preview
+        job = film_preview._job
+        if not job or job.key != detail.key or not _cold_window(job, plan, now):
             return
     if not _can_pan(plan):
         return  # Never start a concurrent renderer for a large photo.
@@ -708,7 +792,8 @@ def _request(scene, views, early=None):
     if early:
         detail.staged = token
     detail.span = span
-    _send(detail, plan, session.folder, session.process, first=True)
+    first = _priority_plan(detail, plan, view.center)
+    _send(detail, first, session.folder, session.process, first=True)
     _detail = detail
 
 
@@ -762,7 +847,7 @@ def _offer_region(detail, job, box):
     if detail.region_folder and detail.region_folder != folder:
         return False
     name = 'region-' + uuid4().hex
-    tile = _Tile(box, folder / (name + '.npy'), process=job.process)
+    tile = _new_tile(detail, box, folder / (name + '.npy'), job.process)
     if (tile.area > 3_000_000 or tile.area >= job.scan.area or job.scan.area > 24_000_000
             or focus_memory.available() < (512 << 20) + tile.area * 64):
         return False
@@ -887,7 +972,11 @@ def _zoom_during_scan(scene, views, now):
         return
     if plan and _can_pan(plan) and _start_cold(detail, plan, job, now, initial=True):
         _detail = detail
-        _send(detail, plan, Path(detail.worker[1].name), detail.worker[0])
+        first = _priority_plan(detail, plan, view.center)
+        if detail.cold_scan:
+            x, y, r, t = first['padded']
+            detail.cold_area = (r-x) * (t-y)
+        _send(detail, first, Path(detail.worker[1].name), detail.worker[0])
     else:
         # No approximations for diffusion or halation. The completed scan
         # already contains all spatial effects even if a local plan is unsafe.
@@ -1057,6 +1146,8 @@ def load():
         if detail and (detail.invalidated() or jobs.export_running()):
             clear()
             return
+        if detail and detail.uploading:
+            _redraw(detail)
         if detail and detail.awaiting_draw and detail.drawn:
             # Acknowledge the first paint on the timer, never from a draw
             # handler. The worker can also reap the file after an early pan.
@@ -1103,6 +1194,14 @@ def load():
     except Exception as exc:
         clear()
         print('Photo detail load failed:', exc)
+
+
+def draw_texture_2d(texture, position, width, height, **kwargs):
+    if isinstance(texture, viewport_texture.Mosaic):
+        texture.draw(position, width, height, focus=kwargs.pop('focus', None))
+    else:
+        kwargs.pop('focus', None)
+        _draw_texture(texture, position, width, height, **kwargs)
 
 
 def _draw():
@@ -1154,19 +1253,31 @@ def _draw():
     try:
         gpu.state.blend_set('ALPHA')
         gpu.state.depth_test_set('NONE')
-        for tile in detail.tiles:
+        detail.uploading = False
+        for index, tile in enumerate(detail.tiles):
             x, y, x1, y1 = tile.box
+            if tile.box == detail.pilot and any(
+                    (other.parts and other.parts[0] == tile.box)
+                    or (_covers(other.box, tile.box) and other.texture is not None
+                        and getattr(other.texture, 'complete', True)) for other in detail.tiles[index+1:]):
+                continue  # Never double-blend the two feather margins.
             if (u + x1*sx <= 0 or v + y1*sy <= 0 or
                     u + x*sx >= ctx.region.width or v + y*sy >= ctx.region.height):
                 continue
             width, height = x1-x, y1-y
             uploading = tile.texture is None
             if uploading:
-                data = gpu.types.Buffer('FLOAT', len(tile.pixels), tile.pixels)
-                tile.texture = gpu.types.GPUTexture((width, height), format='RGBA16F', data=data)
+                if len(tile.parts) > 1:
+                    tile.texture = viewport_texture.Mosaic(tile.box, tile.pixels, tile.parts)
+                else:
+                    data = gpu.types.Buffer('FLOAT', len(tile.pixels), tile.pixels)
+                    tile.texture = gpu.types.GPUTexture((width, height), format='RGBA16F', data=data)
                 tile.pixels = None
             draw_texture_2d(tile.texture, (u + x*sx, v + y*sy), width*sx, height*sy,
+                            focus=(center[0]*detail.size[0], center[1]*detail.size[1]),
                             is_scene_linear_with_rec709_srgb_target=True)
+            if isinstance(tile.texture, viewport_texture.Mosaic) and not tile.texture.complete:
+                detail.uploading = True
             if not detail.drawn:
                 detail.first_paint = time.monotonic()
             elif uploading:

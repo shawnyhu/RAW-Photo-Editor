@@ -6,7 +6,7 @@ from . import catalog, compositor, film_preview, filters, gallery, jobs, native_
 
 
 def register():
-    from . import adaptive_preview
+    from . import adaptive_preview, preview_progress
     if hasattr(bpy.types.Scene, 'blender_raw'):
         raise RuntimeError('Disable the other copy of the photo editor in Preferences before enabling this extension.')
     catalog.register()
@@ -26,6 +26,7 @@ def register():
     preview_guard.register()
     filters.register()
     viewer_background.register()
+    preview_progress.register()
 
 
 def unregister():
@@ -35,7 +36,8 @@ def unregister():
     viewer_background.unregister()
     filters.unregister()
     film_preview.unregister()
-    from . import adaptive_preview
+    from . import adaptive_preview, preview_progress
+    preview_progress.unregister()
     adaptive_preview.unregister()
     jobs.unregister()
     preview_guard.unregister()

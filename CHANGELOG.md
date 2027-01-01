@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1-beta.34 — 2027-01-01
+
+- The top left of the photo viewer now shows a live activity bar, the running node or compositor stage, elapsed time and available tile counts. It clears when the preview settles.
+- At 1:1, large eligible views request the center first, then expand to the visible area. Panning changes the priority of pending work. The viewer uploads exact portions of a shared scan in short batches with overlapping filter samples. Full-frame effects and exports retain their original processing.
+
 ## 1.5.1-beta.33 — 2027-01-01
 
 - On supported Macs, the standard six-effect preview can display a finished full-size Film scan without loading the same large JPEG's linear Reader image again during the redraw. This applies after a verified detail tile on compatible photos over 24 MP and up to 33 MP. Disabling Film, changing the graph, saving or rendering restores normal evaluation. Film processing and export quality are unchanged.
