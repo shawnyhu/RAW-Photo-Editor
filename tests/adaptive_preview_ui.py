@@ -52,6 +52,9 @@ at Fit on builds without disk preparation.
 Add --large-pan with --during-read to measure four real Image Editor
 pans shortly after the full Film request has been submitted.
 Use --large-roundtrip instead to toggle Fit and 1:1 again during the native pass.
+With --large-reserve and the 15 s Fit dwell, add --large-late to defer the
+first staged tile load for up to 2.65 s. PERF_LARGE_LATE times start at
+the original tile request. A release time of -1 means no later load check.
 PERF_LARGE_HANDOFF reports explicit large zooms in seconds from selection.
 Busy counts sample COMPOSITE between the first tile and the host observing
 the Film result. The scan subset starts no earlier than Film submission.
@@ -132,6 +135,10 @@ if large_pan:
     assert during_read
     args.remove('--large-pan')
 early_control = '--early-control' in args
+large_late = '--large-late' in args
+if large_late:
+    assert large_reserve and not (during_read or early_control)
+    args.remove('--large-late')
 if during_read or early_control:
     assert large_reserve and during_read != early_control
     args.remove('--during-read' if during_read else '--early-control')
@@ -1471,6 +1478,34 @@ def pan_during_large_scan(window, area, region, photo, start, tiles, scans):
         bpy.types.SpaceImageEditor.draw_handler_remove(handle, 'WINDOW')
 
 
+def delay_first_tile(patches, viewport_tile):
+    """Simulate late collection without changing the worker or the paint deadline."""
+    from unittest.mock import patch
+    load = viewport_tile.load
+    started = None
+    stats = dict(held=0, ready=0, last_s=-1., release_s=-1.)
+
+    def check():
+        nonlocal started
+        detail = viewport_tile._detail
+        if detail and started is None and detail.staged and detail.pending and not detail.first_paint:
+            started = detail.started
+        if detail and detail.started == started and stats['release_s'] < 0:
+            elapsed = monotonic() - started
+            if detail.staged and detail.pending and not detail.first_paint and elapsed < 2.65:
+                stats['held'] += 1
+                stats['ready'] += int(detail.pending.path.is_file())
+                stats['last_s'] = elapsed
+                return
+            # A build may hand off to the ordinary Reader at 2.5 s. Stop
+            # delaying the moment it drops staged, even before 2.65 s.
+            stats['release_s'] = elapsed
+        return load()
+
+    patches.enter_context(patch.object(viewport_tile, 'load', check))
+    return stats
+
+
 def report_large_handoff(start, first_tile, binds, scans, viewer):
     """Use only existing callbacks. Missing timestamps are -1, never a fake zero."""
     from bisect import bisect_left
@@ -1886,6 +1921,8 @@ def check_automatic(window, area, region, red, blue, select):
                 assert not launches, launches
             automatic_full = promoting()
             print('PERF_LARGE_AUTOMATIC', int(automatic_full), flush=True)
+            if large_late:
+                assert not automatic_full, 'Expected a deliberate zoom after the 15 s dwell'
         if hold:
             deadline = monotonic() + 90.
             while not waiting():
@@ -1923,6 +1960,8 @@ def check_automatic(window, area, region, red, blue, select):
                 return result
 
             patches.enter_context(patch.object(viewport_tile, 'draw_texture_2d', record_zoom_tile))
+            if large_late:
+                late = delay_first_tile(patches, viewport_tile)
             print('PERF_LARGE_REQUEST', f'available={focus_memory.available()}',
                   f'free={disk_usage(catalog.cache_dir()).free}',
                   f'idle_space={int(viewer_resolution._enough_space(reader_size(red.image), WIDTH))}',
@@ -1947,6 +1986,9 @@ def check_automatic(window, area, region, red, blue, select):
                 assert launches == [native[red.uid]], launches
             if first_tile:
                 print('PERF_LARGE_TILE', f'elapsed={first_tile[0]-start:.6f}', flush=True)
+            if large_late:
+                print('PERF_LARGE_LATE', f'held={late["held"]}', f'ready={late["ready"]}',
+                      f'last_s={late["last_s"]:.6f}', f'release_s={late["release_s"]:.6f}', flush=True)
             if large_roundtrip:
                 away, returned, restored, held, detail_id = trip
                 paint = next((t for t, uid in roundtrip_paints if t > returned and uid == detail_id), None)

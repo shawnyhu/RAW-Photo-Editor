@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1-beta.32 — 2027-01-01
+
+- On a Mac, if the warm renderer has accepted the first detail tile of a compatible large JPEG, it has up to 1.5 extra seconds to show that detail before the full Reader takes over. The UI stays available during this grace period. Unclaimed requests and stopped workers keep the original deadline.
+
 ## 1.5.1-beta.31 — 2027-01-01
 
 - On compatible Mac JPEG previews over 24 MP and up to 33 MP, Blender can use the verified Reader dimensions while displaying the completed Film scan. This avoids loading a second full image on the UI thread just to size the canvas. Pixel edits and exports still use the full source.

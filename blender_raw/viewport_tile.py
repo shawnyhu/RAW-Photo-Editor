@@ -553,6 +553,22 @@ def defer_painted(photo, views, requests):
     return True
 
 
+def _finishing_mac_tile(detail):
+    """The shared renderer cannot start the full scan until this crop finishes."""
+    from . import film_preview, raster
+    if (detail.first_paint or detail.invalidated() or detail.worker or not detail.controls
+            or len(detail.controls[0]) != 6 or not 24_000_000 < detail.size[0] * detail.size[1] <= 33_000_000
+            or detail.staged[1].suffix.lower() not in raster.JPEG_EXTENSIONS):
+        return False
+    session = film_preview._session
+    if not session or not session.rendered or session.process.poll() is not None:
+        return False
+    # A published tile can still be awaiting its first draw. Never grant
+    # extra time to an unclaimed request or one from a retired worker.
+    tile = detail.pending or (detail.tiles[0] if detail.tiles else None)
+    return bool(tile and tile.process is session.process and not (session.folder / 'detail.json').exists())
+
+
 def wait_for_paint(now):
     """Bound the delay even when the Viewer is hidden or the child stops."""
     detail = _detail
@@ -563,6 +579,10 @@ def wait_for_paint(now):
     # first pan makes both compete for the same CPU. Keep a hard deadline.
     # Only extend while work is in flight or the result can actually paint.
     elapsed = now - detail.started
+    if sys.platform == 'darwin' and elapsed >= 2.5:
+        # Let an accepted large JPEG crop reach the screen before the
+        # synchronous Reader fallback. No additional worker or memory budget.
+        return now < detail.started + 4. and _finishing_mac_tile(detail)
     if elapsed >= 2.5 and (sys.platform != 'win32' or elapsed >= 10.
                            or not (detail.pending or detail.first_paint or now < detail.responsive_until)):
         return False

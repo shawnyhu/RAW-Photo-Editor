@@ -110,6 +110,39 @@ def admission(s):
     print('PASS automatic exposure, split recipes, stale Fit and unsupported view guards')
 
 
+def late_tile(folder):
+    with fixture(folder) as s:
+        detail = start(s)
+        tile_item = detail.pending
+        session = Obj(process=tile_item.process, folder=folder, rendered=True)
+        detail.started = 128.
+        detail.controls = (tuple(range(6)),)
+        detail.size = 6048, 4032
+        with patch.object(film_preview, '_session', session):
+            assert tile.wait_for_paint(130.5) and tile.wait_for_paint(131.99)
+            assert not tile.wait_for_paint(132.)
+            s.inbox.touch()
+            assert not tile.wait_for_paint(131.)
+            s.inbox.unlink()
+            with patch.object(detail, 'size', (6000, 4000)):
+                assert not tile.wait_for_paint(131.)
+            with patch.object(detail, 'size', (8120, 5520)):
+                assert not tile.wait_for_paint(131.)
+            with patch.object(detail, 'staged', (1, folder / 'source.dng', (), ())):
+                assert not tile.wait_for_paint(131.)
+            with patch.object(session, 'process', Mock()):
+                assert not tile.wait_for_paint(131.)
+            with patch.object(session.process, 'poll', return_value=1):
+                assert not tile.wait_for_paint(131.)
+            detail.pending = None
+            assert not tile.wait_for_paint(131.)
+            detail.tiles.append(tile_item)
+            assert tile.wait_for_paint(131.)
+            detail.first_paint = 130.99
+            assert not tile.wait_for_paint(131.)
+    print('PASS bounded grace only for an accepted and unpainted large Mac JPEG crop')
+
+
 def raw_handoff(folder):
     for platform in ('darwin', 'win32'):
         with fixture(folder) as s, patch.object(tile, 'sys', Obj(platform=platform)):
@@ -668,6 +701,7 @@ with TemporaryDirectory() as root:
         admission(state)
         handoff(state)
     raw_handoff(folder)
+    late_tile(folder)
     first_draw(folder)
     zoom_during_scan(folder)
     superseded_tier()
